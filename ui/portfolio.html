@@ -1,0 +1,12 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Портфель — Альтрон</title><link rel="stylesheet" href="pages.css"></head><body><div class="wrap"><h1>Портфель и рынки</h1>
+<div class="mut">Только просмотр: бумаги из memory/finance/portfolio.json, цены Yahoo/CoinGecko. Сделок страница не делает. Менять состав — голосом: «в портфеле 3 акции apple».</div>
+<div class="card"><div id="tot" style="font-size:24px;font-weight:600"></div><svg id="ch" viewBox="0 0 560 160" width="100%"></svg></div>
+<div id="rows"></div><div class="row"><span class="mut">Проверить котировку:</span><input id="tk" placeholder="AAPL" size="8"><button id="go">Цена</button><span id="px" class="mut"></span></div>
+<script src="pages.js"></script><script>
+async function run(){const d=await J('/p/portfolio');tot.textContent=d.total?`Итого ${Math.round(d.total).toLocaleString('ru-RU')} $`:(d.rows.length?'цены недоступны':'портфель пуст');
+ const v=d.rows.filter(r=>r.value),mx=Math.max(1,...v.map(r=>r.value)),bw=560/Math.max(v.length,1);
+ ch.innerHTML=v.map((r,i)=>{const h=r.value/mx*110;return `<rect x="${i*bw+8}" y="${130-h}" width="${bw-16}" height="${h}" rx="4" fill="var(--red)"/><text x="${i*bw+bw/2}" y="150" font-size="11" fill="#8b8b91" text-anchor="middle">${esc(r.k)}</text>`}).join('');
+ rows.innerHTML=d.rows.map(r=>`<div class="card row"><b class="grow">${esc(r.k)}</b><span class="mut">${r.qty} шт</span><span>${r.price?r.price.toLocaleString('ru-RU')+' $':'—'}</span><b>${r.value?Math.round(r.value).toLocaleString('ru-RU')+' $':''}</b></div>`).join('')}
+go.onclick=async()=>{px.textContent='…';try{px.textContent=await askAltron('цена акции '+tk.value)}catch(e){px.textContent='нет связи'}};
+run();setInterval(run,90000);
+</script></div></body></html>

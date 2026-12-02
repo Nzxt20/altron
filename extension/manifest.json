@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Альтрон",
+  "version": "1.0.0",
+  "description": "Отправить страницу или выделенный текст личному ассистенту Альтрон (локально, 127.0.0.1:7777).",
+  "permissions": ["activeTab", "scripting", "contextMenus", "sidePanel", "storage"],
+  "host_permissions": ["http://127.0.0.1:7777/*"],
+  "action": {"default_popup": "popup.html", "default_title": "Альтрон"},
+  "background": {"service_worker": "background.js"},
+  "side_panel": {"default_path": "sidepanel.html"},
+  "commands": {"send-page": {"suggested_key": {"default": "Alt+Shift+A", "mac": "Alt+Shift+A"}, "description": "Отправить страницу Альтрону"}}
+}

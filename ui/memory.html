@@ -1,0 +1,29 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Память — Альтрон</title><link rel="stylesheet" href="pages.css"></head><body><div class="wrap"><h1>Память</h1>
+<div class="row"><input id="q" class="grow" placeholder="поиск по фактам…" type="search"><button id="vg">Граф</button><span class="mut" id="cnt"></span></div>
+<div id="gw" class="card" hidden><svg id="g" width="100%" height="420" style="display:block"></svg><div class="mut">Факты связаны, если у них есть общие значимые слова. Клик по точке — показать факт.</div></div>
+<h2>Факты о хозяине (owner.md — их можно удалить)</h2><div id="own"></div>
+<h2>Долгая память (facts.jsonl, только чтение)</h2><div id="lt"></div>
+<script src="pages.js"></script><script>
+let own=[],lt=[];const STOP=new Set('это как что для или при его она они был была были есть тоже очень чтобы также хозяин'.split(' '));
+const words=s=>new Set((s.toLowerCase().match(/[a-zа-яё0-9]{4,}/g)||[]).filter(w=>!STOP.has(w)).map(w=>w.slice(0,5)));
+const all=()=>[...own.map(t=>({t,own:1})),...lt.map(f=>({t:f.text,src:f.source}))];
+function draw(){const q=q_.value.toLowerCase();const m=x=>!q||x.toLowerCase().includes(q);
+ const o=own.filter(m);cnt.textContent=`${o.length}/${own.length} · ${lt.filter(f=>m(f.text)).length}/${lt.length}`;
+ $('#own').innerHTML=o.map(t=>`<div class="card row"><span class="grow">${esc(t)}</span><button class="danger" data-t="${esc(t)}">Удалить</button></div>`).join('')||'<div class="mut">пусто</div>';
+ $('#lt').innerHTML=lt.filter(f=>m(f.text)).slice(0,300).map(f=>`<div class="card"><span>${esc(f.text)}</span> <span class="tag">${esc(f.source||'')}</span> <span class="mut">${esc(f.ts||'')}</span></div>`).join('')||'<div class="mut">пусто</div>';
+ document.querySelectorAll('button[data-t]').forEach(b=>b.onclick=async()=>{if(!confirm('Забыть факт?\n\n'+b.dataset.t))return;await POST('/api/memory/delete',{text:b.dataset.t});load()});
+ if(!gw.hidden)graph()}
+const q_=$('#q');q_.oninput=draw;
+async function load(){own=(await J('/api/memory')).facts||[];lt=(await J('/p/facts')).facts||[];draw()}
+vg.onclick=()=>{gw.hidden=!gw.hidden;if(!gw.hidden)graph()};
+function graph(){const items=all().filter(x=>!q_.value||x.t.toLowerCase().includes(q_.value.toLowerCase())).slice(0,90);
+ const W=$('#g').clientWidth||600,Hh=420,N=items.map((x,i)=>({...x,w:words(x.t),x:W/2+Math.cos(i)*W/3,y:Hh/2+Math.sin(i*1.7)*Hh/3,vx:0,vy:0}));
+ const E=[];for(let i=0;i<N.length;i++)for(let j=i+1;j<N.length;j++){let c=0;N[i].w.forEach(w=>N[j].w.has(w)&&c++);if(c>=1)E.push([i,j,c])}
+ for(let k=0;k<160;k++){for(const a of N)for(const b of N){if(a==b)continue;let dx=a.x-b.x,dy=a.y-b.y,d=dx*dx+dy*dy+.1;if(d<20000){const f=300/d;a.vx+=dx*f;a.vy+=dy*f}}
+  for(const[i,j,c]of E){const a=N[i],b=N[j];const dx=b.x-a.x,dy=b.y-a.y;a.vx+=dx*.01*c;a.vy+=dy*.01*c;b.vx-=dx*.01*c;b.vy-=dy*.01*c}
+  for(const a of N){a.vx+=(W/2-a.x)*.003;a.vy+=(Hh/2-a.y)*.003;a.x=Math.min(W-10,Math.max(10,a.x+a.vx*.5));a.y=Math.min(Hh-10,Math.max(10,a.y+a.vy*.5));a.vx*=.6;a.vy*=.6}}
+ $('#g').innerHTML=E.map(([i,j,c])=>`<line x1="${N[i].x}" y1="${N[i].y}" x2="${N[j].x}" y2="${N[j].y}" stroke="rgba(229,72,77,.35)" stroke-width="${Math.min(3,c)}"/>`).join('')+
+ N.map((n,i)=>`<circle data-i="${i}" cx="${n.x}" cy="${n.y}" r="${5+Math.min(6,E.filter(e=>e[0]==i||e[1]==i).length)}" fill="${n.own?'#e5484d':'#8b8b91'}" style="cursor:pointer"><title>${esc(n.t)}</title></circle>`).join('');
+ document.querySelectorAll('#g circle').forEach(c=>c.onclick=()=>alert(N[c.dataset.i].t))}
+load();
+</script></div></body></html>

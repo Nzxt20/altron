@@ -1,0 +1,12 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Задачи — Альтрон</title><link rel="stylesheet" href="pages.css"></head><body><div class="wrap"><h1>Задачи и напоминания</h1>
+<div class="mut">Только просмотр: создавать и удалять — голосом («напомни…», «задача по расписанию…»). Маршрута записи в server.py нет.</div>
+<h2>Напоминания</h2><div id="rem"></div>
+<h2>Автоматизации по расписанию</h2><div id="sch"></div>
+<h2>История</h2><div id="his"></div>
+<script src="pages.js"></script><script>
+async function run(){const d=await J('/p/tasks');
+ rem.innerHTML=d.reminders.map(r=>`<div class="card row"><span class="grow">${esc(r.text)}</span><span class="tag ${r.at<d.now?'warn':''}">${when(r.at)}</span></div>`).join('')||'<div class="mut">нет активных</div>';
+ sch.innerHTML=d.scheduled.map(t=>`<div class="card"><b>${esc(t.text||t.title||t.name||t.id)}</b><div class="mut">${esc(t.when||t.cron||t.every||'')} ${t.next?'· следующий: '+when(t.next):''} ${t.last?'· последний: '+when(t.last):''}</div></div>`).join('')||'<div class="mut">нет</div>';
+ his.innerHTML=d.history.slice(0,60).map(h=>`<div class="log">${esc(h.time)} <span class="tag">${esc(h.event)}</span> ${esc(h.text)}</div>`).join('')||'<div class="mut">пусто</div>'}
+run();setInterval(run,10000);
+</script></div></body></html>

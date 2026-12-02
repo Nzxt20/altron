@@ -1,0 +1,27 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Граф памяти — Альтрон</title><link rel="stylesheet" href="pages.css"></head><body><div class="wrap"><h1>3D-граф памяти и заметок</h1>
+<div class="row"><span class="mut grow">Тяните мышью — вращение, колесо — масштаб, клик по точке — текст. Связи: [[ссылки]] и общие редкие слова. Красные — заметки, серые — факты.</span><label class="mut"><input type="checkbox" id="fa" checked> факты</label><label class="mut"><input type="checkbox" id="spin" checked> вращение</label></div>
+<canvas id="c" style="width:100%;height:520px;background:#050506;border:1px solid var(--line);border-radius:14px;touch-action:none"></canvas><div id="info" class="card mut">нажмите на точку</div>
+<script src="pages.js"></script><script>
+const cv=c,g=cv.getContext('2d');let N=[],E=[],ry=.5,rx=.3,Z=1,drag=null,sel=-1;
+const STOP=new Set('это как что для или при его она они был была были есть тоже очень чтобы также хозяин'.split(' '));
+const W=s=>new Set((s.toLowerCase().match(/[a-zа-яё0-9]{5,}/g)||[]).filter(w=>!STOP.has(w)).map(w=>w.slice(0,6)));
+async function load(){let notes=[],facts=[];try{notes=(await J('/api/notes')).notes||[]}catch(e){}try{facts=fa.checked?(await J('/p/facts')).facts:[]}catch(e){}
+ if(!Array.isArray(notes))notes=[];N=[];notes.slice(0,160).forEach(n=>N.push({t:n.title||n.id,x:n.text||'',k:0,w:W((n.title||'')+' '+(n.text||'')),id:n.id}));
+ facts.slice(-120).forEach(f=>{const s=f.text||'';N.push({t:s.slice(0,40),x:s,k:1,w:W(s)})});
+ const df={};N.forEach(n=>n.w.forEach(w=>df[w]=(df[w]||0)+1));E=[];
+ for(let i=0;i<N.length;i++)for(let j=i+1;j<N.length;j++){let s=0;N[i].w.forEach(w=>{if(N[j].w.has(w)&&df[w]<=6)s++});
+  const l1=N[i].x.includes('[['+N[j].t+']]'),l2=N[j].x.includes('[['+N[i].t+']]');if(s>=2||l1||l2)E.push([i,j])}
+ N.forEach((n,i)=>{const a=Math.random()*6.28,b=Math.random()*3.14;n.p=[Math.cos(a)*Math.sin(b)*200,Math.cos(b)*200,Math.sin(a)*Math.sin(b)*200];n.v=[0,0,0]});
+ for(let it=0;it<220;it++)step();info.textContent=`${N.length} точек, ${E.length} связей`}
+function step(){const k=.02;for(let i=0;i<N.length;i++)for(let j=i+1;j<N.length;j++){const a=N[i],b=N[j];let d=[a.p[0]-b.p[0],a.p[1]-b.p[1],a.p[2]-b.p[2]],r=Math.hypot(...d)+.1,f=2600/(r*r);for(let q=0;q<3;q++){a.v[q]+=d[q]/r*f*k;b.v[q]-=d[q]/r*f*k}}
+ E.forEach(([i,j])=>{const a=N[i],b=N[j];for(let q=0;q<3;q++){const d=b.p[q]-a.p[q];a.v[q]+=d*.012;b.v[q]-=d*.012}});
+ N.forEach(n=>{for(let q=0;q<3;q++){n.v[q]=(n.v[q]-n.p[q]*.002)*.85;n.p[q]+=n.v[q]}})}
+function proj(p){const cy=Math.cos(ry),sy=Math.sin(ry),cx=Math.cos(rx),sx=Math.sin(rx);let x=p[0]*cy+p[2]*sy,z=-p[0]*sy+p[2]*cy,y=p[1]*cx-z*sx;z=p[1]*sx+z*cx;const f=420/(420+z);return[cv.width/2+x*f*Z,cv.height/2+y*f*Z,f]}
+function draw(){const r=cv.getBoundingClientRect();if(cv.width!==r.width*devicePixelRatio){cv.width=r.width*devicePixelRatio;cv.height=r.height*devicePixelRatio}
+ g.clearRect(0,0,cv.width,cv.height);if(spin.checked&&!drag)ry+=.004;const P=N.map(n=>proj(n.p));
+ g.strokeStyle='rgba(255,255,255,.1)';g.beginPath();E.forEach(([i,j])=>{g.moveTo(P[i][0],P[i][1]);g.lineTo(P[j][0],P[j][1])});g.stroke();
+ N.map((n,i)=>i).sort((a,b)=>P[a][2]-P[b][2]).forEach(i=>{const n=N[i],p=P[i],s=(n.k?3:5)*p[2]*devicePixelRatio;g.fillStyle=i===sel?'#fff':n.k?'#8b8b91':'#e5484d';g.globalAlpha=Math.min(1,p[2]);g.beginPath();g.arc(p[0],p[1],s,0,7);g.fill();if(i===sel||(Z>1.4&&!n.k)){g.fillStyle='#ececec';g.font=11*devicePixelRatio+'px sans-serif';g.fillText(n.t.slice(0,24),p[0]+s+3,p[1])}});g.globalAlpha=1;requestAnimationFrame(draw)}
+cv.onpointerdown=e=>{drag={x:e.clientX,y:e.clientY,m:0};cv.setPointerCapture(e.pointerId)};cv.onpointermove=e=>{if(!drag)return;ry+=(e.clientX-drag.x)*.01;rx+=(e.clientY-drag.y)*.01;drag.m+=Math.abs(e.clientX-drag.x)+Math.abs(e.clientY-drag.y);drag.x=e.clientX;drag.y=e.clientY};
+cv.onpointerup=e=>{if(drag&&drag.m<5){const r=cv.getBoundingClientRect(),mx=(e.clientX-r.left)*devicePixelRatio,my=(e.clientY-r.top)*devicePixelRatio;let b=-1,bd=900*devicePixelRatio;N.forEach((n,i)=>{const p=proj(n.p),d=(p[0]-mx)**2+(p[1]-my)**2;if(d<bd){bd=d;b=i}});sel=b;if(b>=0)info.textContent=N[b].t+' — '+N[b].x.replace(/^---[\s\S]*?---/,'').slice(0,400)}drag=null};
+cv.onwheel=e=>{e.preventDefault();Z=Math.max(.4,Math.min(4,Z*(e.deltaY<0?1.1:.9)))};fa.onchange=load;load().then(draw);
+</script></div></body></html>

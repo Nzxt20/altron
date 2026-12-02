@@ -1,0 +1,34 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Меню — Альтрон</title><link rel="stylesheet" href="pages.css"></head><body><div class="wrap"><h1>Альтрон</h1>
+<div class="card row"><span class="dot" id="d"></span><span id="st" class="grow mut">проверяю…</span></div>
+<div class="grid">
+<a class="tile" href="memory.html"><b>Память</b><span class="mut">факты, поиск, граф связей</span></a>
+<a class="tile" href="logs.html"><b>Логи и ошибки</b><span class="mut">живой журнал, статусы, шаги инструментов</span></a>
+<a class="tile" href="tasks.html"><b>Задачи</b><span class="mut">напоминания, автоматизации, история</span></a>
+<a class="tile" href="agents.html"><b>Агенты</b><span class="mut">демоны и их состояние</span></a>
+<a class="tile" href="settings.html"><b>Настройки</b><span class="mut">модель, слух, тема, голос</span></a>
+<a class="tile" href="usage.html"><b>Расход токенов</b><span class="mut">по моделям и дням</span></a>
+<a class="tile" href="mission.html"><b>Mission Control</b><span class="mut">календарь, задачи, агенты</span></a>
+<a class="tile" href="graph.html"><b>3D-граф памяти</b><span class="mut">заметки и факты</span></a>
+<a class="tile" href="board.html"><b>Доска-холст</b><span class="mut">заметки, поток, агенты</span></a>
+<a class="tile" href="portfolio.html"><b>Портфель</b><span class="mut">бумаги и котировки</span></a>
+<a class="tile" href="versions.html"><b>Версии и откат</b><span class="mut">ночные самоправки</span></a>
+<a class="tile" href="plugins.html"><b>Плагины и MCP</b><span class="mut">серверы, навыки</span></a>
+<a class="tile" href="models.html"><b>Мастер моделей</b><span class="mut">выбрать и проверить</span></a>
+<a class="tile" href="live.html"><b>Живые страницы</b><span class="mut">сайты Альтрона онлайн</span></a>
+<a class="tile" href="camera.html"><b>Камера</b><span class="mut">снимок для Альтрона</span></a>
+<a class="tile" href="face.html"><b>Лицо</b><span class="mut">выражения, губы</span></a>
+<a class="tile" href="design.html"><b>Дизайн</b><span class="mut">темы, имя, размер</span></a>
+<a class="tile" href="help.html"><b>Помощь</b><span class="mut">что умеет Альтрон</span></a>
+<a class="tile" id="chat" href="#"><b>Чат</b><span class="mut">главное окно (7777)</span></a>
+<a class="tile" id="mini" href="#"><b>Мини-чат</b><span class="mut">компактный</span></a>
+<a class="tile" id="dash" href="#"><b>YouTube-дашборд</b><span class="mut">оба канала</span></a>
+</div>
+<h2>Доступ с телефона</h2>
+<div class="card mut">Главный сервер слушает только 127.0.0.1:7777 — с телефона недоступен. Эти страницы можно открыть по сети, запустив
+<span class="mono">venv/bin/python core/ui_pages.py --lan</span> и зайдя на <span class="mono">http://IP-мака:7778/hub.html</span> (тот же Wi-Fi или Tailscale).
+Внимание: без пароля — только в доверенной сети; прокси пускает и POST (удаление памяти, стоп). Чат (7777) с телефона откроется только если сменить host в server.py на 0.0.0.0 или пробросить через Tailscale serve.</div>
+<script src="pages.js"></script><script>
+const h=location.hostname;chat.href=`http://${h}:7777/`;mini.href=`http://${h}:7777/mini`;dash.href=`http://${h}:7777/dashboard`;
+async function t(){try{const s=await J('/api/status');d.className='dot ok';st.textContent=`${s.name||'Альтрон'} работает · модель ${s.model} · CPU ${s.cpu}% · память ${s.mem}% · заметок ${s.notes}`}catch(e){d.className='dot bad';st.textContent='Основной Альтрон (7777) не отвечает'}}
+t();setInterval(t,8000);
+</script></div></body></html>

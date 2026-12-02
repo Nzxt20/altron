@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Альтрон · YouTube</title>
+<link rel="stylesheet" href="/ui/altron-theme.css">
+<style>
+.top{display:flex;align-items:center;gap:18px;padding:18px 28px 0}
+.top .mid{margin:0 auto}
+.top .r{display:flex;gap:10px;align-items:center}
+#clock{font:600 12px var(--mono);letter-spacing:.12em;color:var(--mut)}
+main{padding:20px 28px 60px;display:grid;gap:22px;max-width:1500px;margin:0 auto}
+.hero{display:grid;grid-template-columns:minmax(320px,420px) 1fr;gap:22px;align-items:start}
+@media(max-width:1000px){.hero{grid-template-columns:1fr}.top,main{padding-left:16px;padding-right:16px}.top .mid{display:none}}
+h1.t{margin:4px 0 18px;font:800 clamp(30px,3.4vw,46px)/1.05 var(--sans);letter-spacing:-.03em}
+h1.t span{display:block}
+.kpis{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.kpi{padding:14px 16px;transition:background .4s var(--ease),border-color .4s var(--ease)}
+.kpi.wide{grid-column:1/-1}
+.kpi .v{font-size:34px;line-height:1.1;margin-top:6px}
+.kpi.wide .v{font-size:42px}
+.kpi:has(.counting){background:rgba(255,50,40,.14);border-color:rgba(255,80,70,.5)}
+.bars{margin-top:14px;padding:14px 16px;display:grid;gap:10px}
+.bar{display:grid;grid-template-columns:120px 1fr auto;gap:10px;align-items:center}
+.bar .n{font:600 10px var(--mono);letter-spacing:.14em;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar .track{height:6px;border-radius:6px;background:rgba(255,255,255,.06);overflow:hidden}
+.bar .fill{height:100%;border-radius:6px;width:0;transition:width 1.4s var(--ease)}
+.bar .s{font:600 11px var(--mono);color:var(--mut);white-space:nowrap}
+.wallbox{position:relative;padding:14px;min-height:300px}
+.wall{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:5px}
+.wall a{display:block;aspect-ratio:9/16;border-radius:6px;overflow:hidden;background:#1a0405;position:relative}
+.wall img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .4s var(--ease)}
+.wall a:hover img{transform:scale(1.08)}
+.wall a .nt{position:absolute;inset:0;display:flex;align-items:flex-end;padding:6px;font:600 8px/1.25 var(--sans);color:var(--mut);background:linear-gradient(160deg,rgba(255,60,50,.16),rgba(120,10,20,.2))}
+.wall a.sched::after{content:"⏰";position:absolute;right:3px;top:2px;font-size:10px}
+.best{display:grid;grid-template-columns:150px 1fr;gap:18px;padding:16px;align-items:center;text-decoration:none;color:inherit}
+.best img{width:150px;aspect-ratio:9/16;object-fit:cover;border-radius:12px;background:#000}
+.best .bt{font:700 18px/1.25 var(--sans);margin:8px 0 10px}
+.best .v{font-size:40px;color:var(--lime)}
+.best .rate{font:600 12px var(--mono);color:var(--cyan);margin-top:4px}
+.chans{display:grid;grid-template-columns:1fr 1fr;gap:22px}
+@media(max-width:1000px){.chans{grid-template-columns:1fr}}
+.ch{padding:18px 20px}
+.ch-h{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+.ch-h .sw{width:10px;height:10px;border-radius:50%}
+.ch-h h2{margin:0;font-size:18px;letter-spacing:-.01em}
+.mk{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.mk div{padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.035)}
+.mk .v{font-size:20px;margin-top:4px}
+svg.chart{width:100%;height:140px;display:block;margin-top:6px}
+svg.chart rect{transform-box:fill-box;transform-origin:bottom;transform:scaleY(0);transition:transform .9s var(--ease)}
+svg.chart.go rect{transform:scaleY(1)}
+svg.chart text{fill:var(--mut);font:9px var(--mono)}
+.sec{margin:16px 0 6px}
+.list{max-height:330px;overflow:auto}
+table{width:100%;border-collapse:collapse}
+td,th{padding:8px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+th{font:600 10px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--mut)}
+td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+td a{color:var(--tx);text-decoration:none}
+td a:hover{color:var(--cyan)}
+.pill{font:600 9px var(--mono);letter-spacing:.1em;text-transform:uppercase;padding:3px 8px;border-radius:20px;background:rgba(255,255,255,.06);color:var(--mut);white-space:nowrap}
+.pill.public{color:var(--lime)}.pill.private{color:var(--red)}.pill.scheduled{color:var(--orange)}
+.ups{padding:18px 20px}
+.ups-h{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.ups-h h2{margin:0;font-size:18px}
+.sum{color:var(--mut);font:600 11px var(--mono);letter-spacing:.08em}
+.note{color:var(--mut);font-size:11px;margin-top:8px}
+.err{color:var(--red)}
+.wg{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+.wg .c{padding:12px 16px}.wg .v{font-size:26px;margin-top:4px}.wg .s{font:600 11px var(--mono);color:var(--mut);margin-top:4px;line-height:1.5}
+.news a{color:var(--tx);text-decoration:none;font-weight:600}.news a:hover{color:var(--cyan)}
+.news li{padding:7px 0;border-bottom:1px solid var(--line);list-style:none}.news ul{margin:0;padding:0}
+.news .sm{color:var(--mut);font-size:12px;margin-top:2px}
+.foot{display:flex;gap:16px;align-items:center;justify-content:center;padding-bottom:10px}
+#exitHint{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);opacity:0;transition:opacity .4s;pointer-events:none;z-index:9}
+body.scene #exitHint{opacity:1}
+</style>
+</head>
+<body>
+<div class="top">
+  <span class="logo">A.L.T.R.O.N.</span>
+  <span class="cap mid">YouTube · завод</span>
+  <div class="r"><span id="clock"></span>
+    <button class="chip" onclick="report()">▶ Отчёт за сутки</button>
+    <button class="chip" onclick="load(1)">Обновить</button></div>
+</div>
+<main>
+  <section class="hero">
+    <div id="left">
+      <h1 class="t"><span>Сутки каналов.</span><span class="cyan">Отчёт, сэр.</span></h1>
+      <div class="kpis" id="kpis"></div>
+      <div class="glass bars" id="bars"></div>
+    </div>
+    <div style="display:grid;gap:22px">
+      <a class="glass best" id="best" target="_blank"></a>
+      <div class="glass hud wallbox"><div class="cap" style="margin-bottom:10px">Последние ролики · оба канала</div><div class="wall" id="wall"></div></div>
+    </div>
+  </section>
+  <section class="wg" id="widgets" style="display:none"></section>
+  <div class="chans" id="chans"></div>
+  <section class="glass ups" id="ups"></section>
+  <section class="glass ups news" id="news" style="display:none"></section>
+  <section class="glass ups" id="sales" style="display:none"></section>
+  <div class="foot cap"><span class="dot-live"></span><span id="upd">загрузка…</span></div>
+</main>
+<div id="exitHint" class="cap">нажми в любом месте или Esc — назад</div>
+<script src="/ui/altron-motion.js"></script>
+<script>
+AM.bg();
+const COL={pa:'#ff3b30',hist:'#ffb07a'};
+const NAME={pa:'Основной канал',hist:'Канал истории'};
+const fmt=n=>n==null?'—':Number(n).toLocaleString('ru-RU');
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const thumb=id=>`https://i.ytimg.com/vi/${esc(id)}/hqdefault.jpg`;
+const $=id=>document.getElementById(id);
+// у свежих/приватных роликов YouTube ещё нет превью — рисуем плитку с названием
+function noThumb(img){const a=img.parentNode;img.remove();a.insertAdjacentHTML('beforeend',`<span class="nt">${esc((a.title||'').split(' · ')[0]).slice(0,60)}</span>`)}
+let F=new URLSearchParams(location.search).get('f')||'all', DATA=null, FIRST=true;
+
+setInterval(()=>$('clock').textContent='● '+new Date().toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}),1000);
+
+function since(f){const n=new Date();
+  if(f==='night'){const d=new Date(n);d.setHours(18,0,0,0);if(n.getHours()<18)d.setDate(d.getDate()-1);return d}
+  if(f==='today'){const d=new Date(n);d.setHours(0,0,0,0);return d}
+  if(f==='day')return new Date(n-864e5); if(f==='week')return new Date(n-7*864e5); return new Date(0)}
+const dt=s=>new Date(String(s).replace(' ','T'));
+function when(s){if(!s)return '';const d=dt(s);return isNaN(d)?s:d.toLocaleString('ru-RU',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})}
+
+function chart(rows,color){
+  if(!rows.length)return '<div class="note">Данных по дням пока нет — копятся снимки раз в 30 минут.</div>';
+  const W=600,H=140,max=Math.max(...rows.map(r=>r[1]),1),bw=W/rows.length,gid='g'+color.slice(1);
+  let s=`<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}"/><stop offset="1" stop-color="${color}" stop-opacity=".25"/></linearGradient></defs>`;
+  rows.forEach((r,i)=>{const h=(H-28)*r[1]/max,x=i*bw+bw*.18,y=H-16-h;
+    s+=`<rect x="${x}" y="${y}" width="${bw*.64}" height="${Math.max(h,1)}" rx="3" fill="url(#${gid})" style="transition-delay:${i*25}ms"><title>${r[0]}: ${fmt(r[1])}</title></rect>`;
+    if(rows.length<=14||i%Math.ceil(rows.length/8)===0)s+=`<text x="${x+bw*.32}" y="${H-3}" text-anchor="middle">${r[0].slice(8)}</text>`;
+    if(r[1]===max)s+=`<text x="${x+bw*.32}" y="${y-4}" text-anchor="middle" style="fill:var(--tx)">${fmt(r[1])}</text>`});
+  return s+'</svg>'}
+
+function chan(c){
+  const col=COL[c.key];
+  if(c.error)return `<section class="glass ch"><div class="ch-h"><span class="sw" style="background:${col}"></span><h2>${esc(c.account)}</h2></div><div class="err">Не получилось: ${esc(c.error)}</div></section>`;
+  const w=c.windows,ch=c.channel,ap=x=>x.exact?'':'≈';
+  const daily=c.daily.length?c.daily.map(d=>[d.day,d.views]):c.by_publish_day;
+  return `<section class="glass ch">
+  <div class="ch-h"><span class="sw" style="background:${col};box-shadow:0 0 12px ${col}"></span><div><h2>${esc(ch.name)}</h2><div class="cap">${esc(ch.handle)} · ${fmt(ch.videos)} видео · ${fmt(ch.views)} всего</div></div></div>
+  <div class="mk">
+    <div><div class="cap">Подписчики</div><div class="v num" data-n="${ch.subs}">${fmt(ch.subs)}</div></div>
+    <div><div class="cap">48 ч</div><div class="v num" data-n="${w.h48.views}" data-p="${ap(w.h48)}">${ap(w.h48)}${fmt(w.h48.views)}</div></div>
+    <div><div class="cap">7 дней</div><div class="v num" data-n="${w.d7.views}" data-p="${ap(w.d7)}">${ap(w.d7)}${fmt(w.d7.views)}</div></div>
+    <div><div class="cap">28 дней</div><div class="v num" data-n="${w.d28.views}" data-p="${ap(w.d28)}">${ap(w.d28)}${fmt(w.d28.views)}</div></div>
+  </div>
+  <div class="cap sec">${c.daily.length?'Просмотры по дням':'Просмотры роликов по дню выхода'}</div>${chart(daily,col)}
+  <div class="cap sec">Последние ролики</div>
+  <div class="list"><table>${c.videos.map(v=>`<tr><td><a href="${esc(v.url)}" target="_blank">${esc(v.title)}</a></td><td style="white-space:nowrap;color:var(--mut)">${esc(v.date.slice(5))}</td><td><span class="pill ${esc(v.privacy)}">${esc(v.privacy)}</span></td><td class="n">${fmt(v.views)}${v.rate?` <span style="color:var(--lime);font-size:11px">+${fmt(v.rate)}/ч</span>`:''}</td></tr>`).join('')}</table></div>
+  ${Object.values(w).some(x=>!x.exact)?'<div class="note">≈ — пока без точной аналитики: сумма просмотров роликов за срок.</div>':''}
+</section>`}
+
+function ups(){
+  const lab={all:'Всё',night:'За ночь',today:'Сегодня',day:'Сутки',week:'Неделя'};
+  const s=since(F),list=DATA.uploads.filter(u=>dt(u.at)>=s);
+  const views=list.reduce((a,u)=>a+(u.views||0),0);
+  $('ups').innerHTML=`<div class="ups-h"><h2>Что выложил Альтрон</h2>
+   ${Object.keys(lab).map(k=>`<button class="chip ${k===F?'on':''}" onclick="F='${k}';history.replaceState(0,'','?f=${k}');ups()">${lab[k]}</button>`).join('')}
+   <span class="sum">${list.length} роликов · ${fmt(views)} просмотров</span></div>
+   ${list.length?`<div class="list"><table><tr><th>Канал</th><th>Ролик</th><th>Загружен</th><th>Публикация</th><th>Статус</th><th style="text-align:right">Просмотры</th></tr>
+   ${list.map(u=>{const st=u.live||u.privacy||'';const sch=u.publish&&u.live!=='public';
+     return `<tr><td style="white-space:nowrap"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:${COL[u.ch]}"></span>${NAME[u.ch]}</td>
+     <td><a href="${esc(u.url)}" target="_blank">${esc(u.title)}</a></td><td style="white-space:nowrap;color:var(--mut)">${when(u.at)}</td>
+     <td style="white-space:nowrap">${u.publish?(sch?'⏰ ':'')+when(u.publish):'—'}</td>
+     <td><span class="pill ${sch?'scheduled':esc(st)}">${sch?'по расписанию':esc(st)}</span></td><td class="n">${fmt(u.views)}</td></tr>`}).join('')}</table></div>`
+   :'<div class="sum">За этот срок ничего не выкладывал.</div>'}`}
+
+function renderSales(){
+  const S=DATA.sales; if(!S) return;
+  const el=$('sales'); el.style.display='';
+  el.innerHTML=`<div class="cap" style="margin-bottom:10px">Продажи · сегодня</div>
+   <div style="display:flex;gap:28px;flex-wrap:wrap"><div><div class="v num">${S.today}</div><div class="cap">писали</div></div>
+   <div><div class="v num">${S.new}</div><div class="cap">новых лидов</div></div><div><div class="v num lime">${S.won}</div><div class="cap">продано</div></div>
+   <div><div class="v num">${S.handoff}</div><div class="cap">ждут вас</div></div></div>
+   ${S.hot.length?`<div class="cap" style="margin:12px 0 4px">Горячие</div>`+S.hot.map(h=>`<div>🔥 ${esc(h.name||'')} — ${esc(h.want||'?')}${h.status==='handoff'?' · у вас':''}</div>`).join(''):''}
+   ${(S.inbox||[]).length?`<div class="cap" style="margin:12px 0 4px">Входящие · Telegram / Instagram / WhatsApp / YouTube</div>`+S.inbox.map(m=>`<div>${({tg:'✈️',ig:'📸',wa:'🟢',yt:'▶️'})[m.ch]||'💬'} <b>${esc(m.name||'')}</b> <span class="cap">${esc((m.t||'').slice(11,16))}</span> ${esc(m.text)}${m.status==='handoff'?' · <i>у вас</i>':''}</div>`).join(''):''}
+   ${S.demand.length?`<div class="cap" style="margin:12px 0 4px">Спрос за неделю</div><div>${S.demand.map(d=>esc(d[0])+' ×'+d[1]).join(' · ')}</div>`:''}`;
+}
+function renderWidgets(){
+  const W=DATA.widgets,el=$('widgets'),c=[];
+  if(W){
+    if(W.weather)c.push(`<div class="glass c"><div class="cap">Погода · ${esc(W.weather.city)}</div><div class="v num">${W.weather.temp>0?'+':''}${W.weather.temp}°</div><div class="s">${esc(W.weather.text)} · ветер ${W.weather.wind} км/ч</div></div>`);
+    if(W.usd)c.push(`<div class="glass c"><div class="cap">USD / UZS · ЦБ</div><div class="v num">${fmt(Math.round(W.usd.rate))}</div><div class="s">${esc(W.usd.date)}${W.usd.diff?' · '+(W.usd.diff>0?'+':'')+esc(W.usd.diff):''}</div></div>`);
+    if((W.prices||[]).length)c.push(`<div class="glass c" style="grid-column:span 2"><div class="cap">Цены на телефоны · дешевле всего</div><div class="s">${W.prices.map(p=>esc(p.model)+' — <b>'+fmt(p.price)+'</b> '+esc(p.shop)).join('<br>')}</div></div>`);
+  }
+  el.style.display=c.length?'':'none';el.innerHTML=c.join('');
+  const N=DATA.news,ne=$('news');
+  if(N&&N.length){ne.style.display='';ne.innerHTML=`<div class="cap" style="margin-bottom:8px">Новости мира · кратко от Альтрона</div><ul>${N.map(n=>`<li><a href="${esc(n.url)}" target="_blank" rel="noopener">${esc(n.title)}</a>${n.sum?`<div class="sm">${esc(n.sum)}</div>`:''}</li>`).join('')}</ul>`}
+  else ne.style.display='none';
+}
+function render(anim){
+  try{renderSales()}catch(e){}
+  try{renderWidgets()}catch(e){}
+  const ch=DATA.channels.filter(c=>!c.error);
+  const day=DATA.uploads.filter(u=>dt(u.at)>=new Date(Date.now()-864e5));
+  const sum=f=>ch.reduce((a,c)=>a+(f(c)||0),0);
+  $('kpis').innerHTML=`
+   <div class="glass hud kpi"><div class="cap">Выложено за сутки</div><div class="v num lime" id="k1">0</div></div>
+   <div class="glass hud kpi"><div class="cap">Подписчики</div><div class="v num" id="k2">0</div></div>
+   <div class="glass hud kpi wide"><div class="cap">Просмотры за 48 часов</div><div class="v num" id="k3">0</div></div>`;
+  const ms=anim?1800:0;
+  AM.countUp($('k1'),day.length,{ms:ms*.7,delay:anim?300:0});
+  AM.countUp($('k2'),sum(c=>c.channel.subs),{ms,delay:anim?500:0});
+  AM.countUp($('k3'),sum(c=>c.windows.h48.views),{ms:ms*1.2,delay:anim?700:0,prefix:'+'});
+  const mx=Math.max(...ch.map(c=>c.windows.d7.views),1);
+  $('bars').innerHTML=`<div class="cap">7 дней по каналам</div>`+ch.map(c=>`<div class="bar"><span class="n">${esc(NAME[c.key]||c.account)}</span><div class="track"><div class="fill" data-w="${100*c.windows.d7.views/mx}" style="background:linear-gradient(90deg,${COL[c.key]}88,${COL[c.key]})"></div></div><span class="s">${fmt(c.windows.d7.views)}</span></div>`).join('');
+  setTimeout(()=>document.querySelectorAll('.bar .fill').forEach(f=>f.style.width=f.dataset.w+'%'),anim?1200:30);
+  const tops=ch.map(c=>c.top&&{...c.top,ch:c.key}).filter(Boolean).sort((a,b)=>(b.rate||0)-(a.rate||0)||b.views-a.views);
+  const t=tops[0];
+  $('best').innerHTML=t?`<img src="${thumb(t.id)}" onerror="this.style.visibility='hidden'"><div><div class="cap"><span class="dot-live"></span>&nbsp; Лучшее видео сейчас · ${esc(NAME[t.ch])}</div><div class="bt">${esc(t.title)}</div><div class="v num" id="bv">0</div><div class="cap">просмотров</div>${t.rate?`<div class="rate">+${fmt(t.rate)} в час</div>`:''}</div>`:'<div class="cap">Пока нет данных о лучшем ролике</div>';
+  if(t){$('best').href=t.url;AM.countUp($('bv'),t.views,{ms:ms*1.1,delay:anim?900:0})}
+  const vids=ch.flatMap(c=>c.videos.map(v=>({...v,ch:c.key}))).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,48);
+  $('wall').innerHTML=vids.map(v=>`<a href="${esc(v.url)}" target="_blank" class="${v.privacy==='scheduled'||v.privacy==='private'?'sched':''}" title="${esc(v.title)} · ${fmt(v.views)}" style="box-shadow:inset 0 -2px 0 ${COL[v.ch]}"><img loading="lazy" src="${thumb(v.id)}" onload="this.naturalWidth<=120&&noThumb(this)" onerror="noThumb(this)"></a>`).join('');
+  $('chans').innerHTML=DATA.channels.map(chan).join('');
+  if(anim){
+    AM.stagger([...document.querySelectorAll('.kpi'),$('bars'),$('best')],120,150);
+    AM.stagger($('wall'),28,400);
+    AM.stagger($('chans'),150,600);
+    document.querySelectorAll('.mk .v').forEach((e,i)=>AM.countUp(e,+e.dataset.n,{ms:1400,delay:800+i*60,prefix:e.dataset.p||''}));
+  }
+  setTimeout(()=>document.querySelectorAll('svg.chart').forEach(s=>s.classList.add('go')),anim?900:30);
+  ups();
+  $('upd').textContent='данные на '+new Date(DATA.at*1000).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})+' · автообновление 10 мин';
+}
+
+// сцена «Отчёт за сутки» (как у Jarvis): всё собирается заново, потом фокус на лучшем видео
+function report(){
+  if(!DATA)return;
+  scrollTo({top:0,behavior:'smooth'});
+  document.body.classList.add('scene');
+  AM.focus(null);
+  render(true);
+  setTimeout(()=>{if(document.body.classList.contains('scene')){AM.focus($('best'),[$('left'),document.querySelector('.wallbox'),$('chans'),$('ups')]);$('best').scrollIntoView({block:'center',behavior:'smooth'})}},3200);
+}
+function exitScene(){if(!document.body.classList.contains('scene'))return;document.body.classList.remove('scene');AM.focus(null)}
+document.addEventListener('keydown',e=>e.key==='Escape'&&exitScene());
+document.addEventListener('click',e=>{if(!e.target.closest('button'))exitScene()},true);
+
+async function load(force){
+  $('upd').textContent='обновляю…';
+  try{DATA=await (await fetch('/api/dashboard'+(force?'?force=1':''))).json()}catch(e){$('upd').textContent='ошибка: '+e;return}
+  const first=FIRST; render(FIRST||force); FIRST=false;
+  if(first&&new URLSearchParams(location.search).get('scene')==='report')setTimeout(report,400);
+}
+load(0); setInterval(()=>load(0),600000);
+</script>
+</body>
+</html>

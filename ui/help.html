@@ -1,0 +1,13 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Помощь — Альтрон</title><link rel="stylesheet" href="pages.css"></head><body><div class="wrap"><h1>Что умеет Альтрон</h1>
+<div class="mut">Список берётся из реальных инструментов мозга (tools.SPECS), а не из памяти. Спросите по-своему — ниже ответит сам Альтрон.</div>
+<div class="row"><input id="q" class="grow" placeholder="как включить слух? где память? что за карточки?" type="search"><button id="ask">Спросить</button></div><div id="ans" class="card mut" hidden></div>
+<div class="row" style="margin-top:8px"><input id="f" class="grow" placeholder="фильтр по инструментам…" type="search"><span id="cnt" class="mut"></span></div><div id="l"></div>
+<h2>Страницы интерфейса</h2><div class="mut">Меню — hub.html · Граф памяти — graph.html · Расход — usage.html · Версии — versions.html · Календарь — mission.html · Портфель — portfolio.html · Плагины — plugins.html · Модели — models.html · Доска — board.html · Живые страницы — live.html · Камера — camera.html · Лицо — face.html · Дизайн — design.html. Мини-чат: ползунки прозрачности и размера, вложения, режимы «по заметке / по коллекции».</div>
+<script src="pages.js"></script><script>
+let T=[];J('/p/tools').then(d=>{T=d.tools;draw()});
+function draw(){const q=f.value.toLowerCase(),r=T.filter(t=>!q||(t.name+t.desc+t.cat).toLowerCase().includes(q));cnt.textContent=r.length+'/'+T.length;
+ l.innerHTML=r.map(t=>`<div class="card"><b class="mono">${esc(t.name)}</b> <span class="tag">${esc(t.cat)}</span>${t.confirm?' <span class="tag warn">спросит «да»</span>':''}<div class="mut">${esc(t.desc)}</div></div>`).join('')}
+f.oninput=draw;
+ask.onclick=async()=>{ans.hidden=false;ans.textContent='…';const ctx=T.map(t=>t.name+': '+t.desc).join('\n').slice(0,6000);
+ try{ans.textContent=await askAltron('Ответь по интерфейсу Альтрона коротко. Вопрос: '+q.value+'\nДоступные инструменты:\n'+ctx,r=>ans.textContent=r)}catch(e){ans.textContent='нет связи'}};
+</script></div></body></html>

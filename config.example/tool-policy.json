@@ -1,0 +1,37 @@
+{
+ "_info": "Правила по glob-шаблону имени инструмента: allow — без вопроса (только если инструмент сам не требует «да»), ask — всегда спросить, deny — никогда. Порядок: deny > allow > ask (allow — исключения: инструменты, которые сами спрашивают «да»). Редактирует хозяин.",
+ "deny": [
+  "*keychain*",
+  "*password*",
+  "*passwd*",
+  "*credential*",
+  "*wallet*",
+  "*seed*",
+  "*payment*",
+  "*pay_*",
+  "*buy*",
+  "*purchase*",
+  "*transfer_money*"
+ ],
+ "ask": [
+  "*delete*",
+  "*remove*",
+  "*trash*",
+  "*send*",
+  "*post*",
+  "*publish*",
+  "*install*",
+  "*shell*",
+  "*terminal*",
+  "*exec*",
+  "*run_*",
+  "*upload*",
+  "*share*",
+  "*forward*",
+  "plugin__*"
+ ],
+ "allow": [
+  "send_imessage",
+  "call_contact"
+ ]
+}

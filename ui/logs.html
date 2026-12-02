@@ -1,0 +1,22 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Логи — Альтрон</title><link rel="stylesheet" href="pages.css"></head><body><div class="wrap"><h1>Логи и статусы</h1>
+<div class="card row" id="stat"></div>
+<div class="row"><select id="k"><option value="">все события</option></select><input id="f" class="grow" placeholder="фильтр по тексту…" type="search"><label class="mut"><input type="checkbox" id="te"> тестовые</label><label class="mut"><input type="checkbox" id="er"> только ошибки</label></div>
+<h2>Шаги инструментов (tool_call)</h2><div id="tools"></div>
+<h2>Что пошло не так (по-человечески)</h2><div id="err"></div>
+<h2>Журнал</h2><div id="lg"></div>
+<script src="pages.js"></script><script>
+const H=[[/search_error/,'Поиск в сети не сработал — Альтрон возьмёт другой источник.'],[/groq_fallback|model_fallback|smart_fallback/,'Основная модель недоступна — ответил запасной моделью.'],
+[/loop_guard/,'Остановил зацикливание: одно и то же действие повторялось.'],[/event_handler_error/,'Сбой обработчика события.'],[/broken_file/,'Повреждённый файл данных — пропущен.'],[/bg_llm_busy/,'Фоновая модель занята.'],[/timeout|timed out/i,'Не дождался ответа (таймаут).'],[/403|401|key|ключ/i,'Нет доступа — проверь ключ в config/.']];
+const bad=r=>/error|fallback|guard|broken|busy/.test(r.kind||'');
+const human=r=>{const s=(r.kind||'')+' '+(r.error||r.reason||'');for(const[re,t]of H)if(re.test(s))return t+(r.error?' ('+String(r.error).slice(0,70)+')':'');return (r.kind||'событие')+(r.error?': '+String(r.error).slice(0,90):'')};
+const line=r=>`<div class="log"><span class="mut">${esc((r.t||'').slice(11))}</span> <span class="${bad(r)?'k':''}">${esc(r.kind)}</span> ${esc(Object.entries(r).filter(([a])=>!['t','kind','test'].includes(a)).map(([a,b])=>a+'='+(typeof b=='object'?JSON.stringify(b):b)).join(' ').slice(0,300))}</div>`;
+async function st(){try{const s=await J('/api/status');stat.innerHTML=`<span class="dot ok"></span><span>работает</span><span class="tag">${esc(s.model)}</span><span class="tag">CPU ${s.cpu}%</span><span class="tag">RAM ${s.mem}%</span><span class="tag">диск ${s.disk_free} ГБ</span><span class="tag">${s.battery??'—'}%${s.charging?' ⚡':''}</span><span class="tag">память ${s.memory??0}</span>`}catch(e){stat.innerHTML='<span class="dot bad"></span> Основной Альтрон не отвечает'}}
+async function run(){let d;try{d=(await J('/p/logs')).log}catch(e){return}
+ const kinds=[...new Set(d.map(r=>r.kind))].sort();const cur=k.value;k.innerHTML='<option value="">все события</option>'+kinds.map(x=>`<option ${x==cur?'selected':''}>${esc(x)}</option>`).join('');
+ if(!te.checked)d=d.filter(r=>!r.test);
+ tools.innerHTML=d.filter(r=>r.kind=='tool_call').slice(0,12).map(r=>`<div class="log">▸ ${esc(r.tool||r.name||'')} <span class="mut">${esc(JSON.stringify(r.args||r.params||'').slice(0,120))}</span> <span class="mut">${esc((r.t||'').slice(11))}</span></div>`).join('')||'<div class="mut">пока нет</div>';
+ err.innerHTML=d.filter(bad).slice(0,8).map(r=>`<div class="card">${esc(human(r))} <span class="mut">${esc((r.t||'').slice(11))}</span></div>`).join('')||'<div class="mut">ошибок нет</div>';
+ const q=f.value.toLowerCase();let x=d.filter(r=>(!k.value||r.kind==k.value)&&(!er.checked||bad(r)));if(q)x=x.filter(r=>JSON.stringify(r).toLowerCase().includes(q));
+ lg.innerHTML=x.slice(0,250).map(line).join('')||'<div class="mut">пусто</div>'}
+[k,f,te,er].forEach(e=>e.oninput=run);st();run();setInterval(()=>{st();run()},4000);
+</script></div></body></html>

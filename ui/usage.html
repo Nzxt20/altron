@@ -1,0 +1,11 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Расход — Альтрон</title><link rel="stylesheet" href="pages.css"></head><body><div class="wrap"><h1>Расход токенов и запросов</h1>
+<div class="mut">Источник: memory/llm_usage.jsonl (пишет model_router). Токены — оценка, если провайдер не вернул точные.</div>
+<h2>7 дней</h2><div class="card"><svg id="ch" viewBox="0 0 560 170" width="100%"></svg><div id="dl" class="mut"></div></div>
+<h2>Сегодня по моделям</h2><div id="ml"></div>
+<script src="pages.js"></script><script>
+async function run(){const d=await J('/p/usage');const mx=Math.max(1,...d.days.map(x=>x.in+x.out)),bw=560/d.days.length;
+ ch.innerHTML=d.days.map((x,i)=>{const h=(x.in+x.out)/mx*120;return `<rect x="${i*bw+10}" y="${140-h}" width="${bw-20}" height="${h}" rx="4" fill="var(--red)"><title>${x.day}: ${x.in+x.out} токенов, ${x.n} запросов</title></rect><text x="${i*bw+bw/2}" y="160" font-size="11" fill="#8b8b91" text-anchor="middle">${x.day.slice(5)}</text><text x="${i*bw+bw/2}" y="${134-h}" font-size="10" fill="#b9b9bf" text-anchor="middle">${x.n}</text>`}).join('');
+ dl.textContent='над столбцом — число запросов; высота — токены (вход+выход)';
+ ml.innerHTML=d.models.map(m=>`<div class="card row"><b class="grow">${esc(m.model)}</b><span class="tag">${esc(m.prov||'?')}</span><span class="mut">запросов ${m.n}${m.fail?' · ошибок '+m.fail:''} · вход ${m.in} · выход ${m.out}</span></div>`).join('')||'<div class="mut">сегодня запросов нет</div>'}
+run();setInterval(run,15000);
+</script></div></body></html>

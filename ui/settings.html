@@ -1,0 +1,19 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Настройки — Альтрон</title><link rel="stylesheet" href="pages.css"></head><body><div class="wrap"><h1>Настройки</h1>
+<div class="card"><b>Слух (микрофон)</b><div class="row"><span id="ms" class="grow mut"></span><button id="mb"></button></div></div>
+<div class="card"><b>Умный режим</b> <span class="mut">(мощная модель вместо быстрой)</span><div class="row"><span id="ss" class="grow mut"></span><button id="sb"></button></div></div>
+<div class="card"><b>Клавиатура</b><div class="row"><span id="ks" class="grow mut"></span><button id="kb"></button></div></div>
+<div class="card"><b>Модель для чата</b> <span class="mut">(запоминается в этом браузере; основной чат выбирает свою)</span><div class="row"><select id="mod" class="grow"></select></div></div>
+<div class="card"><b>Громкость голоса в браузере / тема</b><div class="row"><label class="mut">Тема <select id="th"><option value="dark">тёмная</option><option value="red">красная (HUD)</option><option value="light">светлая</option><option value="blue">синяя</option><option value="green">зелёная</option></select></label><label class="mut">Язык <select id="lg"><option value="ru">Русский</option><option value="en">English</option><option value="uz">Oʻzbekcha</option></select></label><label class="mut">Осведомлённость (история на страницах) <input type="checkbox" id="aw"></label><label class="mut">Озвучка <input type="checkbox" id="vo"></label></div>
+<div class="mut">Голос и язык Альтрона задаются в config.yaml — через API их менять нельзя (нужен маршрут /api/settings с полем voice).</div></div>
+<div class="card"><b>Остановить речь</b><div class="row"><button id="stop" class="danger">Стоп</button></div></div>
+<script src="pages.js"></script><script>
+const ls={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
+async function run(){const s=await J('/api/status'),m=await J('/api/mic');
+ ms.textContent=m.on?'слушает':'выключен';mb.textContent=m.on?'Выключить':'Включить';mb.onclick=async()=>{await POST('/api/mic',{on:!m.on});run()};
+ ss.textContent=s.smart?'включён':'выключен';sb.textContent=s.smart?'Выключить':'Включить';sb.onclick=async()=>{await POST('/api/settings',{smart:!s.smart});run()};
+ ks.textContent=s.keyboard?'включена':'выключена';kb.textContent=s.keyboard?'Выключить':'Включить';kb.onclick=async()=>{await POST('/api/settings',{keyboard:!s.keyboard});run()}}
+(async()=>{const d=await J('/api/models');mod.innerHTML=d.groups.map(g=>`<optgroup label="${esc(g.name)}">${g.items.map(i=>`<option value="${esc(i.id)}">${esc(i.label)}</option>`).join('')}</optgroup>`).join('');mod.value=ls.get('altron.model')||d.default;mod.onchange=()=>ls.set('altron.model',mod.value)})();
+th.value=ls.get('altron.theme')||'dark';th.onchange=()=>ls.set('altron.theme',th.value);vo.checked=ls.get('altron.voice')!=='0';vo.onchange=()=>ls.set('altron.voice',vo.checked?'1':'0');
+lg.value=LS.get('altron.lang')||'ru';lg.onchange=()=>{LS.set('altron.lang',lg.value);location.reload()};aw.checked=LS.get('altron.aware')!=='0';aw.onchange=()=>LS.set('altron.aware',aw.checked?'1':'0');th.onchange=()=>{ls.set('altron.theme',th.value);location.reload()};
+stop.onclick=()=>POST('/api/stop');run();
+</script></div></body></html>

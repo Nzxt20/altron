@@ -1,0 +1,18 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Дизайн — Альтрон</title><link rel="stylesheet" href="pages.css"></head><body><div class="wrap"><h1>Дизайн интерфейса</h1>
+<div class="mut">Всё хранится в этом браузере и действует на страницах Альтрона (порт 7778). Основной чат (7777) берёт тему из своего файла.</div>
+<div class="card"><b>Тема рабочего стола</b><div class="row" id="th" style="margin-top:8px"></div></div>
+<div class="card"><b>Имя и акцент</b><div class="row" style="margin-top:8px"><input id="nm" placeholder="как называть ассистента на страницах" class="grow"><input type="color" id="ac" value="#e5484d"><button id="sv">Сохранить</button></div>
+<div class="mut">Это подпись в интерфейсе. Настоящее имя в голосе и характере меняется в config.yaml (name) и config/soul.md, мозг же — командой «будь посерьёзнее» и т. п.</div></div>
+<div class="card"><b>Размер и прозрачность</b><div class="row" style="margin-top:8px"><label class="mut">Размер <input type="range" id="sz" min="80" max="140" value="100"></label><label class="mut">Прозрачность <input type="range" id="op" min="40" max="100" value="100"></label></div></div>
+<div class="card"><b>Опишите — Альтрон подберёт стиль</b><div class="row" style="margin-top:8px"><input id="ds" class="grow" placeholder="например: светлый, спокойный, зелёный акцент, крупный текст"><button id="gen">Подобрать</button></div><div id="gr" class="mut"></div></div>
+<div class="card"><b>Свои стили (CSS)</b><textarea id="css" rows="4" style="width:100%;background:#1b1b1e;color:var(--tx);border:1px solid var(--line2);border-radius:9px;font:12px var(--mono)"></textarea><div class="row"><button id="sc">Применить</button><button id="rs" class="danger">Сбросить всё</button></div></div>
+<script src="pages.js"></script><script>
+const NAMES={dark:'тёмная',red:'красная (HUD)',light:'светлая',blue:'синяя',green:'зелёная'};
+th.innerHTML=Object.keys(THEMES).map(k=>`<button data-k="${k}">${NAMES[k]}</button>`).join('');th.onclick=e=>{if(e.target.dataset.k){LS.set('altron.theme',e.target.dataset.k);LS.set('altron.accent','');location.reload()}};
+nm.value=LS.get('altron.name')||'';ac.value=LS.get('altron.accent')||'#e5484d';sz.value=(parseFloat(LS.get('altron.scale'))||1)*100;op.value=(parseFloat(LS.get('altron.opacity'))||1)*100;css.value=LS.get('altron.css')||'';
+sv.onclick=()=>{LS.set('altron.name',nm.value.trim());LS.set('altron.accent',ac.value);location.reload()};
+sz.onchange=()=>{LS.set('altron.scale',sz.value/100);location.reload()};op.onchange=()=>{LS.set('altron.opacity',op.value/100);location.reload()};
+sc.onclick=()=>{LS.set('altron.css',css.value);location.reload()};rs.onclick=()=>{['theme','accent','name','scale','opacity','css'].forEach(k=>LS.set('altron.'+k,''));location.reload()};
+gen.onclick=async()=>{gr.textContent='думаю…';try{const r=await askAltron('Верни ТОЛЬКО JSON без пояснений вида {"theme":"dark|red|light|blue|green","accent":"#rrggbb","scale":0.9-1.3,"opacity":0.8-1} под описание: '+ds.value);
+ const j=JSON.parse((r.match(/\{[\s\S]*\}/)||['{}'])[0]);if(THEMES[j.theme])LS.set('altron.theme',j.theme);if(/^#[0-9a-f]{6}$/i.test(j.accent||''))LS.set('altron.accent',j.accent);if(j.scale>0.7&&j.scale<1.6)LS.set('altron.scale',j.scale);if(j.opacity>0.4&&j.opacity<=1)LS.set('altron.opacity',j.opacity);location.reload()}catch(e){gr.textContent='не разобрал ответ, попробуйте иначе'}};
+</script></div></body></html>

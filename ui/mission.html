@@ -1,0 +1,15 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mission Control — Альтрон</title><link rel="stylesheet" href="pages.css"></head><body><div class="wrap"><h1>Mission Control</h1>
+<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr))">
+<div><h2>Календарь на неделю</h2><div id="cal" class="mut">загрузка (Календарь может спросить доступ)…</div></div>
+<div><h2>Задачи и напоминания</h2><div id="tk"></div></div>
+<div><h2>Агенты-демоны</h2><div id="ag"></div></div>
+<div><h2>Расход сегодня</h2><div id="us"></div></div></div>
+<script src="pages.js"></script><script>
+const D=['вс','пн','вт','ср','чт','пт','сб'];
+J('/p/calendar').then(d=>{cal.innerHTML=d.error?`<div class="card">${esc(d.error)}</div>`:d.days.map(x=>`<div class="card"><b>${D[new Date(x.day).getDay()]} ${x.day.slice(5)}</b>`+(x.events.map(e=>`<div class="row"><span class="mono">${e.all?'весь день':e.t}</span><span class="grow">${esc(e.title)}</span><span class="mut">${esc(e.cal)}</span></div>`).join('')||'<div class="mut">пусто</div>')+'</div>').join('')}).catch(()=>cal.textContent='нет данных');
+async function run(){const t=await J('/p/tasks'),a=await J('/p/agents'),u=await J('/p/usage');
+ tk.innerHTML=(t.reminders||[]).slice(0,8).map(r=>`<div class="card">${esc(r.text||r.what||JSON.stringify(r))}<div class="mut">${esc(r.when||r.at||'')}</div></div>`).join('')||'<div class="card mut">напоминаний нет</div>';
+ ag.innerHTML=a.daemons.map(x=>`<div class="card row"><span class="dot ${x.alive?'ok':'bad'}"></span><span class="grow">${esc(x.name)}</span><span class="tag">${esc(x.state)}</span></div>`).join('');
+ us.innerHTML=u.models.slice(0,5).map(m=>`<div class="card row"><span class="grow">${esc(m.model)}</span><span class="mut">${m.n} зап · ${m.in+m.out} ток</span></div>`).join('')||'<div class="card mut">нет</div>'}
+run();setInterval(run,10000);
+</script></div></body></html>

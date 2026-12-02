@@ -1,0 +1,16 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Модели — Альтрон</title><link rel="stylesheet" href="pages.css"></head><body><div class="wrap"><h1>Мастер настройки моделей</h1>
+<div class="card" id="s1"><b>Шаг 1. Что важнее?</b><div class="row" style="margin-top:8px"><button data-k="speed">Скорость и приватность (локальная)</button><button data-k="quality">Качество (облако)</button><button data-k="auto">Решай сам (авто)</button></div></div>
+<div class="card" id="s2" hidden><b>Шаг 2. Выберите модель</b><div class="row" style="margin-top:8px"><select id="mod" class="grow"></select></div><div class="mut" id="hint"></div></div>
+<div class="card" id="s3" hidden><b>Шаг 3. Проверка</b><div class="row" style="margin-top:8px"><button id="test">Проверить ответом</button><span id="res" class="grow mut"></span></div></div>
+<div class="card" id="s4" hidden><b>Шаг 4. Готово</b><div class="mut" id="done"></div></div>
+<script src="pages.js"></script><script>
+let groups=[];const kind={speed:/local|ollama|локаль/i,quality:/anthropic|claude|gpt|gemini|groq|free|облак/i};
+J('/api/models').then(d=>groups=d.groups);
+document.querySelectorAll('#s1 button').forEach(b=>b.onclick=()=>{const k=b.dataset.k;
+ let g=groups;if(k!=='auto'){const f=groups.filter(x=>kind[k].test(x.name));if(f.length)g=f}
+ mod.innerHTML='<option value="auto">Авто (по сложности вопроса)</option>'+g.map(x=>`<optgroup label="${esc(x.name)}">${x.items.map(i=>`<option value="${esc(i.id)}">${esc(i.label)}</option>`).join('')}</optgroup>`).join('');
+ mod.value=k==='auto'?'auto':(g[0]&&g[0].items[0]?g[0].items[0].id:'auto');hint.textContent={speed:'Локальные модели отвечают без интернета, но проще.',quality:'Облачные умнее; запросы уходят провайдеру.',auto:'Альтрон сам выберет модель под вопрос.'}[k];
+ s2.hidden=s3.hidden=false});
+test.onclick=async()=>{res.textContent='думаю…';const t0=Date.now();try{const r=await askAltron('Ответь одним словом: «готов».',null,{model:mod.value});res.textContent=`ответ: «${r.slice(0,60)}» за ${((Date.now()-t0)/1000).toFixed(1)} с`;
+ LS.set('altron.model',mod.value);LS.set('altron_model',mod.value);s4.hidden=false;done.textContent='Выбор сохранён в этом браузере: '+mod.value+'. Основной чат и мини-чат берут его при следующем открытии.'}catch(e){res.textContent='модель не ответила — выберите другую'}};
+</script></div></body></html>

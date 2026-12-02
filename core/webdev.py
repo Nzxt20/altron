@@ -1,0 +1,434 @@
+"""Навык «веб-разработчик»: делает сайт, запускает его на localhost по-настоящему и открывает в Chrome.
+
+Фразы: «напиши сайт-портфолио обо мне и запусти на localhost», «сделай сайт про … и открой»,
+       «napiwi sayt obomne i zapusti na localnom hoste», «запусти мне это», «открой локальный хост»,
+       «останови сайт», «какие сайты запущены».
+Проект: ~/Altron-code/<имя>/index.html. Сервер: python -m http.server --bind 127.0.0.1, в фоне, вне песочницы,
+свободный порт 8100–8199 (порты Альтрона не трогаем). «Открыл» говорим только после ответа 200.
+Подключение в altron.handle (до роутера):  import webdev;  r = webdev.command(t);  if r: return r
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+import owner as OWN  # noqa: E402  — хозяин, город, магазин, пути из config.yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+CODE_DIR = Path.home() / "Altron-code"
+STATE_FILE = ROOT / "cache" / "webdev.json"
+OWNER = ROOT / "memory" / "owner"
+PORTS = range(8100, 8200)
+RESERVED = {7777, 5063, 5072, 5000, 7000, 8000, 8080, 3001, 5223, 11434, 9222, 5037, 19825, 3283}
+
+SITE = r"(сайт|са[йи]т|страниц|лендинг|портфол\w*|визитк|веб|sa+[yi]?t\w*|site|website|sahifa|portf?ol\w*|landing|vizitk)"
+MAKE = r"(напиши|сделай|создай|сверстай|набросай|napi[sw]h?i|napishi|sdelay|sdelai|sozday|yarat|qil|make|create|build)"
+LOCAL = r"(localhost|лок[ао]льн\w*\s*хост|local\s*host|loc?aln\w*\s*host\w*|лок[ао]лхост|127\.0\.0\.1|запусти|zapusti|открой|otkroy|otkroi)"
+CREATE = re.compile(rf"{MAKE}.{{0,60}}{SITE}|{SITE}.{{0,60}}{LOCAL}", re.I | re.S)
+OPEN_LOCAL = re.compile(r"^(?:(?:открой|запусти|покажи|otkroy|otkroi|zapusti|pokaji)\s+(?:мне\s+|mne\s+)?)"
+                        r"(?:(?:мой\s+|moy\s+)?(?:лок[ао]льн\w*\s*хост|local\s*host|loc?aln\w*\s*host\w*|localhost)|"
+                        r"это|eto|сайт|sayt|его|ego)\s*[.!]*$", re.I)
+URL = re.compile(r"(?:localhost|127\.0\.0\.1):(\d{2,5})", re.I)
+STOP = re.compile(r"(останови|выключи|заверши|убей|ostanovi|vyklyuchi|stop)\w*\s+(?:все\s+|vse\s+)?"
+                  r"(сайт|сервер|localhost|лок[ао]льн|sayt|server|local)", re.I)
+LIST = re.compile(r"(как\w*|kak\w*|qaysi)\s+(сайт|сервер|sayt|server)\w*\s+(запущен|работа|zapushen|rabota|ishla)"
+                  r"|(запущенн|zapushenn)\w*\s+(сайт|sayt)", re.I)
+HOSTWORD = re.compile(r"localhost|лок[ао]льн\w*\s*хост|local\s*host|loc?aln\w*\s*host", re.I)
+IMPROVE = re.compile(r"(ещ[её]|eщ[её]|y?w[eo]|esh?[cs]?h?e|e[sw]?che|eshe)\s+(лучше|красивее|l[uy]t?c?h?s?h?e|lu[ct]she|lute|krasivee)"
+                     r"|улучши|переделай|доработай|измени|поменяй|добавь|убери|сделай\s+(лучше|красивее)"
+                     r"|uluchshi|peredelay|peredelai|dorabotay|izmeni|pomenyay|dobav|uberi|sdela[iy]\s+(luchshe|lute|krasivee)", re.I)
+ABOUT_ME = re.compile(r"обо\s*мне|про\s+меня|портфолио|ob\s*o?mne|obomne|pro\s+menya|portfolio|o\s+sebe|haqimda", re.I)
+
+
+# ---------- состояние ----------
+def _load() -> dict:
+    try:
+        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _save(st: dict) -> None:
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    STATE_FILE.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def running() -> dict:
+    st = _load()
+    live = {k: v for k, v in st.items() if k == "_last" or (_alive(v.get("pid", 0)) and probe(v["port"]))}
+    if live != st:
+        _save(live)
+    return live
+
+
+def _say_first(text: str) -> None:
+    try:
+        import altron
+        altron.progress(text)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _emit(line: str) -> None:
+    try:
+        import installer
+        installer.emit(line)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# ---------- сеть ----------
+def probe(port: int, timeout: float = 1.5) -> bool:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=timeout) as r:
+            return r.status == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def port_free(port: int) -> bool:
+    if port in RESERVED:
+        return False
+    for host in ("127.0.0.1", "0.0.0.0"):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind((host, port))
+            except OSError:
+                return False
+    return True
+
+
+def free_port() -> int | None:
+    used = {v["port"] for v in _load().values()}
+    return next((p for p in PORTS if p not in used and port_free(p)), None)
+
+
+# ---------- сайт ----------
+BASE_FACTS = [str(x) for x in (OWN.cfg().get("owner_facts") or [])] or [  # факты о хозяине для сайта-портфолио — config: owner_facts
+              
+              
+              
+              "Сделал своего голосового ИИ-помощника «Альтрон» на MacBook"]
+GOOD = re.compile(r"канал|youtube|шортс|обзор|instagram|telegram|подписчик|видео|ролик|истори", re.I)
+NOISE = re.compile(r"localhost|не знает|готов запомнить|уведомлен|дашборд|dashboard|reminders|аудит|пароль|ключ|token|"
+                   r"не подключ|\d{9,}|хочет установить", re.I)
+
+
+def owner_facts(n: int = 25) -> str:
+    lines = list(BASE_FACTS)
+    try:
+        lines += [l.strip("- ").strip() for l in (OWNER / "owner.md").read_text(encoding="utf-8").splitlines() if l.strip()]
+    except OSError:
+        pass
+    try:
+        for l in reversed((OWNER / "facts.jsonl").read_text(encoding="utf-8").splitlines()[-400:]):
+            t = json.loads(l).get("text", "")
+            if t and GOOD.search(t) and not NOISE.search(t):
+                lines.append(t)
+    except Exception:  # noqa: BLE001
+        pass
+    seen, out = set(), []
+    for l in lines:
+        k = l.lower()[:40]
+        if k not in seen:
+            seen.add(k)
+            out.append(l)
+    return "\n".join(f"- {l}" for l in out[:n])
+
+
+def slugify(text: str, about_me: bool) -> str:
+    if about_me:
+        return str(OWN.cfg().get("portfolio_slug") or "my-portfolio")
+    words = re.findall(r"[a-zA-Z0-9]+", text.lower())
+    words = [w for w in words if w not in {"napiwi", "napishi", "sdelay", "sayt", "sayta", "site", "i", "na", "zapusti",
+                                            "localhost", "local", "host", "lokalnom", "localnom", "hoste", "dlya", "kod", "pro"}]
+    return ("site-" + "-".join(words[:3])) if words else f"site-{time.strftime('%m%d-%H%M')}"
+
+
+def generate(text: str, about_me: bool) -> tuple[str, str]:
+    """Возвращает (html, модель). Мозг — цепочка coder; если не вышло — свой шаблон."""
+    import open_brain
+    facts = owner_facts() if about_me else ""
+    tok = ""
+    try:
+        import webdev_ext
+        tok = webdev_ext._tokens_css()
+    except Exception:  # noqa: BLE001
+        pass
+    prompt = ("Сделай ОДИН файл index.html: красивый современный одностраничный сайт. Весь CSS и JS внутри файла, "
+              "без внешних библиотек и картинок (можно эмодзи, градиенты, CSS-анимации). Тёмная тема, адаптивно для телефона, "
+              "язык страницы — русский. Не выдумывай телефоны, e-mail и адреса. Верни только код в блоке ```html.\n"
+              f"Просьба хозяина: {text}\n")
+    if tok:
+        prompt += "Используй эти дизайн-токены (вставь их в <style> и бери цвета/отступы/радиусы из переменных):\n" + tok + "\n"
+    if about_me:
+        prompt += (f"Это сайт-портфолио о хозяине по имени {OWN.name()}. Используй только эти факты (выбери главное, "
+                   f"сгруппируй: кто он, проекты/каналы, чем занимается, контакты-заглушки «скоро»):\n{facts}\n")
+    why = ""
+    for attempt in range(2):
+        try:
+            out, model = open_brain.chat("coder", [{"role": "user", "content": prompt}], max_tokens=8000,
+                                         temperature=0.4, timeout=150)
+        except Exception as e:  # noqa: BLE001
+            why = str(e)[:200]
+            continue
+        out = re.sub(r"<think>.*?</think>", "", out, flags=re.S)
+        m = re.search(r"```html?\s*\n(.*?)(?:```|\Z)", out, re.S | re.I) or re.search(r"(<!DOCTYPE html.*</html>)", out, re.S | re.I)
+        if m and "<body" in m.group(1).lower():
+            return m.group(1).strip(), model
+        why = f"{model} вернул не HTML"
+    if why:
+        _emit(f"_Мозг не справился ({why[:120]}) — делаю по своему шаблону._")
+    return template(facts if about_me else text), "шаблон"
+
+
+def template(body: str) -> str:
+    import html
+    items = "".join(f"<li>{html.escape(l.lstrip('- '))}</li>" for l in body.splitlines() if l.strip())
+    return f"""<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>хозяин</title><style>body{{margin:0;font-family:-apple-system,Segoe UI,sans-serif;background:#0b0b0f;color:#eee}}
+header{{padding:80px 24px;text-align:center;background:radial-gradient(circle at top,#7a0a12,#0b0b0f 70%)}}
+h1{{font-size:48px;margin:0}}main{{max-width:760px;margin:auto;padding:24px}}li{{margin:10px 0;line-height:1.5}}</style></head>
+<body><header><h1>хозяин</h1><p>Видео, техника и история</p></header><main><ul>{items}</ul></main></body></html>"""
+
+
+# ---------- запуск ----------
+def serve(name: str, folder: Path) -> tuple[int | None, str]:
+    """Запускает сервер в фоне и ждёт 200. Возвращает (порт, ошибка)."""
+    st = _load()
+    old = st.get(name)
+    if old and _alive(old["pid"]) and probe(old["port"]):
+        return old["port"], ""
+    port = free_port()
+    if not port:
+        return None, "нет свободного порта в 8100–8199"
+    log = open(folder / ".server.log", "ab")
+    cmd = ([sys.executable, "app_server.py", str(port)] if (folder / "app_server.py").exists()      # формы/чат/база (webdev_ext)
+           else [sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1", "--directory", str(folder)])
+    p = subprocess.Popen(cmd, stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+                         start_new_session=True, cwd=str(folder))
+    for _ in range(40):
+        if probe(port, 0.5):
+            st[name] = {"pid": p.pid, "port": port, "dir": str(folder), "at": time.strftime("%Y-%m-%d %H:%M")}
+            st["_last"] = st[name] | {"name": name, "t": time.time()}
+            _save({k: v for k, v in st.items()})
+            return port, ""
+        if p.poll() is not None:
+            break
+        time.sleep(0.25)
+    try:
+        p.terminate()
+    except OSError:
+        pass
+    tail = (folder / ".server.log").read_text(errors="ignore")[-300:]
+    return None, f"сервер не ответил ({tail.strip() or 'без вывода'})"
+
+
+def open_url(url: str) -> bool:
+    import apps
+    return apps.chrome(url)
+
+
+def create(text: str) -> str:
+    about = bool(ABOUT_ME.search(text))
+    name = slugify(text, about)
+    folder = CODE_DIR / name
+    folder.mkdir(parents=True, exist_ok=True)
+    _emit(f"_Пишу сайт в ~/Altron-code/{name}…_")
+    _say_first("Пишу сайт, через минуту открою его в браузере.")
+    html_code, model = generate(text, about)
+    (folder / "index.html").write_text(html_code, encoding="utf-8")
+    _emit("_Запускаю сервер и проверяю, что страница открывается…_")
+    return launch(name, folder, f"Сделал сайт ({model}): ~/Altron-code/{name}/index.html.")
+
+
+def launch(name: str, folder: Path, head: str = "") -> str:
+    port, err = serve(name, folder)
+    if not port:
+        return f"{head} Запустить не смог: {err}. Ничего не открыл.".strip()
+    url = f"http://localhost:{port}/"
+    opened = open_url(url)
+    tail = f"Проверил — отвечает 200, открыл в Chrome: {url}" if opened else \
+        f"Сервер работает (ответ 200): {url}, но Chrome открыть не смог — откройте ссылку сами."
+    return f"{head} {tail}\nОстановить: «останови сайт».".strip()
+
+
+def stop(text: str) -> str:
+    st = running()
+    sites = {k: v for k, v in st.items() if k != "_last"}
+    if not sites:
+        return "Сейчас ни один мой сайт не запущен."
+    m = URL.search(text)
+    targets = {k: v for k, v in sites.items() if (not m or v["port"] == int(m.group(1)))}
+    if not targets:
+        return f"Порт {m.group(1)} запускал не я — его не трогаю."
+    done = []
+    for k, v in targets.items():
+        try:
+            os.killpg(v["pid"], signal.SIGTERM)
+        except OSError:
+            try:
+                os.kill(v["pid"], signal.SIGTERM)
+            except OSError:
+                pass
+        done.append(f"{k} (порт {v['port']})")
+    time.sleep(0.5)
+    running()
+    return "Остановил: " + ", ".join(done) + "."
+
+
+def listing() -> str:
+    sites = {k: v for k, v in running().items() if k != "_last"}
+    if not sites:
+        return "Сейчас ни один мой сайт не запущен."
+    return "Запущены:\n" + "\n".join(f"- {k}: http://localhost:{v['port']}/ ({v['dir']})" for k, v in sites.items())
+
+
+def improve(text: str) -> str:
+    """«ещё лучше сделай», «переделай портфолио», «добавь раздел …» — правит последний сайт и открывает заново."""
+    _say_first("Переделываю сайт, через минуту покажу.")
+    import open_brain
+    last = _load().get("_last") or {}
+    folder = Path(last.get("dir", ""))
+    page = folder / "index.html"
+    if not page.exists():
+        return "Не нашёл последний сайт. Скажите: «напиши сайт-портфолио обо мне и запусти на localhost»."
+    cur = page.read_text(encoding="utf-8", errors="ignore")
+    _emit(f"_Улучшаю сайт ~/Altron-code/{folder.name}…_")
+    facts = owner_facts() if "portfolio" in folder.name else ""
+    prompt = ("Вот текущий index.html сайта. Улучши его по просьбе хозяина и верни ПОЛНЫЙ новый файл в блоке ```html. "
+              "Всё внутри одного файла, без внешних библиотек и картинок, русский язык, не выдумывай телефоны/e-mail/адреса. "
+              "Если просьба общая («сделай лучше») — заметно улучши дизайн: типографика, отступы, анимации появления, "
+              "карточки, адаптив под телефон.\n"
+              f"Просьба: {text}\n" + (f"Факты о хозяине:\n{facts}\n" if facts else "") + f"```html\n{cur[:30000]}\n```")
+    new, model = "", ""
+    for _ in range(2):
+        try:
+            out, model = open_brain.chat("coder", [{"role": "user", "content": prompt}], max_tokens=12000,
+                                         temperature=0.4, timeout=180)
+        except Exception as e:  # noqa: BLE001
+            model = str(e)[:150]
+            continue
+        out = re.sub(r"<think>.*?</think>", "", out, flags=re.S)
+        m = re.search(r"```html?\s*\n(.*?)(?:```|\Z)", out, re.S | re.I)
+        if m and "<body" in m.group(1).lower() and "</html>" in m.group(1).lower():
+            new = m.group(1).strip()
+            break
+    if not new:
+        return f"Улучшить не смог ({model or 'мозг вернул не HTML'}). Старый сайт не тронул: http://localhost:{last.get('port')}/"
+    (folder / f"index.bak-{time.strftime('%H%M%S')}.html").write_text(cur, encoding="utf-8")
+    page.write_text(new, encoding="utf-8")
+    return launch(last["name"], folder, f"Переделал сайт ({model}), старую версию сохранил рядом.")
+
+
+def open_last(text: str) -> str:
+    m = URL.search(text)
+    if m:
+        port = int(m.group(1))
+        if probe(port):
+            return f"Открыл http://localhost:{port}/ — страница отвечает." if open_url(f"http://localhost:{port}/") \
+                else f"http://localhost:{port}/ работает, но Chrome не открылся."
+        return f"На localhost:{port} сейчас ничего не отвечает, поэтому не открываю. Скажите «напиши сайт … и запусти»."
+    last = _load().get("_last")
+    if not last:
+        return "Я ещё не запускал ни одного сайта. Скажите, например: «напиши сайт-портфолио обо мне и запусти на localhost»."
+    folder = Path(last["dir"])
+    if not (folder / "index.html").exists():
+        return f"Папки {folder} больше нет — нечего запускать."
+    return launch(last["name"], folder)
+
+
+# ---------- вход из Альтрона ----------
+def command(text: str) -> str | None:
+    t = (text or "").strip()
+    if not t or len(t) > 500 or t.startswith("$"):
+        return None
+    try:
+        import webdev_ext
+        r = webdev_ext.handle(t)
+        if r:
+            return r
+    except Exception as e:  # noqa: BLE001
+        return f"Не получилось: {type(e).__name__}: {str(e)[:150]}"
+    if STOP.search(t):
+        return stop(t)
+    if LIST.search(t):
+        return listing()
+    last = _load().get("_last") or {}
+    recent = time.time() - last.get("t", 0) < 3600
+    if OPEN_LOCAL.match(t) and (re.search(r"host|хост", t, re.I) or recent):
+        return open_last(t)
+    if URL.search(t) and re.match(r"^(открой|otkroy|otkroi|zapusti|запусти)", t, re.I):
+        return open_last(t)
+    if IMPROVE.search(t) and last and (recent or re.search(SITE, t, re.I)) and not re.search(r"код|скрипт|kod|skript", t, re.I):
+        return improve(t)
+    if CREATE.search(t) and re.search(LOCAL, t, re.I):
+        return create(t)
+    if HOSTWORD.search(t) and re.search(r"запусти|zapusti|открой|otkroy|otkroi|сделай|sdelay|sdelai", t, re.I):
+        if recent:
+            return open_last(t)
+        prev = earlier_request()
+        return create(prev) if prev else open_last(t)
+    return None
+
+
+def earlier_request() -> str:
+    """Последняя просьба хозяина про сайт из разговора («сам сделай и запусти» после «напиши сайт…»)."""
+    try:
+        import altron
+        for m in reversed(altron.recent_dialog(12)):
+            c = m.get("content", "")
+            if m.get("role") == "user" and re.search(SITE, c, re.I):
+                return c
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def selftest() -> bool:
+    """Распознавание фраз + настоящий запуск/проверка/остановка сервера на временной папке (без Chrome и мозга)."""
+    import tempfile
+    global STATE_FILE, open_url
+    phr = {"напиши сайт-портфолио обо мне и запусти на localhost": True,
+           "napiwi kod dlya sayta obomne i zapusti na localnom hoste": True,
+           "открой youtube": False, "напиши скрипт для переименования файлов": False, "открой сайт kun.uz": False}
+    if any(bool(CREATE.search(t) and re.search(LOCAL, t, re.I)) != v for t, v in phr.items()):
+        return False
+    if not (STOP.search("останови сайт") and LIST.search("какие сайты запущены")):
+        return False
+    real_state, real_open = STATE_FILE, open_url
+    tmp = Path(tempfile.mkdtemp())
+    STATE_FILE, opened = tmp / "webdev.json", []
+    open_url = lambda u: opened.append(u) or True  # noqa: E731
+    try:
+        (tmp / "index.html").write_text("<html><body>ok</body></html>", encoding="utf-8")
+        r = launch("selftest", tmp)
+        port = _load().get("selftest", {}).get("port")
+        good = bool(port) and port not in RESERVED and probe(port) and opened and "200" in r
+        good = good and "selftest" in listing() and "Остановил" in stop("останови сайт")
+        time.sleep(0.5)
+        import webdev_ext
+        return bool(good and not probe(port)) and webdev_ext.selftest()
+    finally:
+        for v in _load().values():
+            try:
+                os.kill(v["pid"], signal.SIGTERM)
+            except OSError:
+                pass
+        STATE_FILE, open_url = real_state, real_open

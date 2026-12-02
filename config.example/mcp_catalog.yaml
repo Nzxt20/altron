@@ -1,0 +1,300 @@
+# Каталог известных MCP-серверов (для «каталог mcp …»). ВСЕ ВЫКЛЮЧЕНЫ: здесь только справка.
+# Ничего не запускается и не скачивается. Включить: «включи mcp сервер <имя>» — после «да» запись попадёт в config/mcp_servers.yaml.
+# Поля: category, lang (язык сервера), cloud (сервис или local), os (any|macos), key (переменная с ключом), command/url.
+servers:
+  filesystem:
+    category: files
+    description: "Чтение и поиск файлов в разрешённой папке"
+    command: ["npx", "-y", "@modelcontextprotocol/server-filesystem", "~/Altron-code"]
+    lang: node
+    cloud: local
+    os: any
+    enabled: false
+  git:
+    category: files
+    description: "Git: статус, лог, дифф репозитория"
+    command: ["uvx", "mcp-server-git", "--repository", "~/Altron-code"]
+    lang: python
+    cloud: local
+    os: any
+    enabled: false
+  github:
+    category: dev
+    description: "Репозитории, issues, PR на GitHub"
+    command: ["npx", "-y", "@modelcontextprotocol/server-github"]
+    lang: node
+    cloud: github
+    os: any
+    key: GITHUB_PERSONAL_ACCESS_TOKEN
+    enabled: false
+  gitlab:
+    category: dev
+    description: "Проекты и merge request в GitLab"
+    command: ["npx", "-y", "@modelcontextprotocol/server-gitlab"]
+    lang: node
+    cloud: gitlab
+    os: any
+    key: GITLAB_PERSONAL_ACCESS_TOKEN
+    enabled: false
+  sqlite:
+    category: databases
+    description: "Запросы к локальной базе SQLite"
+    command: ["uvx", "mcp-server-sqlite", "--db-path", "~/data.db"]
+    lang: python
+    cloud: local
+    os: any
+    enabled: false
+  postgres:
+    category: databases
+    description: "Чтение из PostgreSQL"
+    command: ["npx", "-y", "@modelcontextprotocol/server-postgres", "postgresql://localhost/db"]
+    lang: node
+    cloud: local
+    os: any
+    enabled: false
+  mysql:
+    category: databases
+    description: "Запросы к MySQL"
+    command: ["uvx", "mysql_mcp_server"]
+    lang: python
+    cloud: local
+    os: any
+    key: MYSQL_PASSWORD
+    enabled: false
+  redis:
+    category: databases
+    description: "Ключи и значения Redis"
+    command: ["npx", "-y", "@modelcontextprotocol/server-redis", "redis://localhost:6379"]
+    lang: node
+    cloud: local
+    os: any
+    enabled: false
+  supabase:
+    category: databases
+    description: "Проекты и таблицы Supabase"
+    command: ["npx", "-y", "@supabase/mcp-server-supabase@latest"]
+    lang: node
+    cloud: supabase
+    os: any
+    key: SUPABASE_ACCESS_TOKEN
+    enabled: false
+  fetch:
+    category: web
+    description: "Загрузка страниц и превращение в текст"
+    command: ["uvx", "mcp-server-fetch"]
+    lang: python
+    cloud: local
+    os: any
+    enabled: false
+  puppeteer:
+    category: web
+    description: "Управление браузером Chrome: страницы, скриншоты"
+    command: ["npx", "-y", "@modelcontextprotocol/server-puppeteer"]
+    lang: node
+    cloud: local
+    os: any
+    enabled: false
+  playwright:
+    category: web
+    description: "Автотесты и действия в браузере"
+    command: ["npx", "-y", "@playwright/mcp@latest"]
+    lang: node
+    cloud: local
+    os: any
+    enabled: false
+  brave-search:
+    category: web
+    description: "Поиск в интернете через Brave"
+    command: ["npx", "-y", "@modelcontextprotocol/server-brave-search"]
+    lang: node
+    cloud: brave
+    os: any
+    key: BRAVE_API_KEY
+    enabled: false
+  tavily:
+    category: web
+    description: "Поиск и извлечение страниц Tavily"
+    command: ["npx", "-y", "tavily-mcp@latest"]
+    lang: node
+    cloud: tavily
+    os: any
+    key: TAVILY_API_KEY
+    enabled: false
+  memory:
+    category: notes
+    description: "Граф знаний-память (локальный файл)"
+    command: ["npx", "-y", "@modelcontextprotocol/server-memory"]
+    lang: node
+    cloud: local
+    os: any
+    enabled: false
+  sequential-thinking:
+    category: notes
+    description: "Пошаговое рассуждение для сложных задач"
+    command: ["npx", "-y", "@modelcontextprotocol/server-sequential-thinking"]
+    lang: node
+    cloud: local
+    os: any
+    enabled: false
+  time:
+    category: utils
+    description: "Время и часовые пояса"
+    command: ["uvx", "mcp-server-time"]
+    lang: python
+    cloud: local
+    os: any
+    enabled: false
+  everything:
+    category: utils
+    description: "Тестовый сервер со всеми видами инструментов"
+    command: ["npx", "-y", "@modelcontextprotocol/server-everything"]
+    lang: node
+    cloud: local
+    os: any
+    enabled: false
+  slack:
+    category: chat
+    description: "Каналы и сообщения Slack"
+    command: ["npx", "-y", "@modelcontextprotocol/server-slack"]
+    lang: node
+    cloud: slack
+    os: any
+    key: SLACK_BOT_TOKEN
+    enabled: false
+  telegram:
+    category: chat
+    description: "Чтение и отправка в Telegram"
+    command: ["uvx", "mcp-telegram"]
+    lang: python
+    cloud: telegram
+    os: any
+    key: TELEGRAM_API_ID
+    enabled: false
+  notion:
+    category: notes
+    description: "Страницы и базы Notion"
+    command: ["npx", "-y", "@notionhq/notion-mcp-server"]
+    lang: node
+    cloud: notion
+    os: any
+    key: NOTION_TOKEN
+    enabled: false
+  obsidian:
+    category: notes
+    description: "Заметки хранилища Obsidian"
+    command: ["npx", "-y", "mcp-obsidian", "~/Obsidian"]
+    lang: node
+    cloud: local
+    os: any
+    enabled: false
+  google-drive:
+    category: files
+    description: "Файлы Google Drive"
+    command: ["npx", "-y", "@modelcontextprotocol/server-gdrive"]
+    lang: node
+    cloud: google
+    os: any
+    key: GDRIVE_CREDENTIALS_PATH
+    enabled: false
+  google-maps:
+    category: maps
+    description: "Карты, маршруты, места"
+    command: ["npx", "-y", "@modelcontextprotocol/server-google-maps"]
+    lang: node
+    cloud: google
+    os: any
+    key: GOOGLE_MAPS_API_KEY
+    enabled: false
+  aws-docs:
+    category: cloud
+    description: "Документация AWS"
+    command: ["uvx", "awslabs.aws-documentation-mcp-server@latest"]
+    lang: python
+    cloud: aws
+    os: any
+    enabled: false
+  cloudflare:
+    category: cloud
+    description: "Воркеры, KV и R2 в Cloudflare"
+    command: ["npx", "-y", "@cloudflare/mcp-server-cloudflare"]
+    lang: node
+    cloud: cloudflare
+    os: any
+    key: CLOUDFLARE_API_TOKEN
+    enabled: false
+  docker:
+    category: dev
+    description: "Контейнеры и образы Docker"
+    command: ["uvx", "mcp-server-docker"]
+    lang: python
+    cloud: local
+    os: any
+    enabled: false
+  kubernetes:
+    category: cloud
+    description: "Кластеры и поды Kubernetes"
+    command: ["npx", "-y", "mcp-server-kubernetes"]
+    lang: node
+    cloud: kubernetes
+    os: any
+    enabled: false
+  sentry:
+    category: dev
+    description: "Ошибки и проблемы из Sentry"
+    command: ["uvx", "mcp-server-sentry"]
+    lang: python
+    cloud: sentry
+    os: any
+    key: SENTRY_AUTH_TOKEN
+    enabled: false
+  stripe:
+    category: payments
+    description: "Платежи Stripe (ключ только тестовый)"
+    command: ["npx", "-y", "@stripe/mcp", "--tools=all"]
+    lang: node
+    cloud: stripe
+    os: any
+    key: STRIPE_SECRET_KEY
+    enabled: false
+  apple-notes:
+    category: notes
+    description: "Заметки Apple Notes"
+    command: ["npx", "-y", "@modelcontextprotocol/server-apple-notes"]
+    lang: node
+    cloud: local
+    os: macos
+    enabled: false
+  macos-automator:
+    category: system
+    description: "AppleScript и JXA на Маке"
+    command: ["npx", "-y", "@steipete/macos-automator-mcp@latest"]
+    lang: node
+    cloud: local
+    os: macos
+    enabled: false
+  youtube-transcript:
+    category: media
+    description: "Субтитры видео YouTube"
+    command: ["uvx", "mcp-youtube-transcript"]
+    lang: python
+    cloud: youtube
+    os: any
+    enabled: false
+  n8n:
+    category: automation
+    description: "Рабочие процессы n8n"
+    command: ["npx", "-y", "n8n-mcp"]
+    lang: node
+    cloud: n8n
+    os: any
+    key: N8N_API_KEY
+    enabled: false
+  zapier:
+    category: automation
+    description: "Действия Zapier по ссылке (HTTP)"
+    url: https://mcp.zapier.com/api/mcp/mcp
+    lang: http
+    cloud: zapier
+    os: any
+    key: ZAPIER_MCP_KEY
+    enabled: false

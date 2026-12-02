@@ -1,0 +1,19 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Агенты — Альтрон</title><link rel="stylesheet" href="pages.css"></head><body><div class="wrap"><h1>Агенты и демоны</h1>
+<div class="mut">Данные сторожа (supervisor): кто запущен, сколько раз перезапускался.</div>
+<h2>Контакты-агенты (чат с каждым)</h2>
+<div class="card"><div class="row" id="ct"></div><div id="cl" style="max-height:280px;overflow:auto;margin:8px 0;white-space:pre-wrap"></div><div class="row"><input id="ci" class="grow" placeholder="сообщение агенту…" disabled><button id="cs" disabled>Отправить</button></div></div>
+<h2>Демоны</h2><div id="l"></div><h2>Дополнительные (memory/daemons.json)</h2><div id="x"></div>
+<script src="pages.js"></script><script>
+async function run(){const d=await J('/p/agents');
+ l.innerHTML=d.daemons.map(a=>`<div class="card row"><span class="dot ${a.alive?'ok':'bad'}"></span><b class="grow">${esc(a.name)}</b><span class="tag ${a.alive?'ok':'bad'}">${a.alive?'работает':'не запущен'}</span><span class="tag">${esc(a.state)}</span><span class="mut">запуск ${when(a.last_start)} · перезапусков ${a.restarts}${a.paused_until&&a.paused_until>d.now?' · пауза до '+when(a.paused_until):''}</span></div>`).join('')||'<div class="mut">нет данных сторожа</div>';
+ x.innerHTML=d.extra.map(e=>`<div class="card">${esc(e.name)} <span class="mono mut">${esc(e.script)}</span></div>`).join('')||'<div class="mut">нет</div>'}
+run();setInterval(run,6000);
+let cur='';const H=n=>{try{return JSON.parse(LS.get('altron.agentchat.'+n))||[]}catch(e){return[]}};
+const show=()=>{cl.innerHTML=H(cur).map(m=>`<div style="margin:4px 0;${m.r==='u'?'text-align:right;color:var(--mut)':''}">${esc(m.t)}</div>`).join('');cl.scrollTop=1e6};
+J('/p/agentdefs').then(d=>{ct.innerHTML=d.agents.map(a=>`<button data-n="${esc(a.name)}">${esc(a.name)}</button>`).join('')||'<span class="mut">агентов нет</span>';
+ ct.onclick=e=>{if(!e.target.dataset.n)return;cur=e.target.dataset.n;ci.disabled=cs.disabled=false;[...ct.children].forEach(b=>b.style.borderColor=b===e.target?'var(--red)':'');show()}});
+async function send(){const t=ci.value.trim();if(!t||!cur)return;ci.value='';const h=H(cur);h.push({r:'u',t});LS.set('altron.agentchat.'+cur,JSON.stringify(h));show();
+ const a={r:'a',t:'…'};h.push(a);cl.insertAdjacentHTML('beforeend','<div>…</div>');
+ try{a.t=await askAltron('агент '+cur+': '+t,r=>{cl.lastElementChild.textContent=r})||'(пусто)'}catch(e){a.t='нет связи'}LS.set('altron.agentchat.'+cur,JSON.stringify(h.slice(-40)));show()}
+cs.onclick=send;ci.onkeydown=e=>{if(e.key==='Enter')send()};
+</script></div></body></html>

@@ -1,0 +1,434 @@
+{
+ "awe lute sdelay": {
+  "ru": "ещё лучше сделай",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "okra portfolio altron": {
+  "ru": "открой portfolio-altron",
+  "kind": "skill",
+  "command": "открой portfolio-altron",
+  "commands": []
+ },
+ "zapusti moy sayt": {
+  "ru": "запусти мой сайт",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "pokaji mne moi proekty": {
+  "ru": "покажи мне мои проекты",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "sam otkroy papku portfolio": {
+  "ru": "сам открой папку portfolio",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "otkroy eto": {
+  "ru": "открой это",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "zapusti mne eto": {
+  "ru": "Запусти мне это",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "isprav ego": {
+  "ru": "исправь его",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "iz giyhuba skacay sebe agent dlya audita moyga youtub kanala": {
+  "ru": "из гихаба скачай себе агент для аудита моего ютуб канала",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "ustanovi vse kogda budet gotovo skaji": {
+  "ru": "Установи всё, когда будет готово скажи",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "net ya gavaryu ustanovki nujnix vewey ustanovi sam cerez terminal": {
+  "ru": "нет я говорю установки нужных вещей установи сам через терминал",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "sam zapusti cerez terminal": {
+  "ru": "сам запусти через терминал",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "skachay vse plaginy i ustanovi": {
+  "ru": "скачай все плагины и установи",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "sozday v altron code papku agenttest s faylom hello py kotoriy pechataet privet i zapusti ego": {
+  "ru": "создай в altron-code папку agenttest с файлом hello.py, который печатает привет, и запусти его",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "razdai etu papku po http na portu 8150 v fone i proveri": {
+  "ru": "Раздай эту папку по http на порту 8150 в фоне и провери",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "дизайн сайта не понравился мне исправь сделай красивее сделай шрифты получше": {
+  "ru": "Дизайн сайта не понравился мне. Исправь, сделай красивее, сделай шрифты получше.",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "просто установи инструменты далее instagram из гитараба": {
+  "ru": "Просто установи инструменты, далее Instagram, из гитахба",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "открой мой портфолио": {
+  "ru": "открой моё портфолио",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "открой чат я хочу поразговаривать с тобой через": {
+  "ru": "открой чат. Я хочу поразговаривать с тобой через",
+  "kind": "skill",
+  "command": "открой чат",
+  "commands": []
+ },
+ "тогда открой локальный хост альтрона": {
+  "ru": "Тогда открой локальный хост Альтрона",
+  "kind": "skill",
+  "command": "открой локальный хост",
+  "commands": []
+ },
+ "local host otkroy": {
+  "ru": "открой локальный хост",
+  "kind": "skill",
+  "command": "открой локальный хост",
+  "commands": []
+ },
+ "zapusti muziku": {
+  "ru": "запусти музыку",
+  "kind": "skill",
+  "command": "включи музыку",
+  "commands": []
+ },
+ "altron zapusti muziku": {
+  "ru": "Альтрон, запусти музыку",
+  "kind": "skill",
+  "command": "включи музыку",
+  "commands": []
+ },
+ "statistiku day moyga yutub": {
+  "ru": "дай статистику моего ютуба",
+  "kind": "skill",
+  "command": "отчёт по каналу",
+  "commands": []
+ },
+ "viloji posledniy shorts": {
+  "ru": "выложи последний шортс",
+  "kind": "skill",
+  "command": "выложи последний шортс",
+  "commands": []
+ },
+ "kajdiy 5 minut vkladivay video na kanal": {
+  "ru": "каждые 5 минут выкладывай видео на канал",
+  "kind": "skill",
+  "command": "интервал 5 минут",
+  "commands": []
+ },
+ "altron vikladivay na youtube video kajidy video mejdu nimi 5 minut video lejit na icloud drive": {
+  "ru": "Альтрон выкладывай на YouTube видео, каждые видео между ними 5 минут. Видео лежит на iCloud Drive",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "otkroy papku zagruzki": {
+  "ru": "открой папку загрузки",
+  "kind": "skill",
+  "command": "открой загрузки",
+  "commands": []
+ },
+ "analiziruy mac": {
+  "ru": "анализируй мак",
+  "kind": "skill",
+  "command": "отчёт по маку",
+  "commands": []
+ },
+ "в youtube найди музыку мичичо": {
+  "ru": "в YouTube найди музыку МИЧИЧО",
+  "kind": "skill",
+  "command": "найди на ютубе музыка МИЧИЧО",
+  "commands": []
+ },
+ "подними яркость до максимального значения": {
+  "ru": "Подними яркость до максимального значения",
+  "kind": "skill",
+  "command": "яркость 100",
+  "commands": []
+ },
+ "skolko tam rolikov": {
+  "ru": "Сколько там роликов",
+  "kind": "skill",
+  "command": "сколько видео в папке",
+  "commands": []
+ },
+ "vkluchi gromche": {
+  "ru": "включи громче",
+  "kind": "skill",
+  "command": "громче",
+  "commands": []
+ },
+ "у меня мусор в голове что делать": {
+  "ru": "У меня мусор в голове, что делать?",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ },
+ "открой рот": {
+  "ru": "открой рот",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ },
+ "naskolko ti umniy": {
+  "ru": "насколько ты умный",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ },
+ "tebya kto sozdal": {
+  "ru": "тебя кто создал",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ },
+ "brat kak dela": {
+  "ru": "брат как дела",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ },
+ "ti tupoy": {
+  "ru": "Ты тупой",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ },
+ "uwabra ups uwabra ups uwabra ups uwabra": {
+  "ru": "Увабра, Упс, Увабра, Упс, Увабра, Упс, Увабра",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ },
+ "i m going to have a phone call": {
+  "ru": "У меня будет телефонный звонок",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ },
+ "amir temur": {
+  "ru": "Амир Темур",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ },
+ "bugun qanday": {
+  "ru": "Как сегодня?",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ },
+ "skolko tokenov u nas ostalos": {
+  "ru": "сколько токенов у нас осталось",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ },
+ "ertaga soat nechida quyosh chiqadi toshkentda": {
+  "ru": "Завтра во сколько восходит солнце в Ташкенте?",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ },
+ "как думаешь стоит ли мне открыть второй канал на ютубе": {
+  "ru": "как думаешь, стоит ли мне открыть второй канал на ютубе?",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ },
+ "что посмотреть на экране телевизора": {
+  "ru": "что посмотреть на экране телевизора?",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ },
+ "сейчас я сказал открою локальный хост он не смог открыть почему это так случается": {
+  "ru": "Сейчас я сказал, открою локальный хост, он не смог открыть, почему это так случается",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ },
+ "kakaya pogoda zavtra v samarkande": {
+  "ru": "какая погода завтра в Самарканде?",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ },
+ "почему цены такие высокие": {
+  "ru": "почему цены такие высокие?",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ },
+ "как там мак": {
+  "ru": "как там мак",
+  "kind": "skill",
+  "command": "как там мак",
+  "commands": []
+ },
+ "сколько видео в папке": {
+  "ru": "сколько видео в папке",
+  "kind": "skill",
+  "command": "сколько видео в папке",
+  "commands": []
+ },
+ "otkroy moy portfolio": {
+  "ru": "открой моё портфолио",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "ti zapusti tam je ti yest na local hoste": {
+  "ru": "ты запусти, там же ты есть на локал хосте",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "watch etot plagin ustanovi sebe": {
+  "ru": "/watch etot plagin ustanovi sebe",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "шрифт вместе все написано между буквами там пространства нет исправь": {
+  "ru": "Шрифт вместе все написано, между буквами там пространства нет, исправь",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "устанавливает репрезиторий инструмента из гитхаба ты это реши и сразу же доложи мне": {
+  "ru": "Устанавливает репозиторий инструмента из гитхаба. Ты это реши и сразу же доложи мне",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "открой safari там запусти youtube": {
+  "ru": "открой Safari, там запусти YouTube",
+  "kind": "skill",
+  "command": "",
+  "commands": [
+   "открой Safari",
+   "открой youtube.com в новой вкладке"
+  ]
+ },
+ "ywe lute sdelay moy portfolio": {
+  "ru": "ещё лучше сделай моё портфолио",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "okra teto": {
+  "ru": "открой Telegram",
+  "kind": "skill",
+  "command": "открой Telegram",
+  "commands": []
+ },
+ "sozday mne portfoli saat i otkroy go na local host": {
+  "ru": "создай мне портфолио сайт и открой его на локалхосте",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "запустю мой сайт на локалхосте": {
+  "ru": "запусти мой сайт на локалхосте",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "открой chrome зайди в youtube": {
+  "ru": "Открой Chrome, зайди в YouTube",
+  "kind": "skill",
+  "command": "",
+  "commands": [
+   "открой Chrome",
+   "открой YouTube в новой вкладке"
+  ]
+ },
+ "prover icloud drive tam ya vilojil video nada vkladivt na naw kanal": {
+  "ru": "проверь iCloud Drive, там я выложил видео, надо вкладывать на наш канал",
+  "kind": "skill",
+  "command": "сделай шортсы из iCloud Drive",
+  "commands": []
+ },
+ "napiwi kod dlya sayta obomne i zapusti na localnom hoste": {
+  "ru": "напиши код для сайта, обнови и запусти на локальном хосте",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "avtamatiziruy vikladvaniya video na youtube skacay nujniy plain repazitoriy skils iz githuba": {
+  "ru": "автоматизируй выкладывание видео на YouTube, скачай нужный плагин-репозиторий скиллс из GitHub",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "можешь вкладывать виде на мой ютуб канал": {
+  "ru": "Можешь выкладывать видео на мой ютуб канал",
+  "kind": "skill",
+  "command": "загружай, я выгрузил",
+  "commands": []
+ },
+ "на экране открыт локальный хост оттуда перейди на dashboard и дай мне аналитику": {
+  "ru": "На экране открыт локальный хост, оттуда перейди на Dashboard и дай мне аналитику",
+  "kind": "skill",
+  "command": "открой дашборд",
+  "commands": []
+ },
+ "biri zavundurdunuz mu": {
+  "ru": "Вы меня завели?",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ },
+ "vse ti sam sdelay i zapusti mne local host i tochka": {
+  "ru": "Всё ты сам сделай и запусти мне local host, и точка.",
+  "kind": "agent",
+  "command": "",
+  "commands": []
+ },
+ "на какие то бесплатные северные агенты можно ли подключить сайт я уже это посовываю себе на профиле": {
+  "ru": "На какие-то бесплатные серверные агенты можно ли подключить сайт? Я уже это подыскиваю себе в профиле",
+  "kind": "chat",
+  "command": "",
+  "commands": []
+ }
+}

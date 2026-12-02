@@ -1,0 +1,12 @@
+# Входящие вебхуки шлюза (core/gateway.py). Скопируйте в config/webhooks.yaml и положите секрет в файл с правами 600.
+# n8n: узел «HTTP Request» → POST http://127.0.0.1:8765/hook/n8n-done, заголовок X-Hook-Secret: <секрет>, тело — JSON.
+# Снаружи (интернет) — только через туннель/https-прокси, см. шапку core/gateway.py.
+hooks:
+  n8n-done:                      # n8n сообщает «рабочий процесс закончился»: событие уходит в очередь events
+    secret_file: config/hook-n8n.key
+    action: enqueue
+    kind: n8n_done
+  n8n-brief:                     # n8n просит заранее заданную фразу; тело запроса в фразу НЕ подставляется
+    secret_file: config/hook-n8n.key
+    action: phrase
+    phrase: "что нового в новостях"

@@ -1,0 +1,19 @@
+# YouTube-конкуренты (каналы вашей ниши) (core/competitors.py). Без входа, через yt-dlp.
+# Найдены поиском YouTube 25.11.2026; можно добавлять/удалять.
+every_hours: 24
+videos_per_channel: 12     # последних длинных видео
+shorts_per_channel: 8      # последних Shorts
+viral_ratio: 2.0           # «залетело»: просмотров в N раз больше медианы канала
+channels:
+  # узбекоязычные техно-обзорщики
+  - {name: "Temur Khatamov",      id: UCSzNP3PgPSKUcBqRNOOnNUA, lang: uz}
+  - {name: "texno_go",            id: UCwpOouBbPuTog7eYck9V7gg, lang: uz}
+  - {name: "Maruf Mirzayev",      id: UCnjHBOefLWDpzU60U_14buw, lang: uz}
+  - {name: "Texnobloger",         id: UC1NeOHNOujpmj0HkoyvpjEQ, lang: uz}
+  - {name: "Nodir Isamukhamedov", id: UC8HKYjpVuCUyODrSojsnNhg, lang: uz}
+  # русскоязычные
+  - {name: "Wylsacom",            id: UCt7sv-NKh44rHAEb-qCCxvA, lang: ru}
+  - {name: "Rozetked",            id: UCDF_NIAEkcAUvzxe1DUzaQA, lang: ru}
+  - {name: "Пшеничный",           id: UCowx2vjIvGcc1umBBtjeFUA, lang: ru}
+  - {name: "ЧЕСТНЫЙ БЛОГ",        id: UCc3iRkLD5KHKfKk40-fsP1w, lang: ru}
+  - {name: "DimaViper",           id: UCs2DTZsK_6t6JD-m3yTapxg, lang: ru}

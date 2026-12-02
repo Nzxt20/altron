@@ -1,0 +1,7 @@
+# Строгий список MCP-серверов Альтрона (core/mcp_client.py). Только то, что здесь, — запускается.
+# Добавлять сервер — только по решению хозяина. Пример (выключен):
+servers:
+  filesystem:
+    enabled: false
+    command: ["npx", "-y", "@modelcontextprotocol/server-filesystem", "~/Altron-code"]
+    read_only: [read_file, read_text_file, list_directory, search_files, get_file_info]

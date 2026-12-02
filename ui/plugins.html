@@ -1,0 +1,10 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Плагины и MCP — Альтрон</title><link rel="stylesheet" href="pages.css"></head><body><div class="wrap"><h1>Плагины и MCP</h1>
+<div class="mut">Серверы из config/mcp_servers.yaml. Работают только включённые; переключатель меняет строку enabled (со страховочной копией .bak-ui) и просит подтверждение. Новые серверы добавляйте в файл сами. Для вступления в силу нужен перезапуск Альтрона.</div>
+<div id="l"></div><h2>Агенты-навыки</h2><div id="sk"></div>
+<script src="pages.js"></script><script>
+async function run(){const d=await J('/p/mcp');
+ l.innerHTML=d.servers.map(s=>`<div class="card"><div class="row"><b class="grow">${esc(s.name)}</b><span class="tag ${s.enabled?'ok':''}">${s.enabled?'включён':'выключен'}</span><button data-n="${esc(s.name)}" data-on="${s.enabled?0:1}">${s.enabled?'Выключить':'Включить'}</button></div><div class="mono mut">${esc(s.command)}</div><div class="mut">Только чтение без вопроса: ${s.read_only.map(esc).join(', ')||'—'}. Остальные инструменты сервера спросят «да/нет».</div></div>`).join('')||'<div class="mut">серверов нет</div>';
+ l.querySelectorAll('button').forEach(b=>b.onclick=async()=>{if(!confirm((b.dataset.on==='1'?'Включить':'Выключить')+' MCP-сервер '+b.dataset.n+'?'))return;const r=await POST('/p/mcp/toggle',{name:b.dataset.n,enabled:b.dataset.on==='1',confirm:true});if(!r.ok)alert(r.error);run()});
+ const a=await J('/p/agentdefs');sk.innerHTML=a.agents.map(x=>`<span class="tag" style="margin:2px" title="${esc(x.keywords.join(', '))}">${esc(x.name)}</span>`).join('')}
+run();
+</script></div></body></html>

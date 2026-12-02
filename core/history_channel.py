@@ -1,0 +1,1729 @@
+"""Канал про историю: тема → сценарий-рассказ → озвучка → картинки → монтаж → готовый ролик + превью + описание.
+
+Фразы в чате:
+  «ролик про историю: <тема>» / «история: <тема>» / «сделай исторический ролик про <тема>»  → в фоне, потом уведомление
+  «разбери пример <ссылка>» / «стиль истории из <ссылка>»  → берёт темп и стиль из ролика-примера
+  «темы для истории» → 10 идей роликов;  «стиль истории» → текущие настройки
+Готовое: videos/history/<тема>/final.mp4, thumb.jpg, publish.md (название, описание с источниками картинок, теги).
+Картинки: Wikimedia Commons (общественное достояние / CC — авторы в описании), иначе — сгенерированные
+(Pollinations), иначе — заставка с текстом. Голос: Edge TTS (бесплатно). Мозг: FreeLLMAPI → Gemini → OpenRouter → Ollama.
+Из ролика-примера берём только цифры (длина кадра, слов в минуту, длина, формат) и описание стиля — не его материал.
+Руками: venv/bin/python core/history_channel.py make "<тема>" | style <url> | topics
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import editor  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+MEM = ROOT / "memory" / "history"
+OUT = ROOT / "videos" / "history"
+STYLE_F = MEM / "style.json"
+UA = {"User-Agent": "AltronHistoryBot/1.0 (personal non-commercial video tool)"}
+VOICES = {"ru": "ru-RU-DmitryNeural", "uz": "uz-UZ-SardorNeural", "en": "en-US-AndrewNeural"}
+DEFAULT_STYLE = {"lang": "en", "lang_lock": True, "fmt": "9:16", "seconds": 60, "wpm": 140, "shot": 3.5, "transition": "fade",
+                 "mood": "epic", "subs": True, "img_source": "gen", "facts": True,
+                 "art": "detailed digital illustration in graphic-novel style, cinematic lighting, rich colors, "
+                        "vertical 9:16 composition, historically accurate details, no text",
+                 "notes": "Рассказчик-документалист: сильный крючок в первые 10 секунд (загадка или шокирующий факт), "
+                          "дальше история по порядку с конкретными датами, именами и деталями, напряжение растёт, "
+                          "в конце — неожиданный вывод и вопрос зрителю. Простые слова, короткие предложения."}
+log = editor.log
+
+
+def style() -> dict:
+    s = dict(DEFAULT_STYLE)
+    if STYLE_F.exists():
+        s.update(json.loads(STYLE_F.read_text(encoding="utf-8")))
+    return s
+
+
+def slug(t: str) -> str:
+    return re.sub(r"[^\w\-]+", "_", t.strip().lower())[:50].strip("_") or "video"
+
+
+# ---------- мозг ----------
+def brain(prompt: str, max_tokens: int = 6000, system: str = "") -> str:
+    import open_brain
+    msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
+    for attempt in range(3):
+        try:
+            out, model = open_brain.chat("story", msgs, max_tokens=max_tokens, temperature=0.7, timeout=240)
+            log(f"  мозг: {model}")
+            return out
+        except open_brain.Busy as e:
+            if attempt == 2:
+                raise
+            log(f"  мозги заняты, жду {min(e.wait, 120):.0f} с")
+            time.sleep(min(e.wait, 120))
+    return ""
+
+
+def parse_json(text: str):
+    text = re.sub(r"^```\w*|```$", "", text.strip(), flags=re.M)
+    a = min([i for i in (text.find("{"), text.find("[")) if i >= 0] or [0])
+    b = max(text.rfind("}"), text.rfind("]"))
+    return json.loads(text[a:b + 1])
+
+
+# ---------- стиль из ролика-примера ----------
+def _ref_one(url: str, tmp: Path) -> dict:
+    url = re.sub(r"[?&]si=[^&]+", "", url)
+    for p in tmp.glob("ref.*"):
+        p.unlink()
+    meta = json.loads(editor.run([str(editor.BIN / "yt-dlp"), "-J", "--no-playlist", url], timeout=120).stdout)
+    cut = ["--download-sections", "*0-360"] if (meta.get("duration") or 0) > 400 else []   # Shorts — целиком
+    editor.run([str(editor.BIN / "yt-dlp"), "-q", "--no-warnings", "-f", "bv*[height<=720]+ba/b", "--no-playlist",
+                *cut, "-o", str(tmp / "ref.%(ext)s"), "--merge-output-format", "mp4", url], timeout=900)
+    ref = next(tmp.glob("ref.*"))
+    d = editor.duration(ref)
+    e = subprocess.run([editor.FF, "-v", "info", "-i", str(ref), "-vf", "select='gt(scene,0.3)',showinfo", "-an",
+                        "-f", "null", "-"], capture_output=True, text=True, timeout=1200).stderr
+    cuts = len(re.findall(r"pts_time:", e))
+    import shorts
+    tr = shorts.transcribe(ref, tmp, "auto")
+    text = " ".join(s["text"] for s in tr["segments"])
+    speech = sum(s["end"] - s["start"] for s in tr["segments"]) or d
+    for p in tmp.glob("ref.*"):
+        p.unlink()
+    w, h = meta.get("width") or 16, meta.get("height") or 9
+    return {"url": url, "title": meta.get("title", ""), "dur": meta.get("duration") or d, "vertical": h > w,
+            "shot": d / max(1, cuts + 1), "wpm": len(text.split()) / (speech / 60) if text else 0,
+            "lang": tr.get("language", ""), "text": text}
+
+
+def analyze(urls) -> dict:
+    """Скачивает примеры (до 6 мин каждый) в низком качестве, меряет темп и описывает стиль. Файлы потом удаляются.
+    Из примеров берём только цифры и описание манеры — не их материал."""
+    urls = [urls] if isinstance(urls, str) else list(urls)
+    tmp = MEM / "ref"
+    tmp.mkdir(parents=True, exist_ok=True)
+    refs = []
+    for u in urls:
+        try:
+            refs.append(_ref_one(u, tmp))
+            log(f"  пример: {refs[-1]['title'][:50]} · кадр {refs[-1]['shot']:.1f} с · {refs[-1]['wpm']:.0f} слов/мин")
+        except Exception as e:  # noqa: BLE001
+            log(f"  пример {u}: {str(e)[:120]}")
+    if not refs:
+        raise RuntimeError("не смог скачать ни один пример")
+    med = lambda xs: sorted(xs)[len(xs) // 2]  # noqa: E731
+    shots = [r["shot"] for r in refs if r["shot"] < 15] or [5.0]   # один долгий проезд камерой — не в счёт
+    wpms = [r["wpm"] for r in refs if r["wpm"] > 60]
+    langs = [r["lang"] for r in refs if r["lang"] in ("ru", "uz", "en")]
+    st = style()
+    vertical = sum(r["vertical"] for r in refs) * 2 >= len(refs)
+    st.update({"ref_urls": [r["url"] for r in refs], "ref_title": "; ".join(r["title"] for r in refs)[:300],
+               "fmt": "9:16" if vertical else "16:9", "shot": round(max(2.0, min(10.0, med(shots))), 1),
+               "wpm": int(max(110, min(145, med(wpms)))) if wpms else st["wpm"],   # хозяин: быстрее 145 — непонятно
+               "seconds": int(max(30, min(1500, med([r["dur"] for r in refs])))),
+               "lang": st["lang"] if st.get("lang_lock") else (max(set(langs), key=langs.count) if langs else st["lang"])})
+    st["minutes"] = round(st["seconds"] / 60, 1)
+    sample = "\n\n---\n\n".join(f"[{r['title']}]\n{r['text'][:1500]}" for r in refs)
+    st["notes"] = brain(
+        "Вот расшифровки нескольких коротких YouTube-роликов про историю. Опиши их ОБЩИЙ СТИЛЬ так, чтобы другой автор мог "
+        "писать свои сценарии в той же манере (но о других темах и своими словами): как устроен крючок в первые 2–3 секунды, "
+        "тон рассказчика, длина предложений, как подаются цифры и факты, как держит внимание, как заканчивает. "
+        "6–8 коротких пунктов по-русски, без пересказа содержания.\n\n" + sample[:6000], max_tokens=800).strip() or st["notes"]
+    MEM.mkdir(parents=True, exist_ok=True)
+    STYLE_F.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+    return st
+
+
+# ---------- сценарий ----------
+def research(topic: str, tech: bool = False) -> dict:
+    """Статья Википедии по теме (англ., иначе рус.) — основа фактов сценария. {} — не нашли."""
+    import httpx
+    head = re.split(r"[:—–(]", topic)[0].strip() or topic   # «Dancing Plague of 1518: When…» → «Dancing Plague of 1518»
+    latin = " ".join(re.findall(r"[A-Za-z0-9][A-Za-z0-9.'\-]*", head))
+    keys = {w.lower() for w in re.findall(r"[A-Za-zА-Яа-яЁё0-9]{4,}", head)} - {"the", "that", "with", "when", "from"}
+    for lang, q in (("en", latin or head), ("ru", head)):
+        try:
+            api = f"https://{lang}.wikipedia.org/w/api.php"
+            r = httpx.get(api, headers=UA, timeout=20, params={"action": "query", "list": "search", "srsearch": q,
+                                                                 "srlimit": 10 if tech else 5, "format": "json"})
+            hits = r.json().get("query", {}).get("search", [])
+            # статья должна быть про тему: в названии — хотя бы одно ключевое слово темы (не «Black Death» вместо «Dancing Plague»)
+            hits = [h for h in hits if not keys or any(k in h["title"].lower() for k in keys)]
+            if not hits:
+                continue
+            if tech:   # моушн-режим про технику: «Bismarck» → линкор, а не канцлер
+                tw = re.compile(r"battleship|warship|\bship|cruiser|destroyer|carrier|submarine|u-boat|aircraft|bomber|fighter|"
+                                r"airship|tank|vehicle|locomotive|rocket|missile|\bgun\b|rifle|howitzer|helicopter|"
+                                r"линкор|корабл|самол|танк|подлод|ракет", re.I)
+                hits.sort(key=lambda h: not tw.search(h["title"] + " " + re.sub(r"<[^>]+>", "", h.get("snippet", ""))))
+            title = hits[0]["title"]
+            r = httpx.get(api, headers=UA, timeout=30, params={"action": "query", "prop": "extracts", "explaintext": 1,
+                                                                 "titles": title, "format": "json", "redirects": 1})
+            page = next(iter(r.json()["query"]["pages"].values()))
+            text = re.sub(r"\n==+ (See also|References|External links|Notes|Further reading|Литература|Примечания|Ссылки) ==+.*",
+                          "", page.get("extract", ""), flags=re.S)
+            if len(text) > 800:
+                return {"title": title, "url": f"https://{lang}.wikipedia.org/wiki/{title.replace(' ', '_')}",
+                        "text": text[:14000]}
+        except Exception as e:  # noqa: BLE001
+            log(f"  википедия: {str(e)[:80]}")
+    return {}
+
+
+def factcheck(sc: dict, src: dict) -> dict:
+    """Проверка сценария по статье: неверные даты/цифры/имена исправляются, сомнительное убирается."""
+    if not src:
+        return sc
+    lines = "\n".join(f"{i}. {x['text']}" + (f"  [карточка: {x['fact'].get('label')} = {x['fact'].get('value')}]"
+                                             if isinstance(x.get("fact"), dict) else "")
+                      + (f"  [визуал: {json.dumps(x['viz'], ensure_ascii=False)}]" if isinstance(x.get("viz"), dict) else "")
+                      for i, x in enumerate(sc["scenes"]))
+    raw = brain(f"Ты фактчекер исторического канала. Источник — статья «{src['title']}»:\n\n{src['text'][:9000]}\n\n"
+                f"Сценарий (по сценам):\n{lines}\n\nНайди сцены, где дата, число, имя, место или событие НЕ совпадает с "
+                "источником или выдумано. Исправь их по источнику (тот же язык, та же длина, тот же стиль). Карточку тоже исправь "
+                "или убери (null). Верни ТОЛЬКО JSON: {\"fixes\": [{\"i\": номер, \"text\": \"исправленный текст\", "
+                "\"fact\": {\"label\": \"...\", \"value\": \"...\"} или null, \"viz\": исправленный визуал целиком (если в нём "
+                "неверная цифра/дата/координата; иначе не пиши)}], \"title\": \"исправленное название или пусто\"}. "
+                "Если всё верно — {\"fixes\": []}.", max_tokens=3000)
+    try:
+        j = parse_json(raw)
+        for f in j.get("fixes", []):
+            i = int(f.get("i", -1))
+            if 0 <= i < len(sc["scenes"]) and f.get("text"):
+                sc["scenes"][i]["text"] = f["text"]
+                sc["scenes"][i]["fact"] = f.get("fact") if isinstance(f.get("fact"), dict) else None
+            if 0 <= i < len(sc["scenes"]) and isinstance(f.get("viz"), dict) and isinstance(sc["scenes"][i].get("viz"), dict):
+                sc["scenes"][i]["viz"] = f["viz"]
+        if j.get("title"):
+            sc["title"] = j["title"][:90]
+        log(f"  фактчек: исправлено сцен {len(j.get('fixes', []))}")
+    except Exception as e:  # noqa: BLE001
+        log(f"  фактчек не разобрался: {e}")
+    return sc
+
+
+# Правила крючка и удержания (сжато из MIT-скиллов coreyhaines31/marketingskills: social, marketing-psychology, copywriting;
+# полные тексты — memory/history/skills/). хозяин 02.12: «секреты, которые вы не знали», цепляющее начало.
+HOOKS = """КРЮЧОК И УДЕРЖАНИЕ (обязательно):
+- Сцена 1 (первые 2–3 секунды) — крючок одной-двумя короткими фразами, БЕЗ вступлений. Типы на выбор (примеры — только форма, факты бери из темы):
+  секрет («One detail was kept secret for 40 years.»), опровержение мифа («Everything you know about X is wrong.»),
+  шоковая цифра («2,700 men. One ship. 38 minutes.»), загадка-вопрос («Why did the loser of the trials win the war?»).
+  Крючок обещает тайну/поворот, который раскроется только в конце (открытая петля).
+- Сцена 2 — сразу ставка: почему это важно и что было на кону. Никакой «Это история о…».
+- Каждые 15–20 секунд — новый поворот или «но это ещё не всё» другими словами (без штампов), чтобы не листали.
+- Последняя сцена — разгадка обещанной тайны + один вопрос зрителю для комментариев.
+- Живой разговорный тон, как рассказчик, а не учебник: короткие фразы, глаголы, конкретика (имена, цифры, места).
+- Запрещены штампы ИИ: «It's not X, it's Y», «In a world», «delve», «Let's dive in», «buckle up», «game-changer», риторические «Imagine…».
+SEO: title — главный ключ (имя объекта/события) в начале, до 55 символов, с интригой, без кликбейт-лжи; description — первая строка
+с ключом и интригой, потом 1–2 предложения сути; tags — 10–12: конкретные (имена, модели, годы) + широкие (history, military history)."""
+
+
+def script(topic: str, st: dict, src: dict | None = None, motion: bool = False) -> dict:
+    secs = st.get("seconds") or st.get("minutes", 8) * 60
+    words = int(secs / 60 * st["wpm"])
+    short = st["fmt"] == "9:16"
+    lang = {"ru": "русском", "uz": "узбекском (латиница)", "en": "английском"}[st["lang"]]
+    prompt = f"""Напиши сценарий ролика для YouTube-канала, который рассказывает и объясняет историю.
+Тема: {topic}
+Язык озвучки: на {lang}. Длина текста: около {words} слов (≈{secs} секунд){' — это YouTube Shorts: первая фраза — крючок, без вступлений и приветствий' if short else ''}.
+Стиль рассказчика:
+{st['notes']}
+{HOOKS if short else ''}
+{('ИСТОЧНИК (бери факты отсюда: даты, имена, места, цифры; ничего не выдумывай сверх него и общеизвестного): статья «' + src['title'] + '»:' + chr(10) + src['text'][:9000] + chr(10)) if src else ''}
+Ролик должен быть ИНФОРМАТИВНЫМ: в каждой сцене — конкретный исторический факт (год, имя, место, число, причина или
+последствие), а не общие слова и не «эмоции ради эмоций». Структура: крючок (самый поразительный факт) → контекст
+(когда, где, зачем это появилось) → как это было устроено / как развивались события → поворотный момент →
+последствия и что с этим стало потом → короткий итог-вывод. Объясняй «почему», а не только «что».
+УДЕРЖАНИЕ И РЕКОМЕНДАЦИИ (03.12, хозяин): в крючке пообещай развязку, которая раскроется только в конце («…и вот чем это кончилось»); в середине — одна фраза-мостик, чтобы досмотрели («но самое странное было дальше»). ПОСЛЕДНЯЯ сцена — отдельная, короткая (до 3 секунд речи): один вопрос зрителю для комментариев по теме ролика + призыв на языке озвучки по смыслу «Ставь лайк и подпишись, чтобы не пропустить новую историю» (англ.: "Like and subscribe for a new story every day."). Призыв — только в последней сцене, один раз, без fact.
+Текст озвучки — только на языке озвучки, ни одного английского слова. Название, текст превью, описание и теги — тоже на языке озвучки. Правила: только проверенные исторические факты (даты, имена, места); если факт спорный — так и скажи; не выдумывай цитаты.
+Раздели текст на сцены по {'1–2 предложения' if short else '2–4 предложения'}. Для каждой сцены дай 2–3 запроса для поиска картинок в Wikimedia Commons
+НА АНГЛИЙСКОМ (конкретно: имя, место, событие, картина, карта — например "Battle of Kulikovo painting",
+"Amir Timur portrait", "map of Golden Horde 14th century") и одно описание кадра на английском для генерации, если
+картинку не найдём (prompt: подробное описание кадра на английском: кто/что, где, ракурс, эпоха, детали).
+В ПЕРВОЙ сцене fact — место и год события (например {{"label": "Pacific Ocean", "value": "1944"}}).
+Запросы для картинок ОБЯЗАТЕЛЬНО содержат точное название предмета/события (например "USS Iowa BB-61 1944 photograph").
+Если в сцене есть яркая цифра или факт — добавь "fact": {{"label": "короткая подпись 1–3 слова", "value": "ЦИФРА С ЕДИНИЦЕЙ"}}
+(например {{"label": "длина ствола", "value": "20 метров"}}); в остальных сценах fact не пиши.
+Верни ТОЛЬКО JSON:
+{{"title": "название ролика (до 70 символов, интригующее, но честное — без преувеличений и неправды)", "thumb": "текст на превью, 2–4 слова",
+"description": "описание для YouTube, 2–3 предложения", "tags": ["..."], "mood": "одно слово под тему для музыки: epic (техника, сила, битва), triumph (победа, рекорд, подвиг), dark (война, катастрофа, зло), tense (погоня, напряжение, тайная операция), mystery (загадка, нераскрытое, шпионы), sad (трагедия, гибель, потеря), funny (курьёз, нелепая история), calm (изобретение, наука, природа)",
+"scenes": [{{"text": "текст озвучки", "queries": ["...", "..."], "prompt": "...", "fact": {{"label": "...", "value": "..."}}}}]}}"""
+    if st["lang"] == "en" and st.get("seo", True):   # SEO-агент: реальные запросы зрителей YouTube по теме
+        try:
+            import seo
+            kw = seo.yt_keywords(topic)
+            if kw:
+                log(f"  SEO: {len(kw)} запросов YouTube ({', '.join(kw[:3])}…)")
+                prompt += ("\nЛюди на YouTube реально ищут по этой теме (подсказки поиска): " + "; ".join(kw) +
+                           ".\nСамую подходящую фразу поставь в начало title и в первую строку description, остальные подходящие — в tags. "
+                           "Не вставляй фразы, которые не про этот ролик.")
+        except Exception as e:  # noqa: BLE001
+            log(f"  SEO-подсказки не получены: {str(e)[:60]}")
+    if motion:
+        import motion as mo
+        prompt += "\n" + mo.prompt_addon() + ("\nИтоговый JSON: те же поля + \"subject\", \"header\", а в каждой сцене "
+                                             "\"viz\" (вместо queries/prompt/fact).")
+    for attempt in range(3):
+        raw = brain(prompt, max_tokens=8000)
+        try:
+            j = parse_json(raw)
+            if j.get("scenes"):
+                j["scenes"] = [s for s in j["scenes"] if s.get("text", "").strip()]
+                got = sum(len(s["text"].split()) for s in j["scenes"])
+                if got < words * 0.75 and attempt < 2:   # мозг любит писать коротко — просим ещё раз, длиннее
+                    log(f"  сценарий короткий ({got} из ~{words} слов), прошу длиннее")
+                    prompt += f"\n\nВАЖНО: прошлый вариант был {got} слов — слишком коротко. Нужно не меньше {words} слов."
+                    continue
+                if st["lang"] != "en":   # мозг иногда вставляет английские слова в озвучку — переписать такие сцены
+                    for s in j["scenes"]:
+                        if re.search(r"\b[A-Za-z]{3,}\b", s["text"]) and not re.search(r"\b[IVXLC]+\b", s["text"]):
+                            fix = brain("Перепиши текст без единого английского слова (имена и термины — на языке текста), "
+                                        f"смысл и длину сохрани. Верни только текст.\n\n{s['text']}", max_tokens=500).strip()
+                            if fix and not re.search(r"\b[A-Za-z]{4,}\b", fix):
+                                s["text"] = fix
+                return j
+        except Exception as e:  # noqa: BLE001
+            log(f"  сценарий не разобрался ({e}), ещё раз")
+    raise RuntimeError("мозг не смог написать сценарий")
+
+
+def topics(n: int = 10) -> str:
+    st = style()
+    return brain(f"Предложи {n} тем для роликов YouTube-канала, который рассказывает историю (язык канала: {st['lang']}). "
+                 "Темы, которые цепляют: загадки, повороты судьбы, великие битвы, империи, история Центральной Азии и мира. "
+                 "Каждая — одна строка: цепляющее название — почему зайдёт (5–8 слов). По-русски.", max_tokens=900)
+
+
+# ---------- озвучка ----------
+async def _tts(text: str, voice: str, rate: str, path: Path) -> list[dict]:
+    import edge_tts
+    words, audio = [], bytearray()
+    c = edge_tts.Communicate(text, voice, rate=rate, boundary="WordBoundary")
+    async for ch in c.stream():
+        if ch["type"] == "audio":
+            audio.extend(ch["data"])
+        elif ch["type"] == "WordBoundary":
+            s = ch["offset"] / 1e7
+            words.append({"w": ch["text"], "s": s, "e": s + ch["duration"] / 1e7})
+    path.write_bytes(bytes(audio))
+    return words
+
+
+def _local_tts(text: str, lang: str, rate: int, path: Path) -> bool:
+    """Запасной голос без интернета: Piper (ru, Дмитрий) → macOS say (Milena). Темп — через atempo."""
+    raw = path.with_suffix(".raw.wav")
+    ok = False
+    model = ROOT / "voice" / "piper" / "ru_RU-dmitri-medium.onnx"
+    if lang == "ru" and model.exists():
+        try:
+            import wave
+            from piper import PiperVoice
+            if "v" not in _PIPER:
+                _PIPER["v"] = PiperVoice.load(str(model))
+            with wave.open(str(raw), "wb") as w:
+                _PIPER["v"].synthesize_wav(text, w)
+            ok = raw.exists() and raw.stat().st_size > 2000
+        except Exception as e:  # noqa: BLE001
+            log(f"  piper: {e}")
+    if not ok and lang in ("ru", "en"):
+        aiff = path.with_suffix(".aiff")
+        subprocess.run(["say", "-v", "Milena" if lang == "ru" else "Daniel", "-o", str(aiff), text], check=False)
+        if aiff.exists():
+            subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@22050", str(aiff), str(raw)], check=False)
+            aiff.unlink(missing_ok=True)
+            ok = raw.exists()
+    if not ok:
+        return False
+    tempo = max(0.75, min(1.4, 1 + rate / 100))
+    editor.run([editor.FF, "-v", "error", "-y", "-i", str(raw), "-af", f"atempo={tempo:.3f}", "-ar", "44100", str(path)])
+    raw.unlink(missing_ok=True)
+    return True
+
+
+_PIPER: dict = {}
+
+
+ELEVEN_VOICE = "nPczCjzI2devNBz1zQrb"   # Brian — глубокий голос рассказчика (готовый голос ElevenLabs)
+ELEVEN_RESERVE = 6000                    # столько символов в месяц не трогаем — это голос самого Альтрона
+_ELEVEN: dict = {}
+
+
+def _eleven_left() -> int:
+    import httpx
+    if "left" not in _ELEVEN:
+        try:
+            k = (ROOT / "config" / "elevenlabs.key").read_text().strip()
+            j = httpx.get("https://api.elevenlabs.io/v1/user/subscription", headers={"xi-api-key": k}, timeout=15).json()
+            _ELEVEN["left"] = int(j["character_limit"]) - int(j["character_count"])
+        except Exception:  # noqa: BLE001
+            _ELEVEN["left"] = 0
+    return _ELEVEN["left"]
+
+
+def _eleven(text: str, rate: int, path: Path) -> list[dict] | None:
+    """ElevenLabs Flash v2.5 (полцены) с метками символов → слова для субтитров. None — нельзя/не вышло."""
+    import base64
+    import httpx
+    if _eleven_left() - len(text) // 2 < ELEVEN_RESERVE:
+        return None
+    try:
+        k = (ROOT / "config" / "elevenlabs.key").read_text().strip()
+        r = httpx.post(f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVEN_VOICE}/with-timestamps",
+                       params={"output_format": "mp3_44100_128"}, headers={"xi-api-key": k}, timeout=120,
+                       json={"text": text, "model_id": "eleven_flash_v2_5",
+                             "voice_settings": {"stability": 0.45, "similarity_boost": 0.8,
+                                                "speed": max(0.7, min(1.2, 1 + rate / 100))}})
+        if r.status_code != 200:
+            log(f"  elevenlabs: {r.status_code} {r.text[:100]}")
+            _ELEVEN["left"] = 0
+            return None
+        j = r.json()
+        path.write_bytes(base64.b64decode(j["audio_base64"]))
+        _ELEVEN["left"] -= len(text) // 2
+        al = j.get("alignment") or {}
+        words, cur, s0, e0 = [], "", 0.0, 0.0
+        for ch, a, b in zip(al.get("characters", []), al.get("character_start_times_seconds", []),
+                            al.get("character_end_times_seconds", [])):
+            if ch.isspace():
+                if cur:
+                    words.append({"w": cur, "s": s0, "e": e0})
+                cur = ""
+                continue
+            if not cur:
+                s0 = a
+            cur, e0 = cur + ch, b
+        if cur:
+            words.append({"w": cur, "s": s0, "e": e0})
+        return words
+    except Exception as e:  # noqa: BLE001
+        log(f"  elevenlabs: {str(e)[:80]}")
+        return None
+
+
+OAI_VOICE = "ash"   # хозяин 02.12: голос скучный → эмоциональный рассказчик (OpenAI gpt-4o-mini-tts с указаниями по эмоциям)
+OAI_STYLE = ("You are a viral YouTube Shorts storyteller. Voice: energetic, emotional, gripping, never flat or robotic. "
+             "Open with a punchy, surprised hook. Sound genuinely amazed at shocking facts and numbers (a 'wow, really?' energy), "
+             "lean in with suspense before reveals, use a short dramatic pause before the twist, vary pitch and pace, "
+             "smile on light moments, and end with a confident, curious question to the viewer. Clear American English.")
+
+
+def _align(text: str, ww: list[dict]) -> list[dict]:
+    """Слова сценария (с верным написанием) ← время слов из распознавания."""
+    import difflib
+    toks = [x.strip("«»\"()") for x in text.split() if x.strip("«»\"()")]
+    norm = lambda x: re.sub(r"\W", "", x).lower()
+    a, b = [norm(x) for x in toks], [norm(x["w"]) for x in ww]
+    tm: list = [None] * len(toks)
+    for blk in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks():
+        for j in range(blk.size):
+            tm[blk.a + j] = (ww[blk.b + j]["s"], ww[blk.b + j]["e"])
+    end = ww[-1]["e"] if ww else 0.0
+    out, i = [], 0
+    while i < len(toks):   # несовпавшие слова — равномерно между соседями
+        if tm[i]:
+            out.append({"w": toks[i], "s": tm[i][0], "e": tm[i][1]}); i += 1; continue
+        j = i
+        while j < len(toks) and not tm[j]:
+            j += 1
+        s0 = out[-1]["e"] if out else 0.0
+        e0 = tm[j][0] if j < len(toks) else end
+        step = max(0.05, (e0 - s0) / (j - i))
+        for k in range(i, j):
+            out.append({"w": toks[k], "s": s0 + (k - i) * step, "e": s0 + (k - i + 1) * step})
+        i = j
+    return out
+
+
+def _local_words(path: Path) -> list[dict]:
+    try:
+        import mlx_whisper
+        r = mlx_whisper.transcribe(str(path), path_or_hf_repo="mlx-community/whisper-large-v3-turbo",
+                                   language="en", word_timestamps=True, verbose=None)
+        return [{"w": w["word"].strip(), "s": w["start"], "e": w["end"]} for sg in r.get("segments", []) for w in sg.get("words", [])]
+    except Exception as e:  # noqa: BLE001
+        log(f"  локальный whisper: {str(e)[:80]}")
+        return []
+
+
+def _openai_tts(text: str, rate: int, path: Path) -> list[dict] | None:
+    """Голос OpenAI с манерой рассказчика (~$0.015/мин, бюджет хозяина $10/мес на всё) + метки слов локально. None — не вышло."""
+    import httpx
+    try:
+        k = (ROOT / "config" / "openai.key").read_text().strip()
+        h = {"Authorization": f"Bearer {k}"}
+        r = httpx.post("https://api.openai.com/v1/audio/speech", headers=h, timeout=120, json={
+            "model": "gpt-4o-mini-tts", "voice": style().get("oai_voice", OAI_VOICE), "input": text,
+            "instructions": style().get("oai_style", OAI_STYLE), "response_format": "mp3",
+            "speed": max(0.8, min(1.25, 1 + rate / 100))})
+        if r.status_code != 200:
+            log(f"  openai tts: {r.status_code} {r.text[:100]}")
+            return None
+        path.write_bytes(r.content)
+        ww = _local_words(path)   # метки слов — локальный whisper на Mac (бесплатно)
+        return _align(text, ww) if ww else spread(text, editor.duration(path) - 0.1)
+    except Exception as e:  # noqa: BLE001
+        log(f"  openai tts: {str(e)[:80]}")
+        return None
+
+
+def tts(text: str, voice: str, rate: str, path: Path) -> list[dict]:
+    """Английский: эмоциональный OpenAI → Edge TTS (бесплатно) → ElevenLabs → локальный голос."""
+    if voice.startswith("en") and style().get("tts", "openai") == "openai":
+        w = _openai_tts(text, int(rate.strip("%") or 0), path)
+        if w and path.exists() and path.stat().st_size > 2000:
+            return w
+    for attempt in range(2):
+        try:
+            w = asyncio.run(_tts(text, voice, rate, path))
+            if path.exists() and path.stat().st_size > 2000:
+                return w
+        except Exception as e:  # noqa: BLE001
+            log(f"  edge: {str(e)[:60]}")
+            time.sleep(2)
+    lang = voice[:2]
+    if lang == "en":
+        w = _eleven(text, int(rate.strip("%") or 0), path)
+        if w:
+            return w
+    if _local_tts(text, lang, int(rate.strip("%") or 0), path):
+        return []
+    raise RuntimeError("озвучка не получилась ни одним голосом")
+
+
+def spread(text: str, dur: float) -> list[dict]:
+    """Слова сценария по времени пропорционально длине (для запасного голоса без меток слов) — имена пишутся верно."""
+    toks = [x.strip("«»\"()") for x in text.split() if x.strip("«»\"()")]
+    weights = [len(x) + 2 + (6 if re.search(r"[.!?…]$", x) else 3 if x.endswith(",") else 0) for x in toks]
+    k, t, out = (dur - 0.1) / max(1, sum(weights)), 0.05, []
+    for x, wt in zip(toks, weights):
+        out.append({"w": x, "s": t, "e": t + k * (len(x) + 2)})
+        t += k * wt
+    return out
+
+
+def _punct(words: list[dict], text: str) -> list[dict]:
+    """Edge отдаёт слова без знаков препинания — вернём точки, чтобы субтитры делились по фразам."""
+    toks = text.split()
+    k = 0
+    for w in words:
+        while k < len(toks) and re.sub(r"\W", "", toks[k]).lower() != re.sub(r"\W", "", w["w"]).lower():
+            k += 1
+        if k < len(toks):
+            w["w"] = toks[k].strip("«»\"()")
+            k += 1
+    return words
+
+
+# ---------- картинки ----------
+GENERIC = {"photo", "photograph", "painting", "image", "picture", "portrait", "historical", "history", "scene", "view",
+           "century", "the", "with", "from", "during", "battle", "ship", "tank", "army", "navy", "war", "world", "military"}
+
+
+def commons(query: str, n: int = 4) -> list[dict]:
+    import httpx
+    keys = [w.lower() for w in re.findall(r"[A-Za-z0-9\-]{3,}", query) if w.lower() not in GENERIC]
+    try:
+        r = httpx.get("https://commons.wikimedia.org/w/api.php", headers=UA, timeout=20, params={
+            "action": "query", "format": "json", "generator": "search", "gsrnamespace": 6, "gsrlimit": 12,
+            "gsrsearch": f"{query} filetype:bitmap", "prop": "imageinfo", "iiprop": "url|size|extmetadata",
+            "iiurlwidth": 2000})
+        pages = sorted(r.json().get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 99))
+    except Exception:  # noqa: BLE001
+        return []
+    res = []
+    for p in pages:
+        ii = (p.get("imageinfo") or [{}])[0]
+        md = ii.get("extmetadata", {})
+        lic = md.get("LicenseShortName", {}).get("value", "")
+        if ii.get("width", 0) < 700 or not re.search(r"public domain|pd|cc", lic, re.I):
+            continue
+        if keys and not any(k in p["title"].lower() for k in keys):   # не по теме — пропустить (гаубица вместо линкора)
+            continue
+        artist = re.sub(r"<[^>]+>", "", md.get("Artist", {}).get("value", "")).strip()[:80]
+        res.append({"url": ii.get("thumburl") or ii["url"], "page": ii.get("descriptionurl", ""),
+                    "credit": f"{p['title'].replace('File:', '')} — {artist or 'Wikimedia Commons'} ({lic})"})
+        if len(res) >= n:
+            break
+    return res
+
+
+def download(url: str, path: Path) -> bool:
+    import httpx
+    try:
+        r = httpx.get(url, headers=UA, timeout=60, follow_redirects=True)
+        if r.status_code != 200 or len(r.content) < 15000:
+            return False
+        path.write_bytes(r.content)
+        from PIL import Image
+        Image.open(path).verify()
+        return True
+    except Exception:  # noqa: BLE001
+        path.unlink(missing_ok=True)
+        return False
+
+
+_AI_PER_VIDEO: dict[str, int] = {}
+
+
+def _openai_image(prompt: str, path: Path, fmt: str) -> bool:
+    """Платно (~$0.01 за кадр), только если хозяин разрешил: memory/history/openai_images_ok."""
+    import base64
+    import httpx
+    if not (MEM / "openai_images_ok").exists():
+        return False
+    import datetime
+    import json as _j
+    cnt = MEM / "openai_images_count.json"      # экономия (01.12, просьба хозяина): не больше N платных кадров в день
+    day = datetime.date.today().isoformat()
+    try:
+        c = _j.loads(cnt.read_text()) if cnt.exists() else {}
+    except Exception:  # noqa: BLE001
+        c = {}
+    cap = int(style().get("openai_images_per_day", 60))
+    vid = str(path.parent)                       # и не больше N платных кадров на ролик — остальное архив/повтор
+    if c.get(day, 0) >= cap or _AI_PER_VIDEO.get(vid, 0) >= int(style().get("openai_images_per_video", 6)):
+        return False
+    try:
+        k = (ROOT / "config" / "openai.key").read_text().strip()
+        r = httpx.post("https://api.openai.com/v1/images/generations", headers={"Authorization": f"Bearer {k}"}, timeout=180,
+                       json={"model": style().get("img_model", "gpt-image-2.5-flare"), "prompt": prompt[:3000], "n": 1,
+                             "quality": style().get("img_quality", "low"),
+                             "size": "1024x1536" if fmt == "9:16" else "1536x1024"})
+        if r.status_code != 200:
+            log(f"  openai image: {r.status_code} {r.text[:100]}")
+            return False
+        path.write_bytes(base64.b64decode(r.json()["data"][0]["b64_json"]))
+        cnt.write_text(_j.dumps({day: c.get(day, 0) + 1}))
+        _AI_PER_VIDEO[vid] = _AI_PER_VIDEO.get(vid, 0) + 1
+        return True
+    except Exception as e:  # noqa: BLE001
+        log(f"  openai image: {str(e)[:80]}")
+        return False
+
+
+def generated(prompt: str, path: Path, fmt: str) -> bool:
+    from urllib.parse import quote
+    if _openai_image(prompt, path, fmt):
+        return True
+    w, h = (1920, 1080) if fmt == "16:9" else (1080, 1920)
+    pk = ROOT / "config" / "pollinations.key"   # бесплатный ключ с enter.pollinations.ai (без него — лимит)
+    if pk.exists():
+        import httpx
+        try:
+            r = httpx.get(f"https://gen.pollinations.ai/image/{quote(prompt[:300])}", timeout=120, follow_redirects=True,
+                          params={"width": w, "height": h, "model": "flux", "nologo": "true"},
+                          headers={"Authorization": f"Bearer {pk.read_text().strip()}"})
+            if r.status_code == 200 and len(r.content) > 15000:
+                path.write_bytes(r.content)
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    if not download(f"https://image.pollinations.ai/prompt/{quote(prompt[:300])}?width={w}&height={h}&nologo=true&model=flux",
+                    path):
+        return False
+    from PIL import Image
+    im = Image.open(path).convert("RGB")   # срезать полоску снизу с водяным знаком
+    im.crop((0, 0, im.width, int(im.height * 0.93))).save(path, quality=92)
+    return True
+
+
+def title_card(text: str, path: Path) -> Path:
+    return editor.thumbnail(None, text[:60], path, (1920, 1080))
+
+
+def images_for(scene: dict, k: int, need: int, d: Path, fmt: str, used: set, credits: list, st: dict | None = None) -> list[Path]:
+    got: list[Path] = []
+    st = st or style()
+    if st.get("img_source") == "gen":
+        base = scene.get("prompt") or scene.get("queries", ["historical scene"])[0]
+        angles = ["", ", close-up detail shot", ", wide establishing shot", ", low angle dramatic view", ", over-the-shoulder view"]
+        if st.get("archival", True):   # 01.12 экономия: архивное фото пробуем в каждой сцене   # настоящие фото эпохи — исторично
+            for q in scene.get("queries", [])[:2]:
+                it = next((x for x in commons(q, 3) if x["url"] not in used), None)
+                p = d / f"img_{k:03d}_a.jpg"
+                if it and download(it["url"], p):
+                    used.add(it["url"])
+                    credits.append(it["credit"] + (f" {it['page']}" if it["page"] else ""))
+                    got.append(p)
+                    break
+        for j in range(len(got), need):
+            p = d / f"img_{k:03d}_{j}.jpg"
+            for attempt in range(2):
+                if generated(f"{base}{angles[j % len(angles)]}. {st['art']}", p, fmt):
+                    got.append(p)
+                    break
+                time.sleep(5)
+        if len(got) >= need:
+            return got
+    for q in scene.get("queries", [])[:3]:
+        for it in commons(q):
+            if it["url"] in used or len(got) >= need:
+                continue
+            p = d / f"img_{k:03d}_{len(got)}.jpg"
+            if download(it["url"], p):
+                used.add(it["url"])
+                credits.append(it["credit"] + (f" {it['page']}" if it["page"] else ""))
+                got.append(p)
+        if len(got) >= need:
+            break
+    tries = 0
+    while len(got) < need and tries < need + 1:
+        p = d / f"img_{k:03d}_{len(got)}.jpg"
+        pr = (scene.get("prompt") or scene.get("queries", ["historical scene"])[0]) + \
+             (", cinematic, dramatic light, highly detailed" if tries == 0 else f", different angle {tries}")
+        if generated(pr, p, fmt):
+            got.append(p)
+        tries += 1
+    if not got:
+        old = sorted(d.glob("img_*.jpg"))
+        got.append(old[(k * 7) % len(old)] if old else title_card(scene["text"].split(".")[0], d / f"img_{k:03d}_0.jpg"))
+    return got
+
+
+# ---------- конвейер ----------
+TECH = re.compile(r"battleship|warship|\bship\b|cruiser|destroyer|aircraft carrier|carrier\b|submarine|u-boat|aircraft|airplane|"
+                  r"\bplane\b|bomber|fighter jet|\bjet\b|airship|zeppelin|\btank\b|panzer|tiger|maus|locomotive|rocket|missile|"
+                  r"\bgun\b|cannon|howitzer|helicopter|\b(?:mig|su|tu|il|yak|b|f|me|bf)-?\d+|линкор|корабл|крейсер|эсминец|авианос|"
+                  r"самол[её]т|бомбардиров|истребител|танк|подлод|подводн\w+ лодк|ракет|пушк|орудие|вертол[её]т|паровоз", re.I)
+EVENT = re.compile(r"\bwar\b|battle of|olympic|plague|revolution|empire|dynasty|king|queen|emperor|massacre|treaty|"
+                   r"войн|битв|олимпи|чума|революц|импер|царь|король", re.I)
+
+
+def is_tech(topic: str) -> bool:
+    """Тема про конкретную машину (корабль, самолёт, танк, подлодка…)? Тогда моушн с 3D-моделью, иначе — фото-стиль."""
+    if TECH.search(topic):
+        # «Emu War», «Battle of …» без машины в названии — событие; «Battleship Bismarck: the hunt…» — техника
+        return not (EVENT.search(topic) and not re.search(r"battleship|warship|submarine|u-boat|bomber|\btank\b|линкор|подлод", topic, re.I))
+    if EVENT.search(topic) or len(topic.split()) > 4:
+        return False
+    src = research(topic, tech=True)   # короткое имя («Bismarck», «Maus») → смотрим, про что статья
+    return bool(src) and bool(TECH.search(src.get("title", "") + " " + src.get("text", "")[:300]))
+
+
+def make(topic: str, visual: str | None = None) -> dict:
+    st = style()
+    vis = visual or st.get("visual", "photo")
+    if vis == "auto":   # правило хозяина: моушн+3D — только про технику; войны, события, люди, спорт — фото-стиль
+        vis = "motion" if is_tech(topic) else "photo"
+        log(f"стиль по теме: {'моушн (техника)' if vis == 'motion' else 'фото (событие/люди)'}")
+    motion = vis == "motion"   # «motion» — моушн-графика (core/motion.py)
+    if motion:   # моушн-шортс: 60–100 с (по умолчанию ~85)
+        st = dict(st, seconds=st.get("motion_seconds", 85))
+    d = OUT / (slug(topic) + ("_motion" if motion else ""))
+    d.mkdir(parents=True, exist_ok=True)
+    sf = d / "script.json"
+    t0 = time.time()
+    if sf.exists():
+        sc = json.loads(sf.read_text(encoding="utf-8"))
+        log(f"сценарий уже есть: {len(sc['scenes'])} сцен")
+    else:
+        log(f"история «{topic}»: пишу сценарий ({st.get('seconds', 0)} с, {st['wpm']} слов/мин, {st['fmt']}"
+            f"{', моушн-графика' if motion else ''})…")
+        src = research(topic, tech=motion)
+        log(f"  источник: {src.get('title', 'не нашёл')}")
+        sc = script(topic, st, src, motion=motion)
+        sc = factcheck(sc, src)
+        if src:
+            sc["source"] = src["url"]
+        sf.write_text(json.dumps(sc, ensure_ascii=False, indent=1), encoding="utf-8")
+    voice = VOICES[st["lang"]]
+    # темп речи как у примера: меряем первую сцену и подгоняем rate
+    probe_w = tts(sc["scenes"][0]["text"], voice, "+0%", d / "probe.mp3")
+    pdur = (probe_w[-1]["e"] if probe_w else editor.duration(d / "probe.mp3")) / 60
+    real = (len(probe_w) or len(sc["scenes"][0]["text"].split())) / max(0.05, pdur)
+    rate = int(max(-30, min(10, (st["wpm"] / max(60, real) - 1) * 100)))
+    (d / "probe.mp3").unlink(missing_ok=True)
+    log(f"озвучка: {voice}, темп {rate:+d}% ({len(sc['scenes'])} сцен)…")
+    words, parts, durs, t, cards = [], [], [], 0.0, []
+    for k, s in enumerate(sc["scenes"]):
+        p = d / f"voice_{k:03d}.mp3"
+        w = _punct(tts(s["text"], voice, f"{rate:+d}%", p), s["text"])
+        dd = editor.duration(p) + 0.5   # пауза между сценами
+        if not w:
+            w = spread(s["text"], dd - 0.35)
+        words += [{"w": x["w"], "s": x["s"] + t, "e": x["e"] + t} for x in w]
+        f = s.get("fact") or {}
+        if st.get("facts", True) and not motion and isinstance(f, dict) and f.get("value"):
+            cards.append({"s": t + 0.2, "e": t + dd - 0.1, "label": str(f.get("label", "")), "value": str(f["value"])})
+        parts.append(p)
+        durs.append(dd)
+        t += dd
+    lst = d / "voice_list.txt"
+    for k, p in enumerate(parts):   # каждая сцена + её пауза → один голос
+        editor.run([editor.FF, "-v", "error", "-y", "-i", str(p), "-af", f"apad=whole_dur={durs[k]:.3f}",
+                    "-ar", "44100", "-ac", "1", str(p.with_suffix(".wav"))])
+    lst.write_text("".join(f"file '{p.with_suffix('.wav').name}'\n" for p in parts), encoding="utf-8")
+    voice_f = d / "voice.wav"
+    editor.run([editor.FF, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(voice_f)])
+    if motion:
+        import motion as mo
+        log(f"голос готов: {t / 60:.1f} мин. Моушн-графика…")
+        r = mo.build(sc, durs, voice_f, words, d, mood=sc.get("mood", st["mood"]), subs=st["subs"],
+                     title=sc.get("thumb") or sc["title"])
+        credits = r.get("credits", [])
+        return _finish(sc, d, r, credits, st, t, t0, parts, lst, motion=True)
+    log(f"голос готов: {t / 60:.1f} мин. Картинки…")
+    imgd = d / "img"
+    imgd.mkdir(exist_ok=True)
+    shots, used, credits = [], set(), []
+    for k, s in enumerate(sc["scenes"]):
+        need = max(1, min(6, round(durs[k] / st["shot"])))
+        imgs = images_for(s, k, need, imgd, st["fmt"], used, credits, st)
+        for j in range(need):   # картинок меньше, чем нужно — повторяем с другим движением камеры
+            shots.append({"img": str(imgs[j % len(imgs)]), "d": durs[k] / need})
+        if k % 5 == 0:
+            log(f"  картинки: сцена {k + 1}/{len(sc['scenes'])}")
+    log(f"монтаж: {len(shots)} кадров…")
+    r = editor.render(shots, voice_f, words, d, st["fmt"], mood=sc.get("mood", st["mood"]), subs=st["subs"],
+                      title=sc.get("thumb") or sc["title"], transition=st["transition"], cards=cards,
+                      sub_look=st.get("sub_look", ""))
+    return _finish(sc, d, r, credits, st, t, t0, parts, lst)
+
+
+CTA = {"en": "👍 Like & subscribe — a new history story every day. What story should we cover next? Tell us in the comments!",
+       "ru": "👍 Ставь лайк и подпишись — каждый день новая история. О чём рассказать дальше? Напиши в комментариях!",
+       "uz": "👍 Layk bosing va obuna bo'ling — har kuni yangi tarix. Keyingi video nima haqida bo'lsin? Izohda yozing!"}
+
+
+def _hashtag(sc: dict) -> str:
+    """Третий хэштег по теме ролика (первый конкретный тег): YouTube показывает до трёх над названием."""
+    for t in sc.get("tags", []):
+        h = re.sub(r"[^A-Za-z0-9]", "", t.title())
+        if 3 < len(h) <= 28 and h.lower() not in ("shorts", "history", "militaryhistory"):
+            return " #" + h
+    return ""
+
+
+def _finish(sc: dict, d: Path, r: dict, credits: list, st: dict, t: float, t0: float, parts: list, lst: Path,
+            motion: bool = False) -> dict:
+    sf = d / "script.json"
+    for p in list(d.glob("voice_*.mp3")) + list(d.glob("voice_*.wav")) + [lst]:
+        p.unlink(missing_ok=True)
+    tags = ", ".join(sc.get("tags", [])[:15])
+    sc["upload"] = {"file": r["video"], "thumb": r["thumb"], "title": sc["title"][:90],
+                    "description": (sc.get("description", "") + "\n\n" + CTA.get(st.get("lang", "en"), CTA["en"])
+                                    + ("\n\n#shorts #history" + _hashtag(sc) if st["fmt"] == "9:16" else "")
+                                    + ("\n\nSource: " + sc["source"] if sc.get("source") else "")
+                                    + ("\n\n" + editor.MUSIC_CREDIT if getattr(editor, "LAST_MUSIC", None) else "")
+                                    + (("\n\n" if motion else "\n\nImages: ") + "; ".join(dict.fromkeys(credits))
+                                       if credits else ""))[:4800],
+                    "tags": sc.get("tags", [])[:12]}
+    sf.write_text(json.dumps(sc, ensure_ascii=False, indent=1), encoding="utf-8")
+    cred = "\n".join(f"• {c}" for c in dict.fromkeys(credits))
+    (d / "publish.md").write_text(
+        f"# {sc['title']}\n\n{sc.get('description', '')}\n\n"
+        + ((f"Авторы (3D-модели):\n{cred}\n\n" if motion else f"Источники изображений (Wikimedia Commons):\n{cred}\n\n")
+           if cred else "")
+        + f"Теги: {tags}\n\nФайл: {r['video']}\nПревью: {r['thumb']}\n", encoding="utf-8")
+    r.update({"title": sc["title"], "minutes": round(t / 60, 1), "seconds": round(t), "build_min": round((time.time() - t0) / 60, 1)})
+    (d / "result.json").write_text(json.dumps(r, ensure_ascii=False, indent=1), encoding="utf-8")
+    log(f"готово за {r['build_min']} мин: {r['video']} · {'OK' if r['qc']['ok'] else r['qc']['problems']}")
+    return r
+
+
+# ---------- автопилот: тема из очереди → ролик → выкладка ----------
+AUTO_FLAG = MEM / "autopilot_on"
+QUEUE_F = MEM / "topics.json"
+ACCOUNT_F = MEM / "account.txt"   # имя канала истории в youtube-mcp (после «подключи канал истории»)
+LAST_F = MEM / "autopilot_last.txt"
+PUBLISH_UTC = 15   # 15:00 UTC = 10:00 Нью-Йорк, 20:00 Ташкент — хорошее время для англоязычных Shorts
+
+
+def _web_topics() -> str:
+    """Свежие реальные темы из интернета: Википедия «в этот день» на ближайшие 3 дня + избранная статья дня."""
+    import datetime
+    import httpx
+    out = []
+    for k in range(3):
+        d = datetime.date.today() + datetime.timedelta(days=k)
+        try:
+            j = httpx.get(f"https://en.wikipedia.org/api/rest_v1/feed/onthisday/events/{d.month:02d}/{d.day:02d}",
+                          headers=UA, timeout=20).json()
+            out += [f"{e['year']}: {e['text'][:160]}" for e in j.get("events", []) if int(e.get("year", 3000)) < 1990]
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        d = datetime.date.today()
+        j = httpx.get(f"https://en.wikipedia.org/api/rest_v1/feed/featured/{d.year}/{d.month:02d}/{d.day:02d}", headers=UA,
+                      timeout=20).json()
+        out += [j.get("tfa", {}).get("normalizedtitle", "")] + [x.get("normalizedtitle", "") for x in j.get("mostread", {}).get("articles", [])[:20]]
+    except Exception:  # noqa: BLE001
+        pass
+    import random
+    random.shuffle(out)
+    return "; ".join(x for x in out if x)[:6000]
+
+
+def queue() -> dict:
+    q = json.loads(QUEUE_F.read_text(encoding="utf-8")) if QUEUE_F.exists() else {"queue": [], "done": []}
+    if not q["queue"]:
+        st = style()
+        lang = {"en": "English", "ru": "Russian", "uz": "Uzbek"}[st["lang"]]
+        web = _web_topics()   # хозяин 02.12: темы брать из интернета (Википедия: «в этот день» + избранные статьи)
+        raw = brain(f"Give 15 topics for viral YouTube Shorts about history ({lang} audience). Use mostly these REAL events and "
+                    f"articles from Wikipedia (pick the most surprising, story-like ones; skip events after 1990 and fresh tragedies): "
+                    f"{web}\nMix: about 6 topics about one specific military machine (tank, jet, ship, submarine) and the rest "
+                    "events, people, inventions. Also allowed: military machines and their "
+                    "strange stories, famous battles with a twist, ancient empires, inventions, short historical parables "
+                    "with a moral. Each topic is concrete (names, years). Do not repeat these: "
+                    + "; ".join(q["done"][-60:]) + f"\nReturn ONLY a JSON array of strings in {lang}.", max_tokens=2500)
+        try:
+            got = parse_json(raw)
+        except Exception:  # noqa: BLE001 — 03.12: ответ оборвался на середине (лимит слов) → берём целые строки, а не «нет тем»
+            got = [json.loads(f'"{x}"') for x in re.findall(r'"((?:[^"\\\n]|\\.){15,})"\s*(?:,|\])', raw or "")]
+        q["queue"] = [t for t in got if isinstance(t, str) and t not in q["done"]][:15]
+        MEM.mkdir(parents=True, exist_ok=True)
+        QUEUE_F.write_text(json.dumps(q, ensure_ascii=False, indent=1), encoding="utf-8")
+    return q
+
+
+def upload(folder: Path, privacy: str = "private", publish_at: str | None = None) -> str:
+    """Выкладка на канал истории (не на My Shop). Без подключённого канала — не выкладывает."""
+    import yt_upload
+    acc = ACCOUNT_F.read_text().strip() if ACCOUNT_F.exists() else ""
+    if not acc:
+        return "Канал истории ещё не подключён: скажите «подключи канал истории»."
+    up = json.loads((folder / "script.json").read_text(encoding="utf-8")).get("upload")
+    if not up:
+        return "В этой папке нет готового ролика."
+    cmd = [yt_upload.NODE, str(yt_upload.CLI), "upload-video", "--video-path", up["file"], "--title", re.sub(r"[<>]", "", up["title"]),
+           "--description", re.sub(r"[<>]", "", up["description"]), "--made-for-kids=false", "--category-id", "27",
+           "--account", acc, "--privacy-status", "private" if publish_at else privacy, "--wait", "--json",
+           "--contains-synthetic-media"]   # реалистичные ИИ-кадры реальных событий — YouTube требует отметку
+    for t in up["tags"]:
+        cmd += ["--tags", re.sub(r"[<>,]", "", t)[:60]]
+    if publish_at:
+        cmd += ["--publish-at", publish_at]
+    if publish_at or privacy != "private":
+        cmd.append("--confirm")   # хозяин включил автопилот / сказал «да»
+    if Path(up["thumb"]).exists() and Path(up["thumb"]).stat().st_size < 2_000_000:
+        cmd += ["--thumbnail-path", up["thumb"]]
+    r = subprocess.run(cmd, capture_output=True, text=True, env=yt_upload.env(), timeout=1800)
+    m = re.search(r'"(?:videoId|video_id|id)"\s*:\s*"([\w-]{11})"', r.stdout) or re.search(r"youtu\.be/([\w-]{11})", r.stdout)
+    if r.returncode or not m:
+        err = re.sub(r"(ya29\.|1//)[\w.-]+", "***", (r.stderr or r.stdout)[-300:])
+        return f"Не получилось выложить (код {r.returncode}): {err.strip()}"
+    url = f"https://youtu.be/{m.group(1)}"
+    (folder / "uploaded.txt").write_text(f"{url} {publish_at or privacy} {time.strftime('%F %T')}\n", encoding="utf-8")
+    return url
+
+
+PUBLISH_SLOTS_UTC = [13, 15, 17, 19, 21]   # 18/20/22/00/02 по Ташкенту — утро-вечер в США
+PER_DAY_F = MEM / "per_day.txt"          # сколько роликов в день (по умолчанию 5)
+SLOTS_F = MEM / "slots.json"             # уже занятые времена публикации
+
+
+def per_day() -> int:
+    try:
+        return max(1, min(10, int(PER_DAY_F.read_text().strip())))
+    except (OSError, ValueError):
+        return 5
+
+
+def next_slot() -> str:
+    """Ближайшее свободное время публикации (минимум через 3 часа, чтобы хозяин успел посмотреть)."""
+    import datetime as dt
+    used = set(json.loads(SLOTS_F.read_text()) if SLOTS_F.exists() else [])
+    now = dt.datetime.now(dt.timezone.utc)
+    for day in range(0, 14):
+        base = (now + dt.timedelta(days=day)).replace(minute=0, second=0, microsecond=0)
+        for h in PUBLISH_SLOTS_UTC[:per_day()]:
+            slot = base.replace(hour=h)
+            iso = slot.strftime("%Y-%m-%dT%H:%M:%SZ")
+            if slot - now >= dt.timedelta(hours=3) and iso not in used:
+                used.add(iso)
+                keep = sorted(u for u in used if u >= (now - dt.timedelta(days=2)).strftime("%Y-%m-%dT%H"))
+                SLOTS_F.write_text(json.dumps(keep))
+                return iso
+    return (now + dt.timedelta(days=1)).strftime("%Y-%m-%dT15:00:00Z")
+
+
+MIX_F = MEM / "mix.json"
+
+
+def _mix_load() -> dict:
+    day = time.strftime("%Y-%m-%d")
+    try:
+        m = json.loads(MIX_F.read_text())
+        return m if m.get("date") == day else {"date": day, "motion": 0, "photo": 0}
+    except (OSError, ValueError):
+        return {"date": day, "motion": 0, "photo": 0}
+
+
+def _mix_add(kind: str) -> None:
+    m = _mix_load()
+    m[kind] = m.get(kind, 0) + 1
+    MIX_F.write_text(json.dumps(m))
+
+
+def _mix_need() -> str:
+    m, st = _mix_load(), style()
+    if m["motion"] < int(st.get("motion_per_day", 2)):
+        return "motion"
+    return "photo"
+
+
+def _tech_topic(q: dict) -> str | None:
+    """Тема про конкретную машину (танк, самолёт, корабль, подлодка) для моушн-ролика с 3D."""
+    raw = brain("Give 8 topics for viral YouTube Shorts about ONE specific military machine each (tank, fighter jet, "
+                "bomber, battleship, submarine, helicopter) with a surprising story or secret. The machine name must come "
+                "first, e.g. 'Su-57: ...'. Do not repeat: " + "; ".join(q["done"][-60:])
+                + "\nReturn ONLY a JSON array of English strings.", max_tokens=700)
+    try:
+        ts = [t for t in parse_json(raw) if isinstance(t, str) and t not in q["done"]]
+    except Exception:  # noqa: BLE001
+        return None
+    q["queue"] = ts[1:] + q["queue"]
+    return ts[0] if ts else None
+
+
+def auto_once() -> str:
+    """Один ролик автопилота: тема → ролик → выкладка с публикацией по расписанию (до неё видео приватное)."""
+    q = queue()
+    if not q["queue"]:
+        return "автопилот: нет тем"
+    kind = _mix_need()   # хозяин 02.12: в день 2 моушн-3D (техника) + 3 обычных (события, люди)
+    pick = next((t for t in q["queue"] if (TECH.search(t) is not None and is_tech(t)) == (kind == "motion")), None)
+    if pick is None and kind == "motion":
+        pick = _tech_topic(q)
+    topic = pick or q["queue"][0]
+    if topic in q["queue"]:
+        q["queue"].remove(topic)
+    q["done"].append(topic)
+    QUEUE_F.write_text(json.dumps(q, ensure_ascii=False, indent=1), encoding="utf-8")
+    vis = "motion" if (pick and kind == "motion") else ("photo" if pick else None)
+    r = make(topic, vis)
+    _mix_add("motion" if r.get("video", "").find("_motion/") > 0 else "photo")
+    if not r["qc"]["ok"]:
+        return f"автопилот: «{r['title']}» собран с замечаниями {r['qc']['problems']} — не выкладываю, проверьте сами."
+    folder = Path(r["video"]).parent
+    if style().get("approve", True):   # хозяин: сначала показать, выкладывать после «давай»
+        to_review(folder, r["title"])
+        return f"автопилот: «{r['title']}» готов и отправлен вам на проверку."
+    if uploads_24h() >= per_day():
+        _pend(folder)
+        return f"автопилот: «{r['title']}» готов, за сутки уже {per_day()} загрузок — выложу позже сам."
+    slot = next_slot()
+    url = upload(folder, publish_at=slot)
+    if not url.startswith("http"):
+        if _limited(url):
+            _free_slot(slot)
+            _pend(folder)
+            return f"автопилот: «{r['title']}» готов, YouTube пока не даёт выкладывать (лимит загрузок) — выложу сам позже."
+        return f"автопилот: «{r['title']}» готов, но {url}"
+    return f"автопилот: «{r['title']}» загружен {url}, станет публичным {slot} (до этого приватный — можно проверить в Studio)"
+
+
+REVIEW_F = MEM / "review.json"   # ролики автопилота, которые ждут «давай» хозяина (хозяин 01.12: сначала показать)
+
+
+def _review() -> list[str]:
+    try:
+        return [d for d in json.loads(REVIEW_F.read_text()) if Path(d).exists() and not (Path(d) / "uploaded.txt").exists()]
+    except (OSError, ValueError):
+        return []
+
+
+def preview(folder: Path) -> Path:
+    """Лёгкая копия для телефона/Telegram (до ~25 МБ)."""
+    src, out = folder / "final.mp4", folder / "preview.mp4"
+    if out.exists() and out.stat().st_mtime >= src.stat().st_mtime:
+        return out
+    dur = max(10.0, editor.duration(src))
+    br = max(600, int(25 * 8192 / dur - 160))
+    editor.run([editor.FF, "-v", "error", "-y", "-i", str(src), "-c:v", "libx264", "-preset", "medium", "-b:v", f"{br}k",
+                "-maxrate", f"{br}k", "-bufsize", f"{2 * br}k", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out)])
+    return out
+
+
+def to_review(folder: Path, title: str) -> str:
+    """Готовый ролик — в список «на проверку» + показать хозяину (Telegram-бот и уведомление на Маке)."""
+    lst = _review()
+    if str(folder) not in lst:
+        lst.append(str(folder))
+    REVIEW_F.write_text(json.dumps(lst, ensure_ascii=False))
+    n = lst.index(str(folder)) + 1
+    msg = (f"Новый ролик для канала истории №{n}: «{title}». Посмотрите. Выложить — скажите «выложи ролики истории» "
+           f"(или «выложи ролик истории {n}»), убрать — «пропусти ролик истории {n}».")
+    try:
+        import tg_bot
+        tg_bot.push(msg, [str(preview(folder))])
+    except Exception as e:  # noqa: BLE001
+        log(f"  telegram: {str(e)[:80]}")
+    editor.notify(f"Ролик истории готов: {title}"[:200])
+    return msg
+
+
+def publish_reviewed(which: int | None = None) -> str:
+    """«Давай» хозяина: выложить ролики из списка проверки (по расписанию; при лимите YouTube — позже сам)."""
+    lst = _review()
+    if not lst:
+        return "Роликов на проверке нет."
+    pick = [lst[which - 1]] if which and 0 < which <= len(lst) else lst
+    out = []
+    for d in pick:
+        folder = Path(d)
+        title = json.loads((folder / "script.json").read_text(encoding="utf-8")).get("title", folder.name)
+        lst.remove(d)
+        slot = next_slot()
+        url = upload(folder, publish_at=slot)
+        if url.startswith("http"):
+            out.append(f"«{title}» загружен {url}, публикация {slot}")
+        else:
+            _free_slot(slot)
+            _pend(folder)
+            out.append(f"«{title}»: YouTube пока не даёт (лимит) — выложу сам позже")
+    REVIEW_F.write_text(json.dumps(lst, ensure_ascii=False))
+    return "\n".join(out)
+
+
+def skip_reviewed(which: int | None = None) -> str:
+    lst = _review()
+    if not lst:
+        return "Роликов на проверке нет."
+    gone = [lst.pop(which - 1)] if which and 0 < which <= len(lst) else lst[:]
+    if not which:
+        lst = []
+    REVIEW_F.write_text(json.dumps(lst, ensure_ascii=False))
+    return f"Убрал из очереди: {len(gone)} (на канал не пойдут, файлы остались на диске)."
+
+
+RUNS_F = MEM / "runs.json"   # когда запускались ролики автопилота
+PENDING_F = MEM / "upload_pending.json"   # готовые ролики, которые YouTube не принял (лимит) — повтор позже
+
+
+def _limited(err: str) -> bool:
+    return bool(re.search(r"rate_limited|uploadLimitExceeded|quotaExceeded|as many videos", err))
+
+
+def _free_slot(slot: str) -> None:
+    try:
+        used = [u for u in json.loads(SLOTS_F.read_text()) if u != slot]
+        SLOTS_F.write_text(json.dumps(used))
+    except (OSError, ValueError):
+        pass
+
+
+def _pend_load() -> dict:
+    try:
+        return json.loads(PENDING_F.read_text())
+    except (OSError, ValueError):
+        return {"dirs": [], "next_try": 0}
+
+
+def _pend(folder: Path) -> None:
+    p = _pend_load()
+    if str(folder) not in p["dirs"]:
+        p["dirs"].append(str(folder))
+    p["next_try"] = max(p.get("next_try", 0), time.time() + 3 * 3600)
+    PENDING_F.write_text(json.dumps(p, ensure_ascii=False))
+
+
+def uploads_24h() -> int:
+    """Сколько роликов ушло на канал истории за последние сутки (по uploaded.txt)."""
+    t = time.time() - 86400
+    return sum(1 for f in (ROOT / "videos" / "history").glob("*/uploaded.txt") if f.stat().st_mtime > t)
+
+
+def retry_pending() -> str:
+    """Повторная выкладка роликов, которые YouTube не принял из-за лимита."""
+    p = _pend_load()
+    out = []
+    while p["dirs"]:
+        d = Path(p["dirs"][0])
+        if (d / "uploaded.txt").exists() or not (d / "script.json").exists():
+            p["dirs"].pop(0)
+            continue
+        if uploads_24h() >= per_day():
+            p["next_try"] = time.time() + 3600
+            break
+        slot = next_slot()
+        url = upload(d, publish_at=slot)
+        if not url.startswith("http"):
+            _free_slot(slot)
+            p["next_try"] = time.time() + (3 * 3600 if _limited(url) else 6 * 3600)
+            out.append(f"повтор выкладки не удался: {url[:150]}")
+            break
+        p["dirs"].pop(0)
+        out.append(f"автопилот: отложенный ролик загружен {url}, станет публичным {slot}")
+    PENDING_F.write_text(json.dumps(p, ensure_ascii=False))
+    return "\n".join(out) or "автопилот: отложенных роликов нет или ещё рано"
+
+
+WEEKLY_F = MEM / "weekly_sent.txt"
+
+
+def weekly_report() -> str:
+    """Отчёт за 7 дней (хозяин 02.12: ничего не проверяю, раз в неделю смотрю отчёт): сколько вышло, просмотры, расход, проблемы."""
+    import datetime
+    t0 = time.time() - 7 * 86400
+    made = [f.parent for f in (ROOT / "videos" / "history").glob("*/final.mp4") if f.stat().st_mtime > t0]
+    ups = [f for f in (ROOT / "videos" / "history").glob("*/uploaded.txt") if f.stat().st_mtime > t0]
+    ids = {i for f in ups for i in re.findall(r"youtu\.be/([\w-]{11})", f.read_text())}
+    views, top, subs = 0, [], None
+    try:
+        import yt_dash
+        acc = ACCOUNT_F.read_text().strip()
+        vs = [v for v in yt_dash.videos(acc, 50) if v["id"] in ids]
+        views = sum(v["views"] for v in vs)
+        top = sorted(vs, key=lambda v: -v["views"])[:3]
+        subs = yt_dash.channel(acc).get("subs")
+    except Exception as e:  # noqa: BLE001
+        log(f"  отчёт: статистика не пришла ({str(e)[:60]})")
+    try:
+        cnt = json.loads((MEM / "openai_images_count.json").read_text())
+    except (OSError, ValueError):
+        cnt = {}
+    days = {(datetime.date.today() - datetime.timedelta(days=k)).isoformat() for k in range(7)}
+    imgs = sum(v for d, v in cnt.items() if d in days)
+    pend = len(_pend_load()["dirs"])
+    lines = [f"📊 Канал истории за неделю: собрано {len(made)}, выложено {len(ups)} (план {7 * per_day()}).",
+             f"Просмотры новых роликов: {views}" + (f", подписчиков: {subs}" if subs is not None else "") + ".",
+             f"Расход: {imgs} картинок ≈ ${imgs * 0.011:.2f} (лимит $10 в месяц), голос бесплатный."]
+    if top:
+        lines.append("Лучшие: " + "; ".join(f"«{v['title'][:45]}» — {v['views']}" for v in top))
+    if pend:
+        lines.append(f"Ждут выкладки (лимит YouTube): {pend}.")
+    if len(ups) < 7 * per_day() * 0.6:
+        lines.append("⚠️ Вышло заметно меньше плана — проверьте вход в YouTube (он живёт 7 дней) и лимит загрузок.")
+    lines.append("Подробно: http://127.0.0.1:7777/dashboard")
+    return "\n".join(lines)
+
+
+def _weekly_tick() -> None:
+    lt = time.localtime()
+    if lt.tm_wday != 6 or lt.tm_hour < 20:   # воскресенье, после 20:00
+        return
+    week = time.strftime("%G-%V")
+    if WEEKLY_F.exists() and WEEKLY_F.read_text().strip() == week:
+        return
+    WEEKLY_F.write_text(week)
+    txt = weekly_report()
+    try:
+        import tg_bot
+        tg_bot.push(txt)
+    except Exception:  # noqa: BLE001
+        pass
+    editor.notify("Отчёт за неделю: " + txt[:160])
+
+
+def seo_refresh(apply: bool = False) -> str:
+    """Уже выложенные ролики: новое название, первая строка описания и теги под реальные запросы YouTube.
+    Без apply — только готовит варианты (seo_new в script.json); с apply — меняет на YouTube. Один раз на ролик."""
+    import seo
+    import yt_upload
+    acc = ACCOUNT_F.read_text().strip() if ACCOUNT_F.exists() else ""
+    out = []
+    for f in sorted(OUT.glob("*/uploaded.txt")):
+        sf = f.parent / "script.json"
+        if not sf.exists():
+            continue
+        sc = json.loads(sf.read_text(encoding="utf-8"))
+        up = sc.get("upload") or {}
+        if sc.get("seo_done") or not up.get("title"):
+            continue
+        vid = re.search(r"youtu\.be/([\w-]{11})", f.read_text()).group(1)
+        new = sc.get("seo_new")
+        if not new:
+            kw = seo.yt_keywords(sc.get("topic") or up["title"])
+            if not kw:
+                out.append(f"{vid}: подсказок нет, пропуск")
+                continue
+            body, _, tail = up["description"].partition("\n\n")
+            ask = lambda: brain(
+                    "Улучши SEO готового ролика YouTube Shorts про историю. Факты не меняй и не добавляй, без кликбейт-лжи.\n"
+                    f"Сейчас title: {up['title']}\nСейчас description: {body}\nСейчас tags: {', '.join(up.get('tags', []))}\n"
+                    f"Люди реально ищут на YouTube: {'; '.join(kw)}\n"
+                    "Правила: title до 60 символов, главный поисковый ключ в начале, интрига сохраняется; description — 2–3 предложения, "
+                    "в первой строке ключ; tags — 10–12, подходящие поисковые фразы + широкие. Фразы не про этот ролик (игры, песни, фильмы) не бери. "
+                    'Язык английский. Верни ТОЛЬКО JSON: {"title": "...", "description": "...", "tags": ["..."]}', max_tokens=900)
+            j = None
+            for _ in range(2):
+                try:
+                    j = parse_json(ask())
+                    if j.get("title") and j.get("tags"):
+                        break
+                except Exception as e:  # noqa: BLE001
+                    log(f"  SEO {vid}: ответ не разобрался ({str(e)[:40]})")
+                    j = None
+            if not j:
+                out.append(f"{vid}: мозг не ответил, пропуск")
+                continue
+            new = {"title": j["title"][:90], "description": (j["description"].strip() + ("\n\n" + tail if tail else ""))[:4800],
+                   "tags": [re.sub(r"[<>,]", "", t)[:60] for t in j["tags"]][:12]}
+            sc["seo_new"] = new
+            sf.write_text(json.dumps(sc, ensure_ascii=False, indent=1), encoding="utf-8")
+        if not apply:
+            out.append(f"{vid}: {up['title']}  →  {new['title']}")
+            continue
+        cmd = [yt_upload.NODE, str(yt_upload.CLI), "update-video", "--video-id", vid, "--title", new["title"],
+               "--description", new["description"], "--json"] + (["--account", acc] if acc else [])
+        for t in new["tags"]:
+            cmd += ["--tags", t]
+        r = subprocess.run(cmd, capture_output=True, text=True, env=yt_upload.env(), timeout=120)
+        if r.returncode == 0:
+            sc["seo_old"] = {k: up.get(k) for k in ("title", "description", "tags")}
+            sc["upload"].update(new)
+            sc["seo_done"] = time.strftime("%F %T")
+            sf.write_text(json.dumps(sc, ensure_ascii=False, indent=1), encoding="utf-8")
+            out.append(f"{vid}: ок — {new['title']}")
+        else:
+            out.append(f"{vid}: ошибка {r.returncode} {(r.stderr or r.stdout)[:150]}")
+    return "\n".join(out) or "нечего обновлять"
+
+
+def tick() -> None:
+    """Зовёт демон yt_channel каждые 5 минут: с 8:00 до 23:00 — до per_day() роликов в день,
+    не чаще раза в 100 минут и только когда другой ролик не собирается (Мак не перегружаем)."""
+    if not AUTO_FLAG.exists():
+        return
+    try:
+        _weekly_tick()
+    except Exception as e:  # noqa: BLE001
+        log(f"отчёт за неделю: {str(e)[:80]}")
+    if not 8 <= time.localtime().tm_hour < 23:
+        return
+    if subprocess.run(["pgrep", "-f", r"python -u \S*history_channel\.py (make|auto|retry|batch)"], capture_output=True).returncode == 0:
+        return
+    pend = _pend_load()
+    if pend["dirs"]:   # сначала выложить то, что YouTube не принял; новые ролики не делаем, пока очередь не пуста
+        if time.time() >= pend.get("next_try", 0):
+            pend["next_try"] = time.time() + 3600
+            PENDING_F.write_text(json.dumps(pend, ensure_ascii=False))
+            _bg("retry")
+        return
+    if uploads_24h() >= per_day() or len(_review()) >= per_day():   # не копим непросмотренные ролики
+        return
+    runs = json.loads(RUNS_F.read_text()) if RUNS_F.exists() else []
+    today = time.strftime("%F")
+    if len([r for r in runs if r.startswith(today)]) >= per_day():
+        return
+    if runs and time.time() - time.mktime(time.strptime(runs[-1], "%Y-%m-%d %H:%M:%S")) < 100 * 60:
+        return
+    runs = (runs + [time.strftime("%F %T")])[-60:]
+    RUNS_F.write_text(json.dumps(runs))
+    _bg("auto")
+
+
+def connect_channel() -> str:
+    """Вход во второй канал (бренд-аккаунт) через youtube-mcp login; новое имя канала запоминается."""
+    import threading
+    import yt_upload
+
+    def names() -> list[str]:
+        r = subprocess.run([yt_upload.NODE, str(yt_upload.CLI), "list-accounts", "--json"], capture_output=True, text=True,
+                           env=yt_upload.env(), timeout=60)
+        try:
+            j = json.loads(r.stdout)
+            return j.splitlines() if isinstance(j, str) else [x if isinstance(x, str) else x.get("name", "") for x in j]
+        except ValueError:
+            return re.findall(r'"([^"]+)"', r.stdout)
+    before = set(names())
+
+    def bg() -> None:
+        subprocess.run([yt_upload.NODE, str(yt_upload.CLI), "login"], env=yt_upload.env(), capture_output=True, timeout=900)
+        new = [n for n in names() if n and n not in before and n != yt_upload.MAIN_ACCOUNT]
+        if new:
+            MEM.mkdir(parents=True, exist_ok=True)
+            ACCOUNT_F.write_text(new[0])
+            editor.notify(f"Канал истории подключён: {new[0]}")
+        else:
+            editor.notify("Новый канал не появился. В окне Google выберите канал истории (не My Shop).")
+    threading.Thread(target=bg, daemon=True).start()
+    return ("Открываю вход Google. Выберите аккаунт, затем КАНАЛ ИСТОРИИ (не My Shop) и разрешите доступ. "
+            "Канал запомню сам.")
+
+
+def brand_avatar() -> str:
+    """Аватарка канала истории: OpenAI рисует эмблему → 800x800 → ~/Desktop/History Shorts/avatar.png."""
+    from PIL import Image
+    d = MEM / "brand"
+    d.mkdir(parents=True, exist_ok=True)
+    raw = d / f"avatar_raw_{int(time.time())}.png"
+    flag = MEM / "openai_images_ok"
+    had = flag.exists()
+    flag.touch()
+    try:
+        ok = _openai_image("Round emblem logo for a YouTube history channel called History Shorts: an aged golden laurel wreath "
+                           "around a vintage battleship and an ancient Greek helmet, embossed bronze and gold metal, deep navy "
+                           "background, strong contrast, clean bold shapes readable at small size, centered, no text, no letters",
+                           raw, "9:16")
+    finally:
+        if not had:
+            flag.unlink(missing_ok=True)
+    if not ok:
+        return "Не получилось нарисовать аватарку (OpenAI отказал)."
+    im = Image.open(raw).convert("RGB")
+    w, h = im.size
+    s_ = min(w, h)
+    im = im.crop(((w - s_) // 2, (h - s_) // 2, (w - s_) // 2 + s_, (h - s_) // 2 + s_)).resize((800, 800), Image.LANCZOS)
+    out = Path.home() / "Desktop" / "History Shorts"
+    out.mkdir(parents=True, exist_ok=True)
+    im.save(out / "avatar.png")
+    im.save(d / "avatar_800.png")
+    return "Аватарка готова: Рабочий стол → History Shorts → avatar.png"
+
+
+# ---------- вход из чата ----------
+# ---------- 03.12: одна фраза — весь цикл («найди 5 лучших историй, сделай ролики и поставь на YouTube») ----------
+BATCH_F = MEM / "batch.json"
+_NUMW = {"один": 1, "одну": 1, "одна": 1, "две": 2, "два": 2, "двух": 2, "пару": 2, "три": 3, "трёх": 3, "трех": 3, "тройку": 3,
+         "четыре": 4, "пять": 5, "пяток": 5, "пятёрку": 5, "пятерку": 5, "шесть": 6, "семь": 7, "восемь": 8, "девять": 9,
+         "десять": 10, "десяток": 10}
+_B_FIND = re.compile(r"найд\w+|найт\w+|подбер\w+|подыщ\w+|поищ\w+|придум\w+|предлож\w+|выбер\w+|nayd\w+|podber\w+", re.I)
+_B_SUBJ = re.compile(r"истори[ийюя]\b|историю\b|тем[ыу]?\b[^.!?]{0,30}истори|иде[ийюя]\b[^.!?]{0,40}истори|istori\w*", re.I)
+_B_QUAL = re.compile(r"бомб\w+|вирусн\w+|лучш\w+|интересн\w+|сильн\w+|топ\w*|крут\w+|залет\w+|нов\w+|в\s+фоне|для\s+канал\w*|"
+                     r"канал\w*|ролик\w*|шортс\w*|видео|youtube|ютуб\w*|ютюб\w*|\d+", re.I)
+_B_NOT = re.compile(r"браузер|чат[аеу]?\b|поиск[аеу]?\b|звонк|покуп|болезн|сообщен|safari|chrome|хром|git|команд|"
+                    r"переписк|заказ|платеж|платёж|версий|файл|расскажи", re.I)
+_B_MAKE = re.compile(r"(сдела\w+|смонтир\w+|собер\w+|сним\w+|созда\w+|запил\w+|sdela\w+)[^.!?]{0,40}(ролик\w*|шортс\w*|видео|rolik\w*)|"
+                     r"(ролик\w*|шортс\w*|видео)[^.!?]{0,20}(сдела\w+|смонтир\w+|собер\w+)", re.I)
+_B_UP = re.compile(r"(выло[жш]\w+|выклад\w+|постав\w+|зале[йи]\w*|загруз\w+|опублику\w+|закин\w+)[^.!?]{0,40}(youtube|ютуб\w*|ютюб\w*|канал\w*)|"
+                   r"на\s+(youtube|ютуб\w*|ютюб\w*)", re.I)
+
+
+def batch_parse(text: str) -> dict | None:
+    """Фраза про «найди N историй (+ сделай ролики, + выложи)» → {"n": 1..10, "make": bool, "upload": bool}; иначе None."""
+    low = (text or "").lower().replace("ё", "е")
+    if not _B_FIND.search(low) or not _B_SUBJ.search(low) or _B_NOT.search(low):
+        return None
+    mk, up = bool(_B_MAKE.search(low)), bool(_B_UP.search(low))
+    if not (mk or up or _B_QUAL.search(low)):
+        return None
+    n = None
+    m = re.search(r"(?<![\w.,])(\d{1,2})(?![\w.,:]*\d)", low)
+    if m:
+        n = int(m.group(1))
+    else:
+        n = next((v for w in re.findall(r"[а-я]+", low) if (v := _NUMW.get(w))), None)
+    return {"n": max(1, min(10, n or 5)), "make": mk or up, "upload": up or (mk and not style().get("approve", True))}
+
+
+def pick_topics(n: int) -> list[dict]:
+    """n самых сильных тем из очереди канала (очередь сама пополняется из Википедии): [{"topic": …, "ru": короткое имя вслух}]."""
+    q = queue()
+    pool = [t for t in q["queue"] if t not in q["done"]]
+    if len(pool) < n:                       # в очереди мало — добрать свежих
+        q["queue"] = []
+        QUEUE_F.write_text(json.dumps(q, ensure_ascii=False, indent=1), encoding="utf-8")
+        pool += [t for t in queue()["queue"] if t not in pool]
+    if not pool:
+        return []
+    best: list[dict] = []
+    try:
+        raw = brain(f"From this list pick the {n} strongest topics for viral YouTube Shorts about history (shocking hook, "
+                    "clear story, strong visuals), best first. Return ONLY a JSON array of objects "
+                    '{"i": <index in the list>, "ru": "<short Russian name of the topic, 3-6 words>"}.\n'
+                    + "\n".join(f"{i}. {t}" for i, t in enumerate(pool)), max_tokens=700)
+        for o in parse_json(raw):
+            i = int(o["i"])
+            if 0 <= i < len(pool) and pool[i] not in [b["topic"] for b in best]:
+                best.append({"topic": pool[i], "ru": str(o.get("ru") or pool[i])[:70]})
+    except Exception:  # noqa: BLE001 — мозг не ответил: первые по очереди
+        pass
+    for t in pool:
+        if len(best) >= n:
+            break
+        if t not in [b["topic"] for b in best]:
+            best.append({"topic": t, "ru": t[:70]})
+    return best[:n]
+
+
+def _plural(n: int, one: str, few: str, many: str) -> str:
+    return one if n % 10 == 1 and n % 100 != 11 else few if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else many
+
+
+_CNT = ["ноль", "одну", "две", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять", "десять"]
+
+
+def room_today() -> int:
+    """Сколько роликов YouTube ещё примет сегодня (дневной лимит канала минус уже выложенные и ждущие выкладки)."""
+    return max(0, per_day() - uploads_24h() - len(_pend_load()["dirs"]))
+
+
+def _names(tp: list[dict]) -> str:
+    return "; ".join(f"{k + 1}) {b['ru']}" for k, b in enumerate(tp))
+
+
+def batch_start(tp: list[dict], upload_it: bool = True) -> str:
+    """Запустить цикл в фоне и вернуть короткий ответ голосом."""
+    n = len(tp)
+    MEM.mkdir(parents=True, exist_ok=True)
+    BATCH_F.write_text(json.dumps({"topics": tp, "upload": upload_it, "t": time.time()}, ensure_ascii=False, indent=1), encoding="utf-8")
+    _bg("batch")
+    head = f"Нашёл {_CNT[n]} {_plural(n, 'тему', 'темы', 'тем')}: {_names(tp)}. Делаю ролики в фоне"
+    if not upload_it:
+        return head + ", скажу, когда будут готовы."
+    room = room_today()
+    if room >= n:
+        return head + ", скажу, когда выложу."
+    if room == 0:
+        return head + f". Дневной лимит выкладки YouTube на сегодня исчерпан, поэтому все {n} встанут в очередь на завтра. Скажу, когда закончу."
+    return head + (f". Сегодня YouTube примет ещё {room}, остальные {n - room} поставлю в очередь на завтра. Скажу, когда выложу.")
+
+
+def _publish(folder: Path, title: str) -> tuple[str, str]:
+    """Готовый ролик → канал. Итог: ("up", ссылка) | ("queued", причина) | ("fail", что не так)."""
+    if uploads_24h() + len(_pend_load()["dirs"]) >= per_day():
+        _pend(folder)
+        return "queued", "дневной лимит"
+    slot = next_slot()
+    url = upload(folder, publish_at=slot)
+    if url.startswith("http"):
+        return "up", url
+    _free_slot(slot)
+    if _limited(url):
+        _pend(folder)
+        return "queued", "лимит YouTube"
+    return "fail", url
+
+
+def say_later(text: str) -> None:
+    """Сказать голосом, как только Альтрон свободен (через напоминания — они переживают перезапуск)."""
+    try:
+        import skills
+        with skills._locked():
+            items = skills._load()
+            items.append({"at": time.time(), "text": text})
+            skills._save(items)
+    except Exception as e:  # noqa: BLE001
+        log(f"голосовое уведомление не поставилось: {str(e)[:80]}")
+
+
+def batch_run(job: dict, make_fn=None, publish_fn=None, tell=None) -> str:
+    """Весь цикл по списку тем: ролик → проверка качества → выкладка (или очередь на завтра). Возвращает итог одной фразой."""
+    make_fn, publish_fn = make_fn or make, publish_fn or _publish
+    up, queued, ready, bad = [], [], [], []
+    for b in job.get("topics", []):
+        topic = b["topic"]
+        try:
+            q = json.loads(QUEUE_F.read_text(encoding="utf-8")) if QUEUE_F.exists() else {"queue": [], "done": []}
+            if topic in q["queue"]:
+                q["queue"].remove(topic)
+            if topic not in q["done"]:
+                q["done"].append(topic)
+            QUEUE_F.write_text(json.dumps(q, ensure_ascii=False, indent=1), encoding="utf-8")
+            r = make_fn(topic)
+            if not r["qc"]["ok"]:
+                bad.append(b["ru"])
+                log(f"пачка: «{topic}» собран с замечаниями {r['qc'].get('problems')} — не выкладываю")
+                continue
+            if not job.get("upload", True):
+                ready.append(b["ru"])
+                continue
+            kind, info = publish_fn(Path(r["video"]).parent, r.get("title", topic))
+            log(f"пачка: «{topic}» → {kind} {info}")
+            (up if kind == "up" else queued if kind == "queued" else bad).append(b["ru"])
+        except Exception as e:  # noqa: BLE001 — один ролик не получился: остальные делаем
+            bad.append(b["ru"])
+            log(f"пачка: «{topic}» не получился: {str(e)[:200]}")
+    n = len(job.get("topics", []))
+    parts = []
+    if up:
+        parts.append(f"выложил {len(up)} из {n}")
+    if ready:
+        parts.append(f"готово {len(ready)} из {n}, не выкладывал")
+    if queued:
+        parts.append(f"{len(queued)} в очереди на завтра из-за дневного лимита YouTube, выложу сам")
+    if bad:
+        parts.append(f"{len(bad)} не получилось: {', '.join(bad)[:120]}")
+    msg = "Ролики про историю: " + ("; ".join(parts) if parts else "тем не было") + "."
+    (tell or say_later)(msg)
+    return msg
+
+
+def batch_command(text: str) -> str | None:
+    """«найди 5 лучших бомбезных историй, сделай ролики и поставь на YouTube» → темы, фоновые ролики, выкладка.
+    «найди интересные истории» → только темы и вопрос «сделать?»; «да» в течение 5 минут запускает цикл."""
+    low = (text or "").lower().strip(" .!?,")
+    pend = state_pending.get("batch")
+    if pend and time.time() - pend["t"] < 300:
+        if re.fullmatch(r"(да|da|ha|yes|давай|делай|сделай|запускай|да,? делай|да,? давай)", low):
+            state_pending.pop("batch")
+            return batch_start(pend["topics"], True)
+        if re.fullmatch(r"(нет|не надо|отмена|yoq|no)", low):
+            state_pending.pop("batch")
+            return "Хорошо, ролики не делаю."
+    job = batch_parse(text)
+    if not job:
+        return None
+    tp = pick_topics(job["n"])
+    if not tp:
+        return "Сейчас не получилось подобрать темы: источники не ответили. Попробуйте через пару минут."
+    if job["make"]:
+        return batch_start(tp, job["upload"])
+    state_pending["batch"] = {"topics": tp, "t": time.time()}
+    n = len(tp)
+    return (f"Нашёл {_CNT[n]} {_plural(n, 'тему', 'темы', 'тем')} для канала истории: {_names(tp)}. "
+            "Сделать ролики и выложить на YouTube? Скажите «да».")
+
+
+def selftest_batch() -> bool:
+    """Проверка цикла без мозга, рендера и выкладки: всё настоящее подменено, файлы — во временной папке."""
+    import tempfile
+    g = globals()
+    keep = {k: g[k] for k in ("QUEUE_F", "BATCH_F", "PENDING_F", "SLOTS_F", "pick_topics", "_bg", "uploads_24h", "per_day",
+                              "upload", "next_slot", "say_later")}
+    tmp = Path(tempfile.mkdtemp(prefix="hist-batch-"))
+    started, said, made, uploaded = [], [], [], []
+    try:
+        g.update(QUEUE_F=tmp / "topics.json", BATCH_F=tmp / "batch.json", PENDING_F=tmp / "pend.json", SLOTS_F=tmp / "slots.json",
+                 pick_topics=lambda n: [{"topic": f"Topic {i}", "ru": f"тема {i}"} for i in range(n)],
+                 _bg=lambda *a: started.append(a), uploads_24h=lambda: 3 + len(uploaded), per_day=lambda: 5,
+                 upload=lambda folder, privacy="private", publish_at=None: uploaded.append(folder) or "https://youtu.be/AAAAAAAAAAA",
+                 next_slot=lambda: "2026-12-04T15:00:00Z", say_later=said.append)
+        p1 = batch_parse("Найди 5 лучших бомбезных историй, сделай ролики и поставь на YouTube")
+        p2 = batch_parse("найди три интересные истории")
+        ok = (p1 == {"n": 5, "make": True, "upload": True} and p2 is not None and p2["n"] == 3 and not p2["make"]
+              and batch_parse("найди 25 историй для канала")["n"] == 10
+              and batch_parse("найди историю браузера") is None and batch_parse("расскажи историю про кота") is None
+              and batch_parse("найди файл отчёта") is None)
+        r = batch_command("Альтрон, найди 4 лучших бомбезных истории, сделай ролики и поставь на YouTube")
+        job = json.loads(g["BATCH_F"].read_text(encoding="utf-8"))
+        ok = ok and started == [("batch",)] and len(job["topics"]) == 4 and r.startswith("Нашёл четыре темы") \
+            and "очередь на завтра" in r and "/" not in r
+
+        def fake_make(topic: str) -> dict:
+            d = tmp / slug(topic)
+            d.mkdir(exist_ok=True)
+            made.append(topic)
+            return {"video": str(d / "final.mp4"), "title": topic, "qc": {"ok": topic != "Topic 3", "problems": ["тест"]}}
+        msg = batch_run(job, make_fn=fake_make)
+        ok = ok and len(made) == 4 and len(uploaded) == 2 and len(_pend_load()["dirs"]) == 1 \
+            and "выложил 2 из 4" in msg and "1 в очереди на завтра" in msg and "1 не получилось" in msg and said == [msg]
+        r2 = batch_command("в фоне сам найди интересные истории")
+        ok = ok and r2.startswith("Нашёл пять тем") and len(started) == 1
+        r3 = batch_command("да")
+        return bool(ok and len(started) == 2 and r3.startswith("Нашёл пять тем") and batch_command("да") is None)
+    finally:
+        g.update(keep)
+        state_pending.pop("batch", None)
+
+
+URL = re.compile(r"https?://\S+")
+state_pending: dict = {}
+
+
+def _bg(*args: str) -> None:
+    lg = ROOT / "logs" / "history.log"
+    lg.parent.mkdir(exist_ok=True)
+    with lg.open("a", encoding="utf-8") as fh:
+        subprocess.Popen(["nice", "-n", "10", sys.executable, "-u", str(Path(__file__)), *args, "--notify"],
+                         stdout=fh, stderr=subprocess.STDOUT, cwd=str(ROOT), start_new_session=True)
+
+
+def command(text: str) -> str | None:
+    t = (text or "").strip()
+    low = t.lower()
+    rb = batch_command(re.sub(r"^(привет,?\s*)?(альтрон|altron)[,!\s]*", "", t, flags=re.I))
+    if rb:
+        return rb
+    u = URL.search(t)
+    if u and re.search(r"пример|стил|образец|как\s+у|в\s+таком\s+стиле|primer|stil", low) and re.search(r"истори|istor|пример|primer", low):
+        _bg("style", *URL.findall(t))
+        return "Разбираю ролик-пример: темп, длину кадров, скорость речи и манеру рассказа. Минут 5–10 — сообщу."
+    if re.search(r"(сделай|нарисуй|создай)\s+(нов\w+\s+)?аватар\w*", low) and re.search(r"истори|канал", low):
+        return brand_avatar()
+    if re.search(r"(подключи|привяжи|войди\s+в)\s+(второй\s+)?канал\s+(истори|про\s+истори)", low):
+        return connect_channel()
+    if re.search(r"(включи|запусти)\s+автопилот\s+(истори|канала\s+истори)", low):
+        MEM.mkdir(parents=True, exist_ok=True)
+        AUTO_FLAG.touch()
+        acc = ACCOUNT_F.read_text().strip() if ACCOUNT_F.exists() else ""
+        return (f"Автопилот истории включён: {per_day()} шортсов в день на английском, сам делаю и загружаю на канал "
+                f"{acc or '(сначала скажите «подключи канал истории»)'}; публикация в 18/20/22/00/02 по Ташкенту, "
+                "до этого ролики приватные — можно проверить. Выключить: «выключи автопилот истории».")
+    m3 = re.search(r"(выложи|выкладывай|одобр\w*|пропусти|убери)\s+(все\s+)?(ролик\w*|шортс\w*)\s+(про\s+)?истори\w*(\s+(\d+))?", low)
+    if m3 and (_review() or not m3.group(1).startswith("выложи") or re.match(r"(ролики|шортсы)", m3.group(3))):
+        n = int(m3.group(6)) if m3.group(6) else None
+        return skip_reviewed(n) if m3.group(1) in ("пропусти", "убери") else publish_reviewed(n)
+    if re.search(r"(ролик\w*|шортс\w*)\s+(истори\w*\s+)?на\s+проверк", low):
+        lst = _review()
+        return ("На проверке: " + "; ".join(f"{k + 1}. {json.loads((Path(d) / 'script.json').read_text(encoding='utf-8')).get('title', '')}"
+                                           for k, d in enumerate(lst))) if lst else "Роликов на проверке нет."
+    if re.search(r"(выключи|останови)\s+автопилот\s+(истори|канала\s+истори)", low):
+        AUTO_FLAG.unlink(missing_ok=True)
+        return "Автопилот истории выключен."
+    m2 = re.search(r"(выложи|опубликуй|загрузи)\s+(последн\w+\s+)?(ролик|шортс\w*)\s+(про\s+)?истори\w*", low)
+    if m2:
+        dirs = sorted([p for p in OUT.glob("*") if (p / "script.json").exists() and not (p / "uploaded.txt").exists()
+                       and "upload" in (p / "script.json").read_text(encoding="utf-8")], key=lambda p: p.stat().st_mtime)
+        if not dirs:
+            return "Нет готовых невыложенных роликов про историю."
+        state_pending.update({"dir": str(dirs[-1]), "t": time.time()})
+        return f"Выложить «{dirs[-1].name}» на канал истории (публично в 20:00 Ташкента)? Скажите «да» или «нет»."
+    if state_pending.get("dir") and time.time() - state_pending.get("t", 0) < 300 and re.fullmatch(r"\s*(да|da|ha|yes)[\s.!]*", low):
+        d = Path(state_pending.pop("dir"))
+        url = upload(d, publish_at=next_slot())
+        return f"Загружено: {url}" if url.startswith("http") else url
+    mv = re.search(r"(?:стиль|визуал)\s+(?:для\s+)?истори\w*\s*[:—-]?\s*(моушн|motion|инфограф\w*|фото|картинк\w*|обычн\w*|авто\w*|сам\w*)", low)
+    if mv:
+        vis = ("photo" if re.match(r"фото|картинк|обычн", mv.group(1)) else
+               "auto" if re.match(r"авто|сам", mv.group(1)) else "motion")
+        s = style()
+        s["visual"] = vis
+        STYLE_F.write_text(json.dumps(s, ensure_ascii=False, indent=1), encoding="utf-8")
+        return {"motion": "Стиль канала истории: моушн-графика (3D-модель, инфографика, выноски) для всех тем.",
+                "auto": "Стиль канала истории: сам выбираю по теме — техника (корабли, самолёты, танки, подлодки) → моушн "
+                        "с 3D-моделью; войны, события, люди, спорт → обычный фото-стиль.",
+                "photo": "Стиль канала истории: обычный (фото и иллюстрации)."}[vis]
+    if re.search(r"моушн|motion|инфографик", low) and re.search(r"шортс|шорт|ролик|видео|сделай|сними", low):
+        mt = re.search(r"(?:[:—]|\s-\s)\s*(.{3,})$", t) or re.search(r"\b(?:про|о|об|about)\s+(?!истори)(.{3,})$", t, re.I)
+        if mt:
+            topic = mt.group(1).strip(" .:«»\"")
+            _bg("make", topic, "--motion")
+            return (f"Делаю моушн-шортс про «{topic}»: сценарий → озвучка → 3D-модель и инфографика → звук и субтитры. "
+                    f"Обычно 5–15 минут; готовое будет в videos/history/{slug(topic)}_motion/ — сообщу.")
+    if re.search(r"^(темы|идеи)\s+(для\s+)?(истори|исторического)", low):
+        return topics()
+    if re.search(r"^стиль\s+истори", low):
+        s = style()
+        return (f"Канал про историю: язык {s['lang']}, формат {s['fmt']}, ~{s.get('seconds', 60)} с, {s['wpm']} слов/мин, "
+                f"визуал: {({'motion': 'моушн-графика', 'auto': 'по теме (техника → моушн, события → фото)'}).get(s.get('visual'), 'фото')}, "
+                f"кадр ~{s['shot']} с" + (f", пример: {s.get('ref_title')}" if s.get("ref_title") else ", примера ещё нет")
+                + f".\nМанера:\n{s['notes']}")
+    m = re.search(r"(?:(?:шортс\w*|шорт\w*)\s+(?:про|по)\s+истори\w*|ролик\s+(?:про|по)\s+истори\w*|истори[яю]|исторический\s+ролик|видео\s+(?:про|по)\s+истори\w*)"
+                  r"\s*(?:про|о|об|:|—|-)?\s*(.{3,})", t, re.I)
+    if m and re.search(r"сделай|сними|сделать|ролик|видео|шортс|^истори", low):
+        topic = m.group(1).strip(" .:«»\"")
+        _bg("make", topic)
+        s = style()
+        return (f"Делаю ролик про «{topic}»: сценарий → озвучка → картинки → монтаж (~{s.get('seconds', 60)} с, {s['fmt']}). "
+                f"Обычно 5–30 минут; готовое будет в videos/history/{slug(topic)}/ — сообщу.")
+    return None
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    cmd, arg = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 and not sys.argv[2].startswith("--") else "")
+    try:
+        if cmd == "make":
+            r = make(arg, "motion" if "--motion" in sys.argv else None)
+            msg = f"Ролик про историю готов: {r['title']} ({r['minutes']} мин)" + ("" if r["qc"]["ok"] else " — есть замечания")
+        elif cmd == "style":
+            s = analyze([a for a in sys.argv[2:] if not a.startswith("--")])
+            msg = f"Стиль взят из примеров: {s['wpm']} слов/мин, кадр ~{s['shot']} с, ~{s['seconds']} с, {s['fmt']}"
+        elif cmd == "auto":
+            msg = auto_once()
+        elif cmd == "retry":
+            msg = retry_pending()
+        elif cmd == "batch":
+            msg = batch_run(json.loads(BATCH_F.read_text(encoding="utf-8")))
+        elif cmd == "topics":
+            msg = topics()
+        else:
+            sys.exit(__doc__)
+        log(msg)
+        if "--notify" in sys.argv:
+            editor.notify(msg[:200])
+    except Exception as e:  # noqa: BLE001
+        log(f"ошибка: {e}")
+        if "--notify" in sys.argv:
+            editor.notify(f"Ролик про историю не получился: {e}"[:200])
+        sys.exit(1)

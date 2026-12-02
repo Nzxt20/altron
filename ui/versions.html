@@ -1,0 +1,14 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Версии — Альтрон</title><link rel="stylesheet" href="pages.css"></head><body><div class="wrap"><h1>Версии и откат</h1>
+<div class="mut">Ночные самоправки кода: что менялось и когда. Откат идёт голосовым путём Альтрона — кнопка отправляет ему команду.</div>
+<div class="card row"><button id="rb" class="danger">Вернуть ночную правку</button><button id="rs">Что менялось ночью</button><span id="res" class="mut grow"></span></div>
+<h2>Самоправки по дням (cache/self_improve)</h2><div id="fx"></div>
+<h2>История ночных прогонов</h2><div id="hs"></div>
+<h2>Бэкапы (cache/bak-*)</h2><div id="bk"></div>
+<script src="pages.js"></script><script>
+const say=async(t)=>{res.textContent='…';try{res.textContent=(await askAltron(t))||'готово'}catch(e){res.textContent='нет связи с Альтроном'}};
+rb.onclick=()=>confirm('Вернуть последнюю ночную правку?')&&say('верни ночную правку');rs.onclick=()=>say('что менялось ночью');
+(async()=>{const d=await J('/p/versions');
+ fx.innerHTML=d.fixes.map(f=>`<div class="card"><b>${esc(f.day)}</b> <span class="mut mono">${f.files.map(esc).join(', ')||'—'}</span></div>`).join('')||'<div class="mut">нет</div>';
+ hs.innerHTML=d.history.map(h=>`<div class="card row"><b>${esc(h.day)}</b><span class="tag">ошибок ${h.fails||0}</span><span class="tag ok">исправлено ${h.fixed||0}</span><span class="tag ${h.rolled?'bad':''}">откатов ${h.rolled||0}</span><span class="mut">выучено ${h.learned||0}, побед ${h.wins||0}</span></div>`).join('')||'<div class="mut">нет</div>';
+ bk.innerHTML=d.backups.map(b=>`<div class="card row"><span class="mono grow">${esc(b.name)}</span><span class="mut">файлов ${b.files}</span></div>`).join('')})();
+</script></div></body></html>

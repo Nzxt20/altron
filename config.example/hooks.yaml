@@ -1,0 +1,17 @@
+# Хуки жизненного цикла (agent_hub.fire). ВЫКЛЮЧЕНО: поставьте enabled: true, чтобы включить.
+# События: before_tool, after_tool, on_start, on_reply.
+# Действия (только встроенные, произвольных команд НЕТ): log | notify | recipe (только рецепты с risk=low из mac_recipes).
+# when — необязательное условие: поле контекста (tool, text, ...) совпадает с регэкспом.
+enabled: false
+hooks:
+  - event: after_tool
+    action: log
+    when: {tool: "^(wifi|set_volume)$"}
+    args: {note: "изменены сеть/громкость"}
+  - event: on_start
+    action: notify
+    args: {text: "Альтрон запущен"}
+  - event: on_reply
+    action: recipe
+    when: {text: "перерыв"}
+    args: {id: front_app}

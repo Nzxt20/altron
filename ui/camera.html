@@ -1,0 +1,12 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Камера — Альтрон</title><link rel="stylesheet" href="pages.css"></head><body><div class="wrap"><h1>Зрение через камеру</h1>
+<div class="mut">Камера браузера включается только после вашего разрешения и только на этой странице. Снимок уходит на локальный Альтрон (127.0.0.1) — файл изучается как загруженный.</div>
+<div class="card"><video id="v" autoplay playsinline muted style="width:100%;max-height:420px;background:#000;border-radius:10px"></video><canvas id="c" hidden></canvas>
+<div class="row" style="margin-top:8px"><button id="on">Включить камеру</button><button id="snap" disabled>Снимок → Альтрону</button><button id="off" disabled>Выключить</button></div>
+<div class="row"><input id="q" class="grow" placeholder="что спросить про снимок (необязательно)"><span class="mut" id="res"></span></div><div id="ans" class="card" hidden></div></div>
+<script src="pages.js"></script><script>
+let st=null;on.onclick=async()=>{try{st=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});v.srcObject=st;snap.disabled=off.disabled=false}catch(e){res.textContent='нет доступа к камере'}};
+off.onclick=()=>{st&&st.getTracks().forEach(t=>t.stop());v.srcObject=null;snap.disabled=off.disabled=true};
+snap.onclick=()=>{c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);res.textContent='отправляю…';
+ c.toBlob(async b=>{const fd=new FormData();fd.append('file',b,'camera-'+Date.now()+'.jpg');try{const r=await (await fetch('/api/upload',{method:'POST',body:fd})).json();ans.hidden=false;ans.textContent=r.reply||r.text||JSON.stringify(r).slice(0,500);res.textContent='готово'}catch(e){res.textContent='не получилось'}},'image/jpeg',.85)};
+addEventListener('pagehide',()=>off.onclick());
+</script></div></body></html>

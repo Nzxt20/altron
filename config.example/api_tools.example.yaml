@@ -1,0 +1,18 @@
+# «API как инструмент» и вебхуки (n8n / Zapier / Make). Каждая запись — один вызов, который Альтрон может сделать.
+# GET выполняется сразу; POST/PUT/PATCH/DELETE — только после вашего «да».
+# Поля: name, enabled, method, url, params (имена параметров; {имя} в url/body подставляется), headers, body (шаблон dict), risk, note
+# Ключи в headers можно брать из файла: "Bearer {key:config/мой.key}"
+tools:
+  - name: example_weather
+    enabled: false          # включите, заменив на false→true
+    method: GET
+    url: https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current_weather=true
+    params: [lat, lon]
+    note: пример — погода без ключа
+  - name: example_n8n_hook
+    enabled: false
+    method: POST
+    url: https://ВАШ-N8N/webhook/ПУТЬ
+    params: [text]
+    body: {text: "{text}"}
+    note: пример вебхука n8n / Zapier / Make

@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Альтрон · мини</title>
+<style>
+:root{--bg:#0b0b0c;--panel:#151517;--line:rgba(255,255,255,.08);--text:#ececec;--mute:#8b8b91;--red:#e5484d;--warn:#e8a05c;
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",sans-serif}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg);color:var(--text);font:14px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+body{display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line);-webkit-app-region:drag}
+header canvas{width:22px;height:22px;flex:none}
+#wave{height:2px;margin:0 12px;border-radius:2px;background:linear-gradient(90deg,transparent,#2898dc,#ab8ffa,#3fd6c8,transparent);background-size:200% 100%;opacity:.35;transition:opacity .4s,height .4s,box-shadow .4s;animation:wv 6s linear infinite}
+body.think #wave{opacity:1;height:3px;background-image:linear-gradient(90deg,transparent,#ab8ffa,#ff4f9a,#3fd6c8,#ab8ffa,transparent);animation-duration:1.4s;box-shadow:0 0 14px rgba(171,143,250,.7)}
+body.listen #wave{opacity:.8;background-image:linear-gradient(90deg,transparent,#3fd6c8,#a8ff4d,#3fd6c8,transparent);animation-duration:3s}
+@keyframes wv{to{background-position:-200% 0}}
+@media (prefers-reduced-motion:reduce){#wave{animation:none}}
+header b{font-weight:600;flex:1} header a{color:var(--mute);font-size:12px;text-decoration:none;-webkit-app-region:no-drag}
+#log{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:10px}
+.u{align-self:flex-end;background:#26262a;padding:7px 11px;border-radius:14px 14px 4px 14px;max-width:85%;white-space:pre-wrap}
+.a{max-width:95%;white-space:pre-wrap}
+.a.err{color:var(--warn)}
+.st{color:var(--mute)}
+.chips{display:flex;gap:6px;flex-wrap:wrap;padding:0 12px 8px}
+.chip{border:1px solid var(--line);border-radius:999px;padding:4px 10px;font-size:12.5px;color:#c9c9ce}
+.chip:hover{background:rgba(255,255,255,.05)}
+form{display:flex;gap:6px;padding:10px 12px;border-top:1px solid var(--line)}
+#q{flex:1;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 11px;color:var(--text);font:inherit;outline:none}
+.btn{width:34px;height:34px;border-radius:50%;background:var(--text);color:#111;display:grid;place-items:center;flex:none}
+#stop{background:var(--warn)} #stop[hidden]{display:none}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px;max-width:100%}
+.card h4{font-size:13px;margin-bottom:6px}
+.card .grp{font-size:12px;color:var(--mute);margin:8px 0 2px}
+.card label{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;padding:2px 0;cursor:pointer}
+.card label input{flex:none;margin-top:3px}
+.card label span{flex:1;word-break:break-all} .card label em{font-style:normal;color:var(--mute);white-space:nowrap}
+.card .row{display:flex;gap:8px;align-items:center;margin-top:8px}
+.card .go{background:var(--red);color:#fff;border-radius:8px;padding:5px 12px;font-size:13px}
+.card .go:disabled{opacity:.4}
+.card small{color:var(--mute);font-size:11.5px}
+#model{margin-left:auto;margin-right:10px;max-width:150px;background:var(--panel);color:var(--mute);border:1px solid var(--line);border-radius:8px;padding:3px 6px;font:12px inherit;outline:none}
+#mic{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:13px;border:1px solid var(--line);-webkit-app-region:no-drag;margin-left:auto}
+#mic.on{background:rgba(229,72,77,.15);border-color:var(--red)} #mic.off{opacity:.45;text-decoration:line-through}
+#model{margin-left:8px!important}
+.mdl{display:block;margin-top:6px;font-size:11px;color:var(--mute)}
+/* ===== мини-чат в стиле Альтрона (как продукт) ===== */
+html,body{background:#000}
+body{background:radial-gradient(ellipse 90% 55% at 50% 0%,#5e070e 0%,#2a0307 30%,#0a0102 60%,#000 85%) fixed}
+header{padding:12px 14px;gap:10px;border-bottom:1px solid rgba(255,255,255,.06);background:rgba(0,0,0,.25);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px)}
+header canvas{width:24px;height:24px}
+header b{font:700 11.5px ui-monospace,"SF Mono",Menlo,monospace;letter-spacing:.3em;color:#f2f2f4}
+header a{width:28px;height:28px;display:grid;place-items:center;border-radius:8px;color:#8b8b91} header a:hover{color:#fff;background:rgba(255,255,255,.07)}
+header a svg,#mic svg{width:15px;height:15px}
+#mic{width:28px;height:28px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.04);color:#b9b9bf}
+#mic.on{background:rgba(255,40,40,.16);border-color:rgba(255,70,60,.6);color:#ff6a5e;box-shadow:0 0 12px -2px rgba(255,40,40,.6)}
+#mic.off{opacity:.5;text-decoration:none}
+#model{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.09);border-radius:20px;padding:3px 10px;color:#8b8b91}
+#log{padding:14px;gap:14px}
+#log>*{animation:upin .35s cubic-bezier(.2,.8,.2,1) both}
+@keyframes upin{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.u{background:linear-gradient(180deg,rgba(255,255,255,.1),rgba(255,255,255,.055));border:1px solid rgba(255,255,255,.1);border-radius:16px 16px 5px 16px;padding:8px 13px;color:#f4f4f6}
+.a{color:#e6e6ea;line-height:1.6;padding-left:12px;border-left:2px solid rgba(255,60,50,.55)}
+.a.err{border-left-color:var(--warn)}
+.mdl{font:11px ui-monospace,Menlo,monospace;color:#5d5d63}
+.chips{padding:0 14px 10px;gap:6px}
+.chip{background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.09);color:#c9c9ce;transition:background .2s,border-color .2s}
+.chip:hover{background:rgba(255,255,255,.09);border-color:rgba(255,255,255,.18)}
+.card{background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.09);border-radius:14px}
+.card .go{background:linear-gradient(180deg,#ff4a3d,#b3121b);border-radius:9px}
+#wave{margin:0 14px;background-image:linear-gradient(90deg,transparent,#7a0a12,#ff3b30,#7a0a12,transparent)!important}
+body.think #wave{background-image:linear-gradient(90deg,transparent,#ff3b30,#ffb4a8,#ff3b30,transparent)!important;box-shadow:0 0 14px rgba(255,50,40,.8)}
+body.listen #wave{background-image:linear-gradient(90deg,transparent,#b3121b,#ff6a5e,#b3121b,transparent)!important}
+form{padding:10px 14px 14px;border-top:0}
+#q{background:rgba(26,10,12,.6);border:1px solid rgba(255,255,255,.11);border-radius:22px;padding:10px 15px;font-size:14px;transition:border-color .2s,box-shadow .2s}
+#q:focus{border-color:rgba(255,70,60,.45);box-shadow:0 0 0 3px rgba(255,40,40,.1)}
+#q::placeholder{color:#6a6a71}
+.btn{width:38px;height:38px}
+.btn svg{width:17px;height:17px}
+.btn.send{background:linear-gradient(180deg,#ff4a3d,#b3121b);color:#fff;box-shadow:0 8px 18px -8px rgba(255,40,40,.9),inset 0 1px 0 rgba(255,255,255,.25)}
+#stop{background:rgba(255,255,255,.1);color:#fff}
+#log::-webkit-scrollbar{width:6px} #log::-webkit-scrollbar-thumb{background:rgba(255,255,255,.08);border-radius:6px}
+</style>
+</head>
+<body>
+<header><canvas id="orb" width="72" height="72"></canvas><b>ALTRON</b><button id="mic" type="button" title="Микрофон Альтрона"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><select id="model" title="Модель"></select><a href="/" target="_blank" title="Полное окно"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 4h6v6M20 4l-8 8M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg></a></header>
+<div id="log"></div>
+<div class="chips">
+  <button class="chip" data-q="как там MacBook?">Как Mac?</button>
+  <button class="chip" data-act="clean">Очистка</button>
+  <button class="chip" data-q="включи музыку">▶︎ Музыка</button>
+  <button class="chip" data-q="пауза">⏸ Пауза</button>
+  <button class="chip" data-q="какие напоминания">Напоминания</button>
+</div>
+<div id="wave"></div>
+<form id="f"><input id="q" placeholder="Спросите Альтрона…" autocomplete="off" autofocus>
+  <button class="btn" id="stop" type="button" title="Остановить (Esc)" hidden><svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2"/></svg></button>
+  <button class="btn send" type="submit" title="Отправить"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></form>
+<script src="/ui/altron-motion.js"></script>
+<script>
+
+// выбор модели: список с сервера, выбор запоминается
+const modelSel = document.getElementById('model');
+const pickModel = () => (modelSel && modelSel.value) || 'auto';
+(async () => {
+  try {
+    const d = await (await fetch('/api/models')).json();
+    const saved = localStorage.getItem('altron_model') || d.default;
+    modelSel.innerHTML = d.groups.map(g => `<optgroup label="${g.name}">` +
+      g.items.map(i => `<option value="${i.id}">${i.label}</option>`).join('') + '</optgroup>').join('');
+    modelSel.value = [...modelSel.options].some(o => o.value === saved) ? saved : 'auto';
+  } catch (e) { modelSel.innerHTML = '<option value="auto">Авто</option>'; }
+  modelSel.onchange = () => localStorage.setItem('altron_model', modelSel.value);
+})();
+const modelName = id => (id || '').split(':').slice(1).join(':').split('/').pop();
+const $ = s => document.querySelector(s), log = $('#log');
+let chatId = null, ctl = null;
+const esc = t => t.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const add = (cls, html) => { const d = document.createElement('div'); d.className = cls; d.innerHTML = html; log.append(d); log.scrollTop = log.scrollHeight; return d; };
+let miniMode = 'idle', micOn = false;
+const setMini = () => { miniMode = !$('#stop').hidden ? 'think' : micOn ? 'listen' : 'idle'; document.body.className = miniMode; };
+const busy = on => { $('#stop').hidden = !on; setMini(); };
+
+async function ask(text){
+  if (!text.trim() || ctl) return;
+  add('u', esc(text)); const a = add('a', '…'); busy(true);
+  if (/^(очисти|почисти|что можно удалить)/i.test(text.trim())){ a.remove(); busy(false); return clean(); }
+  ctl = new AbortController(); let raw = '', done = false, used = '';
+  try {
+    const r = await fetch('/api/send', {method:'POST', signal: ctl.signal, headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({text, chat_id: chatId, speak: false, model: pickModel()})});
+    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '';
+    for (;;){ const {value, done: end} = await rd.read(); if (end) break;
+      buf += dec.decode(value, {stream: true}); let i;
+      while ((i = buf.indexOf('\n\n')) >= 0){ const line = buf.slice(0, i); buf = buf.slice(i + 2);
+        if (!line.startsWith('data: ')) continue; const ev = JSON.parse(line.slice(6));
+        if (ev.chat_id) chatId = ev.chat_id;
+        if (ev.status && !raw){ a.innerHTML = `<span class="st">${esc(ev.status)} ${ev.secs} с</span>`; }
+        if (ev.model) used = ev.model;
+        if (ev.delta){ raw += ev.delta; a.textContent = raw; log.scrollTop = log.scrollHeight; }
+        if (ev.done && used){ const t = document.createElement('span'); t.className = 'mdl'; t.textContent = modelName(used); a.append(t); }
+        if (ev.done) done = true; } }
+  } catch(e){}
+  if (!done){ a.classList.add('err'); a.textContent = (raw ? raw + '\n' : '') + (ctl.signal.aborted ? 'Остановлено.' : 'Связь прервалась.'); }
+  ctl = null; busy(false);
+}
+function stopAll(){ if (ctl) ctl.abort(); fetch('/api/stop', {method:'POST'}); busy(false); }
+
+const human = n => n >= 1e8 ? (n / 2**30).toFixed(1) + ' ГБ' : Math.round(n / 2**20) + ' МБ';
+async function clean(){
+  const c = add('card', '<h4>Очистка Mac</h4><small>Сканирую… (только чтение)</small>');
+  const d = await fetch('/api/cleanup/scan').then(r => r.json()).catch(() => null);
+  if (!d){ c.innerHTML = '<h4>Очистка Mac</h4><small>Не получилось просканировать.</small>'; return; }
+  const groups = {}; d.items.forEach(i => (groups[i.kind] ||= []).push(i));
+  let h = `<h4>Можно освободить до ${human(d.total)}</h4><small>Удаляю только в Корзину. Симулятор — только после подтверждения.</small>`;
+  for (const [k, list] of Object.entries(groups)){
+    h += `<div class="grp">${esc(k)} · ${human(list.reduce((s, i) => s + i.size, 0))}</div>`;
+    list.slice(0, 25).forEach(i => h += `<label><input type="checkbox" value="${i.id}" data-rt="${i.action === 'runtime' ? 1 : 0}">
+      <span>${esc(i.action === 'runtime' ? i.note : i.path.replace(/^\/Users\/[^/]+/, '~'))}</span><em>${human(i.size)}</em></label>`);
+    if (list.length > 25) h += `<small>…и ещё ${list.length - 25}</small>`;
+  }
+  if (d.trash > 50 * 2**20) h += `<div class="grp">В Корзине уже ${human(d.trash)} — очистить её можно голосом: «Альтрон, очисти корзину».</div>`;
+  h += '<div class="row"><button class="go" disabled>Удалить выбранное</button><small class="sel"></small></div>';
+  c.innerHTML = h; log.scrollTop = log.scrollHeight;
+  const go = c.querySelector('.go'), boxes = [...c.querySelectorAll('input[type=checkbox]')];
+  const upd = () => { const s = boxes.filter(b => b.checked); go.disabled = !s.length;
+    c.querySelector('.sel').textContent = s.length ? `${s.length} шт., ${human(s.reduce((t, b) => t + d.items.find(i => i.id == b.value).size, 0))}` : ''; };
+  boxes.forEach(b => b.onchange = upd);
+  go.onclick = async () => {
+    const s = boxes.filter(b => b.checked), rt = s.some(b => b.dataset.rt === '1');
+    let confirmRt = false;
+    if (rt) confirmRt = confirm('Удалить симулятор iOS безвозвратно? Его можно будет скачать заново в Xcode.');
+    if (!confirm(`Переместить в Корзину ${s.filter(b => b.dataset.rt !== '1').length} шт.?` + (rt ? (confirmRt ? ' И удалить симулятор.' : ' Симулятор оставлю.') : ''))) return;
+    go.disabled = true; go.textContent = 'Удаляю…';
+    const r = await fetch('/api/cleanup/delete', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ids: s.map(b => +b.value), confirm_runtime: confirmRt})}).then(r => r.json());
+    c.querySelector('.row').innerHTML = r.ok ? `<small>Готово: освобождено ${r.freed_text}${r.errors.length ? '. Не удалось: ' + esc(r.errors.slice(0, 3).join(', ')) : ''}</small>`
+      : `<small>${esc(r.error || 'Ошибка')}</small>`;
+    s.forEach(b => { if (r.deleted?.includes(+b.value)) b.closest('label').style.opacity = .35; b.disabled = true; });
+  };
+}
+$('#f').onsubmit = e => { e.preventDefault(); const t = $('#q').value; $('#q').value = ''; ask(t); };
+$('#stop').onclick = stopAll;
+// 🎙 микрофон Альтрона: нажал — слушает «Альтрон…», нажал снова — выключен (флаг mic_off)
+const micBtn = $('#mic');
+const micShow = on => { micOn = !!on; setMini(); micBtn.className = on ? 'on' : 'off'; micBtn.title = on ? 'Микрофон включён — нажмите, чтобы выключить' : 'Микрофон выключен — нажмите, чтобы включить'; micBtn.dataset.on = on ? 1 : 0; };
+const micGet = () => fetch('/api/mic').then(r => r.json()).then(d => micShow(d.on)).catch(() => {});
+micBtn.onclick = () => fetch('/api/mic', {method:'POST', headers:{'Content-Type':'application/json'},
+  body: JSON.stringify({on: micBtn.dataset.on !== '1'})}).then(r => r.json()).then(d => micShow(d.on)).catch(() => {});
+micGet(); setInterval(micGet, 3000);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') stopAll(); });
+document.querySelectorAll('.chip').forEach(b => b.onclick = () => b.dataset.act === 'clean' ? clean() : ask(b.dataset.q));
+// орб как у Siri (ui/altron-motion.js)
+{ const d = AM.neural($('#orb'), () => ({mode: miniMode, level: miniMode === 'think' ? .25 : miniMode === 'listen' ? .15 : .04}), {r:.3, n:90}), t0 = performance.now();
+  (function f(n){ d((n - t0)/1000); requestAnimationFrame(f); })(t0); }
+</script>
+<script src="/ui/mini-extra.js"></script>
+</body>
+</html>

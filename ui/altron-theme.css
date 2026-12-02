@@ -1,0 +1,64 @@
+/* Альтрон — общий стиль (по мотивам Jarvis HUD + Apple). Подключать: <link rel="stylesheet" href="/ui/altron-theme.css"> */
+:root{
+  --bg:#000; --bg2:#0a0102;
+  --glass:rgba(255,255,255,.045); --glass2:rgba(255,255,255,.08);
+  --line:rgba(255,255,255,.09); --line2:rgba(255,70,60,.28);
+  --tx:#f2eeee; --mut:#9a8a8c; --dim:#5e4f51;
+  --lime:#ff4d3d; --lime2:#ff6a5e; --cyan:#ff8a7a; --blue:#ff3b30;
+  --violet:#ff9f8f; --pink:#ff6a5e; --orange:#ffb07a; --red:#ff3b30;
+  --r-s:8px; --r:16px; --r-l:22px;
+  --ease:cubic-bezier(.2,.8,.2,1);
+  --mono:"SF Mono",ui-monospace,"JetBrains Mono",Menlo,monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text",Inter,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{background:var(--bg);color:var(--tx);font:14px/1.45 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:hidden}
+
+/* живой фон: плывущие размытые пятна + сетка HUD */
+.a-bg{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background:radial-gradient(ellipse 65% 60% at 50% 30%,#7a0a12 0%,#4a050b 18%,#250206 38%,#0a0102 60%,#000 82%)}
+.a-bg i{display:none}
+.a-bg i{position:absolute;width:52vmax;height:52vmax;border-radius:50%;filter:blur(110px);opacity:.33;will-change:transform}
+.a-bg i:nth-child(1){background:var(--cyan);left:-12vmax;top:-18vmax;animation:a-float1 38s ease-in-out infinite alternate}
+.a-bg i:nth-child(2){background:#5b3fd6;right:-16vmax;top:6vmax;opacity:.28;animation:a-float2 46s ease-in-out infinite alternate}
+.a-bg i:nth-child(3){background:#3fae4a;left:25vmax;bottom:-30vmax;opacity:.18;animation:a-float3 52s ease-in-out infinite alternate}
+.a-bg::after{content:"";position:absolute;inset:0;
+  background-image:linear-gradient(rgba(255,80,70,.04) 1px,transparent 1px),linear-gradient(90deg,rgba(255,80,70,.04) 1px,transparent 1px);
+  background-size:56px 56px;-webkit-mask-image:radial-gradient(90% 70% at 50% 40%,#000 30%,transparent 100%);mask-image:radial-gradient(90% 70% at 50% 40%,#000 30%,transparent 100%)}
+@keyframes a-float1{to{transform:translate(18vmax,12vmax) scale(1.15)}}
+@keyframes a-float2{to{transform:translate(-14vmax,16vmax) scale(.9)}}
+@keyframes a-float3{to{transform:translate(-10vmax,-14vmax) scale(1.2)}}
+
+/* стекло */
+.glass{background:var(--glass);border:1px solid var(--line);border-radius:var(--r);
+  -webkit-backdrop-filter:blur(24px) saturate(160%);backdrop-filter:blur(24px) saturate(160%);
+  box-shadow:0 1px 0 rgba(255,255,255,.05) inset,0 20px 50px -20px rgba(0,0,0,.6)}
+.glass.hud{border-color:var(--line2)}
+
+/* типографика HUD */
+.cap{font:600 10px/1.3 var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--mut)}
+.logo{font:600 12px var(--mono);letter-spacing:.55em;color:var(--tx);opacity:.85}
+.num{font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.lime{color:var(--lime)} .cyan{color:var(--cyan)} .violet{color:var(--violet)}
+.dot-live{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--lime);box-shadow:0 0 10px var(--lime);animation:a-pulse 2s ease-in-out infinite}
+@keyframes a-pulse{50%{opacity:.35}}
+
+/* кнопки-чипы */
+.chip{background:var(--glass);color:var(--tx);border:1px solid var(--line);border-radius:999px;padding:7px 14px;cursor:pointer;
+  font:600 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;transition:all .25s var(--ease)}
+.chip:hover{background:var(--glass2);border-color:rgba(255,255,255,.2)}
+.chip.on{background:rgba(255,60,50,.14);border-color:rgba(255,70,60,.55);color:var(--lime)}
+
+/* появление (ставит altron-motion.js) */
+.a-in{opacity:0;transform:translateY(10px) scale(.98)}
+.a-in.show{opacity:1;transform:none;transition:opacity .55s var(--ease),transform .55s var(--ease)}
+
+/* фокус-сцена: главное вперёд, остальное в тень */
+.a-dimmed{filter:blur(6px) brightness(.35);transition:filter .6s var(--ease)}
+.a-focus{position:relative;z-index:5;transform:scale(1.04);transition:transform .6s var(--ease),box-shadow .6s var(--ease);
+  box-shadow:0 0 0 1.5px var(--lime),0 0 34px rgba(255,60,45,.5),0 0 90px rgba(255,40,30,.22)!important}
+
+@media (prefers-reduced-motion:reduce){
+  .a-bg i{animation:none}
+  .a-in,.a-in.show{opacity:1;transform:none;transition:none}
+}

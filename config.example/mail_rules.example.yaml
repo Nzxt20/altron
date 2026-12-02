@@ -1,0 +1,16 @@
+# Правила почты Альтрона. Письма не удаляются: действия move | archive | flag | task.
+# Без auto: true правило только ПРЕДЛАГАЕТ — перемещение после одного «да» на всю пачку.
+# auto: true — хозяин явно разрешил применять без вопроса (только move/archive/flag, не task).
+rules:
+  - name: рассылки магазинов
+    enabled: false
+    from: "noreply@|newsletter|promo"      # регэксп по отправителю (необязательно)
+    subject: "скидк|акци|sale"             # регэксп по теме (необязательно)
+    class: newsletter                      # или класс mail_plus: urgent | personal | newsletter
+    action: move
+    folder: "Altron/Неважное"
+    auto: false
+  - name: счета в задачи
+    enabled: false
+    subject: "счёт|invoice|оплат"
+    action: task

@@ -1,0 +1,49 @@
+# Цены на смартфоны в Узбекистане (core/price_watch.py)
+# Магазины проверены по robots.txt 25.11.2026:
+#   texnomart.uz, asaxiy.uz, mediapark.uz — страницы каталога открыты;
+#   uzum.uz — запрещает роботам /product/ и /category/ → не берём;
+#   olcha.uz — каталог грузится скриптом, без браузера цен не видно → пока не берём.
+every_hours: 6          # как часто собирать
+pause_seconds: 6        # пауза между запросами к одному сайту
+cache_hours: 3          # страницу не скачиваем повторно раньше этого срока
+change_percent: 2       # «подешевело/подорожало», если изменение больше этого
+
+shops:
+  texnomart:
+    - https://texnomart.uz/ru/katalog/smartfony-apple/
+    - https://texnomart.uz/ru/katalog/smartfon-samsung/
+    - https://texnomart.uz/ru/katalog/smartfony-xiaomi/
+    - https://texnomart.uz/ru/katalog/smartfony-honor/
+    - https://texnomart.uz/ru/katalog/smartfony/
+  mediapark:
+    - https://mediapark.uz/products/category/smartfony-po-brendu-660/smartfony-apple-iphone-211
+    - https://mediapark.uz/products/category/smartfony-po-brendu-660/smartfony-samsung-210
+    - https://mediapark.uz/products/category/smartfony-po-brendu-660/smartfony-xiaomi-216
+    - https://mediapark.uz/products/category/smartfony-po-brendu-660/smartfony-honor-364
+    - https://mediapark.uz/products/category/smartfony-po-brendu-660/smartfony-poco-1310
+  asaxiy:
+    - https://asaxiy.uz/ru/product/telefony-i-gadzhety/telefony/smartfony
+
+# Что отслеживаем. match — все слова должны быть в названии; not — ни одного из них.
+watch:
+  - {name: "iPhone 17",          match: [iphone, "17"],            not: [pro, max, air, plus, чехол, стекло]}
+  - {name: "iPhone 17 Pro",      match: [iphone, "17", pro],       not: [max, чехол, стекло]}
+  - {name: "iPhone 17 Pro Max",  match: [iphone, "17", pro, max],  not: [чехол, стекло]}
+  - {name: "iPhone Air",         match: [iphone, air],             not: [чехол]}
+  - {name: "iPhone 18 Pro",      match: [iphone, "18", pro],       not: [max, чехол]}
+  - {name: "iPhone 18 Pro Max",  match: [iphone, "18", pro, max],  not: [чехол]}
+  - {name: "iPhone 16",          match: [iphone, "16"],            not: [pro, plus, чехол, "16e"]}
+  - {name: "Galaxy S26",         match: [galaxy, s26],             not: [ultra, "+", plus, fe, edge]}
+  - {name: "Galaxy S26+",        match: [galaxy, s26, "+"],        not: [ultra]}
+  - {name: "Galaxy S26 Ultra",   match: [galaxy, s26, ultra],      not: []}
+  - {name: "Galaxy S26 FE",      match: [galaxy, s26, fe],         not: []}
+  - {name: "Galaxy A57",         match: [galaxy, a57],             not: []}
+  - {name: "Galaxy A37",         match: [galaxy, a37],             not: []}
+  - {name: "Galaxy A18",         match: [galaxy, a18],             not: []}
+  - {name: "Xiaomi 17 / 18",     match: [xiaomi],                  not: [redmi, poco, watch, band, pad], any: ["17", "18"]}
+  - {name: "Redmi Note 15",      match: [redmi, note, "15"],       not: []}
+  - {name: "Redmi Note 17",      match: [redmi, note, "17"],       not: []}
+  - {name: "Redmi 15",           match: [redmi, "15"],             not: [note]}
+  - {name: "POCO",               match: [poco],                    not: [watch, pad]}
+  - {name: "Honor 600",          match: [honor, "600"],            not: []}
+  - {name: "Google Pixel",       match: [pixel],                   not: [watch, buds]}

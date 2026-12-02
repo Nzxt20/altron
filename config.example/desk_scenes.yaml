@@ -1,0 +1,11 @@
+# Сцены рабочего стола: «рабочая сцена работа» открывает приложения, ссылки и раскладывает окна.
+# apps — список приложений; layout — где окно (left | right | full); urls — открыть в браузере;
+# space — номер рабочего стола, на который перейти сначала (нужны сочетания Ctrl+цифра); clap: true — сцена для «по хлопку».
+scenes:
+  работа:
+    apps: [Google Chrome, Cursor]
+    layout: {Google Chrome: left, Cursor: right}
+    clap: true
+  музыка:
+    apps: [Spotify]
+    layout: {Spotify: full}

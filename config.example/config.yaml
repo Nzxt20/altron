@@ -1,0 +1,147 @@
+# Настройки Альтрона
+
+name: Альтрон
+owner: ""                 # ваше имя; пусто — Альтрон спросит при первом запуске
+brand: ""                 # ваш канал или магазин (для отчётов и промптов), можно пусто
+language: ru
+
+# Мозг по умолчанию: офлайн, на этом Mac (Ollama на внешнем диске)
+brain:
+  url: http://127.0.0.1:11434/v1
+  model: qwen3:8b
+
+# «Умный режим»: облачные бесплатные модели через FreeLLMAPI.
+# Текст вопроса уходит в интернет. Включается командой «умный режим».
+# Ключ вставьте в файл config/freellmapi.key (страница Keys в FreeLLMAPI).
+smart:
+  url: http://127.0.0.1:3001/v1
+  model: auto
+  key_file: config/freellmapi.key
+
+# Голос ответа (macOS say). Список голосов: say -v '?'
+voice: Milena
+
+# Сколько заметок подмешивать в ответ из памяти
+memory_hits: 4
+
+# Модель распознавания речи (tiny, base, small, medium). small хорошо знает русский и узбекский.
+whisper: small            # запасной (CPU)
+whisper_engine: mlx       # mlx — на GPU Mac, в 3–6 раз быстрее
+whisper_mlx: mlx-community/whisper-small-mlx   # команда (turbo точнее, но 1–2,5 с)
+whisper_wake: mlx-community/whisper-base-mlx  # «Альтрон?» + язык, ~0,2 с
+
+# Голос: elevenlabs (облако), silero или piper (офлайн), say (macOS)
+voice_engine: elevenlabs    # elevenlabs → (нет сети) silero → piper → say
+voice_strict: true          # один голос всегда (хозяин 01.12): ElevenLabs Artem, при сбое повтор им же; без облака — только Silero aidar. Edge/Piper/say не звучат. Код: voice.main_voice()
+piper_voice: dmitri
+silero_voice: aidar        # Silero: aidar, eugene (мужские), baya, kseniya, xenia (женские)
+# ElevenLabs (облако, по желанию): ключ положить в config/elevenlabs.key, voice_id — сюда
+elevenlabs_voice_id: rQOBu7YxCDxGiFdTm28w   # Artem Lebedev – Captivating and Engaging
+elevenlabs_model: eleven_v4
+elevenlabs_model_fast: eleven_v4_turbo   # первая фраза ответа — быстрее звучит
+
+# Голосовое управление (core/listen.py, core/voice_*.py)
+asr_fast: mlx-community/whisper-small-mlx        # каждая фраза, ~0,2 с
+asr_big: mlx-community/whisper-large-v3-turbo    # запасной, если облако недоступно
+asr_cloud: smart           # Groq Whisper для команд после «Альтрон»: smart — узбекский и неуверенные,
+                           #   always — все команды (+0,3–0,6 с), off — только на Mac
+asr_cloud_timeout: 2.5     # секунд ждать облако, потом — распознавание на Mac
+uzbek: true                # узнавать узбекскую речь и отвечать по-узбекски
+uz_tts: elevenlabs         # голос для узбекского: elevenlabs (звук через ~0,3 с) или edge (Sardor, родной акцент, но 1,5–6 с на фразу) — при voice_strict не действует
+edge_tts: true             # Edge TTS ещё и запасной русский голос (ru-RU-DmitryNeural), если ElevenLabs молчит — при voice_strict не действует
+aec: true                  # эхоподавление macOS: «стоп» слышно поверх голоса Альтрона (false — выключить)
+bargein_mult: 1.3          # насколько громче фона должен быть «стоп», пока Альтрон говорит
+bargein_pause_budget: 0    # 03.12: сколько раз за один ответ посторонний звук может поставить речь на паузу (0 — никогда; было без счёта → голос рвался)
+conversation: true         # false — каждый раз нужно «Альтрон» (true: после ответа можно продолжать без имени)
+conversation_secs: 6       # сколько ждать продолжения (тихий «дзинь» = слушаю)
+voice_max_tokens: 450
+ack: true                  # как Jarvis: «Да, хозяин?» на голое «Альтрон», «Секунду.» если ответ не зазвучал за ack_after с
+ack_wait: false            # «Секунду.»/«Ищу.» при долгом ответе — выключено по просьбе хозяина (true — включить)
+ack_after: 1.1
+voice_id:                  # узнавание хозяина по голосу; образец: «Альтрон, запомни мой голос»
+  enabled: false           # true — после записи образца
+  stranger: ignore         # ignore — молчать на чужой голос, reply — «Я вас не знаю»
+  threshold: 0             # 0 — порог подбирается сам по образцу
+  barge_only: true         # 02.12: «стоп/тихо» поверх ответа — только голосом хозяина (если образец записан)
+
+# Темы, которые Альтрон сам изучает по ночам
+city: ""                  # город латиницей (погода wttr.in), например Tashkent
+city_ru: ""               # город по-русски
+interests:
+  - искусственный интеллект
+  - новости технологий
+
+# Умный режим (облако через FreeLLMAPI) по умолчанию; без интернета — офлайн мозг
+smart_default: true
+
+# Офлайн-мозг (qwen3:8b, 5,7 ГБ): false — днём при интернете не грузим (только ночью 1–7 и без сети)
+offline_brain: false
+
+# Турбо-режим: Groq (облако, ответ < 1 с). Порядок: Groq → FreeLLMAPI → офлайн qwen3:8b
+groq:
+  url: https://api.groq.com/openai/v1
+  model: openai/gpt-oss-120b
+  key_file: config/groq.key
+
+# Читать уведомления вслух (false — только по команде «что пришло»)
+notify_speak: false
+
+# Telegram: имя → @username (для «открой чат с мамой»). Пример: мама: mama_username
+telegram_contacts: {}
+
+# Быстрые команды Apple для того, что macOS не даёт делать напрямую (создайте их в приложении «Быстрые команды»)
+mac_shortcuts:
+  bluetooth_on: ""     # например «Bluetooth вкл»  (действие «Задать Bluetooth» → Вкл)
+  bluetooth_off: ""    # «Bluetooth выкл»
+  focus_on: ""         # «Не беспокоить вкл» (действие «Задать фокус»)
+  focus_off: ""        # «Не беспокоить выкл»
+
+morning_hour: 10   # час утренней сводки
+morning_speak: false   # true — сам читает сводку утром (false — только по просьбе)
+welcome_back: false    # true — сам говорит «С возвращением» после разблокировки
+wake_min_lp: -1.1      # голое «Альтрон» с уверенностью ниже — считать шумом
+
+# Слова хозяина для распознавания речи (бренды, магазины, соцсети) — Whisper будет писать их правильно
+owner_vocab: "iPhone, Galaxy, MacBook, YouTube, Telegram, Instagram."   # ваши слова для распознавания речи
+
+# Камера внимания (core/gaze.py): камера MacBook включается только на время фразы, всё локально, кадры не хранятся.
+# Смотришь на экран и говоришь по-русски — это обращение и без слова «Альтрон». Отвернулся — «стоп/тихо» и
+# перебивание словами не обрывают ответ. Лица не видно / нет доступа — всё как раньше, по слову «Альтрон».
+# Голосом: «включи / выключи камеру внимания».
+gaze:
+  enabled: true
+  address: false       # false (03.12, по просьбе хозяина) — только защита «стоп». Включить голосом: «отвечай, когда смотрю на экран»; выключить: «отвечай только по имени»
+  address_mode: command   # command — без имени только вопросы и просьбы («открой…», «сколько…?»); any — любая фраза
+  guard_stop: true     # отвернулся — «стоп/тихо» без «Альтрон» не обрывает ответ
+  yaw: 16              # поворот головы в стороны, градусов: больше — считается «отвернулся»
+  pitch_min: -20       # наклон головы, градусов: вне окна — «отвернулся». Замер 03.12: взгляд на экран
+  pitch_max: 35        # MacBook на столе даёт около +18 (камера выше экрана)
+  min_face: 0.07       # лицо мельче этой доли ширины кадра (далеко) — как «лица не видно»
+  min_frames: 2        # меньше кадров с лицом — как «лица не видно»
+  min_lp: -0.45        # уверенность Whisper для обращения без имени (выше — строже)
+  max_nsp: 0.35
+  min_words: 2         # русских слов во фразе, не меньше
+  wait: 0.3            # сколько секунд максимум ответ ждёт решение камеры
+  linger: 0.9          # сколько секунд после фразы камера ещё может ждать кадры (в фоне, пока идёт распознавание)
+
+# --- Кто вы и где данные (публичная версия) ---
+address: ты               # как обращаться: ты | вы
+timezone: ""              # часовой пояс, например Asia/Tashkent (пусто — как на Mac)
+api_dir: ""               # папка ключей сервисов <Сервис>/<файл>.txt; пусто — keys/ рядом с кодом (или ALTRON_API_DIR)
+data_dir: ""              # пусто — рядом с кодом (или ALTRON_DATA)
+ollama_dir: ""            # пусто — ~/.ollama (или ALTRON_OLLAMA)
+shop:                     # для продаж, рекламы и SEO; пусто — функции просто пишут «мой магазин»
+  name: ""
+  city: ""
+  address: ""
+  phone: ""
+  telegram: ""            # @ник для связи
+  site: ""                # https://…
+  youtube: ""             # https://www.youtube.com/@…
+  instagram: ""           # @…
+  tg_channel: ""          # @канал в Telegram
+owner_facts: []           # факты о вас для сайта-портфолио («сделай сайт обо мне»)
+youtube_cli: ""           # путь к youtube-mcp-cli/dist/index.js (выкладка роликов), по желанию
+channels:                 # названия ваших YouTube-каналов
+  main: ""
+  history: ""

@@ -1,0 +1,25 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Доска — Альтрон</title><link rel="stylesheet" href="pages.css">
+<style>#bd{position:relative;height:calc(100vh - 150px);min-height:480px;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:radial-gradient(circle at 20% 20%,#1d1411,#0e0a09);touch-action:none}
+.n{position:absolute;width:210px;background:#f1e2b6;color:#2a2113;border-radius:6px;padding:8px 10px;box-shadow:0 6px 16px rgba(0,0,0,.5);cursor:grab;font-size:13px;user-select:none}
+.n.live{background:#161a1d;color:#d8dde0;border:1px solid var(--line2)}.n.ag{background:#1b1416;color:#ececec;border:1px solid var(--red);width:250px}
+.n b{display:block;margin-bottom:3px;font-size:12px;letter-spacing:.04em}.n .x{position:absolute;right:6px;top:2px;cursor:pointer;opacity:.5}
+.n textarea{width:100%;background:transparent;border:0;color:inherit;font:inherit;resize:vertical;min-height:50px}.n .o{max-height:120px;overflow:auto;font-size:12px;margin-top:4px;white-space:pre-wrap}.n input{width:100%;font-size:12px;padding:4px 6px}</style></head><body><div class="wrap"><h1>Доска-холст</h1>
+<div class="row"><button id="add">+ Заметка</button><span class="mut">Заметки, живой поток логов и агенты на одном холсте. Перетаскивайте карточки; всё хранится в этом браузере.</span></div>
+<div id="bd"></div>
+<script src="pages.js"></script><script>
+const K='altron.board';let S;try{S=JSON.parse(LS.get(K))}catch(e){}S=S||{cards:[{id:'live',t:'live',x:20,y:20},{id:'n1',t:'note',x:260,y:40,txt:'Идеи на неделю…'}]};
+const save=()=>LS.set(K,JSON.stringify(S));let agents=[];
+function el(c){const d=document.createElement('div');d.className='n '+(c.t==='live'?'live':c.t==='agent'?'ag':'');d.style.left=c.x+'px';d.style.top=c.y+'px';d.dataset.id=c.id;
+ if(c.t==='note')d.innerHTML=`<span class="x">✕</span><textarea>${esc(c.txt||'')}</textarea>`;
+ else if(c.t==='live')d.innerHTML='<b>ЖИВОЙ ПОТОК</b><div class="o" id="lv" style="max-height:200px"></div>';
+ else d.innerHTML=`<span class="x">✕</span><b>${esc(c.name)}</b><input placeholder="задача агенту…"><div class="o"></div>`;
+ const x=d.querySelector('.x');if(x)x.onclick=()=>{S.cards=S.cards.filter(k=>k.id!==c.id);save();draw()};
+ const ta=d.querySelector('textarea');if(ta){ta.oninput=()=>{c.txt=ta.value;save()};ta.onpointerdown=e=>e.stopPropagation()}
+ const inp=d.querySelector('input');if(inp){inp.onpointerdown=e=>e.stopPropagation();inp.onkeydown=async e=>{if(e.key!=='Enter'||!inp.value.trim())return;const o=d.querySelector('.o');const t='агент '+c.name+': '+inp.value;inp.value='';o.textContent='…';try{await askAltron(t,r=>o.textContent=r)}catch(er){o.textContent='нет связи'}}}
+ d.onpointerdown=e=>{if(e.target.closest('input,textarea'))return;const sx=e.clientX-c.x,sy=e.clientY-c.y;d.setPointerCapture(e.pointerId);d.onpointermove=m=>{c.x=Math.max(0,m.clientX-sx);c.y=Math.max(0,m.clientY-sy);d.style.left=c.x+'px';d.style.top=c.y+'px'};d.onpointerup=()=>{d.onpointermove=null;save()}};return d}
+function draw(){bd.innerHTML='';S.cards.forEach(c=>bd.appendChild(el(c)))}
+add.onclick=()=>{S.cards.push({id:'n'+Date.now(),t:'note',x:40+Math.random()*300,y:40+Math.random()*200,txt:''});save();draw()};
+async function feed(){const l=$('#lv');if(!l)return;try{const d=await J('/p/logs');l.innerHTML=d.log.slice(0,14).map(r=>`<div>${esc((r.ev||r.event||'')+' '+(r.text||r.cmd||r.q||'')).slice(0,70)}</div>`).join('')}catch(e){}}
+J('/p/agentdefs').then(d=>{agents=d.agents;const sel=document.createElement('select');sel.innerHTML='<option value="">+ Агент…</option>'+agents.map(a=>`<option>${esc(a.name)}</option>`).join('');sel.onchange=()=>{if(!sel.value)return;S.cards.push({id:'a'+Date.now(),t:'agent',name:sel.value,x:60+Math.random()*300,y:60+Math.random()*200});save();draw();sel.value=''};add.after(sel)});
+draw();feed();setInterval(feed,4000);
+</script></div></body></html>

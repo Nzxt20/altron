@@ -1,0 +1,10 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Лицо — Альтрон</title><link rel="stylesheet" href="pages.css"></head><body><div class="wrap"><h1>Лицо Альтрона</h1>
+<div class="mut">Губы двигаются по громкости голоса Альтрона (/api/vox), глаза моргают. Выражения — вручную или сами: говорит — улыбка. Это нарисованное лицо, не видео-аватар.</div>
+<div class="card" style="text-align:center"><canvas id="cv" width="420" height="420" style="max-width:100%"></canvas>
+<div class="row" id="b" style="justify-content:center"></div><div class="row" style="justify-content:center"><label class="mut"><input type="checkbox" id="au" checked> следить за голосом</label><label class="mut"><input type="checkbox" id="mic"> тест: микрофон браузера</label></div></div>
+<script src="pages.js"></script><script src="face.js"></script><script>
+let F=AltronFace.mount(cv,{auto:true});b.innerHTML=AltronFace.expressions.map(e=>`<button data-e="${e}">${{neutral:'обычное',happy:'радость',think:'думает',listen:'слушает',surprised:'удивлено',sad:'грусть'}[e]}</button>`).join('');
+b.onclick=e=>{if(e.target.dataset.e)F.set(e.target.dataset.e)};
+mic.onchange=async()=>{if(!mic.checked)return;try{const s=await navigator.mediaDevices.getUserMedia({audio:true}),ac=new AudioContext(),an=ac.createAnalyser();ac.createMediaStreamSource(s).connect(an);const a=new Uint8Array(an.fftSize);
+ (function tick(){an.getByteTimeDomainData(a);let m=0;a.forEach(v=>m=Math.max(m,Math.abs(v-128)));F.level(m/128);if(mic.checked)requestAnimationFrame(tick);else s.getTracks().forEach(t=>t.stop())})()}catch(e){mic.checked=false;alert('нет доступа к микрофону')}};
+</script></div></body></html>

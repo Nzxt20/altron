@@ -1,0 +1,13 @@
+# Соцсети хозяина (core/social.py, core/publish.py, core/tg_clients.py)
+
+youtube_channel_id: UCxxxxxxxxxxxxxxxxxxxxxx   # ID вашего YouTube-канала
+telegram_channel: your_channel                 # t.me/your_channel
+instagram: your_profile                        # имя профиля в Instagram
+
+recent: 10            # сколько последних видео/постов смотреть
+
+# Публикация (только после «да» хозяина)
+publish:
+  youtube_privacy: private   # private | unlisted | public. Пока Google не проверил приложение, YouTube всё равно делает «частное»
+  youtube_category: "28"     # 28 = Наука и техника
+  video_dirs: ["~/Movies", "~/Desktop", "~/Downloads", "shorts"]

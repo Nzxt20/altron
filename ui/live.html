@@ -1,0 +1,12 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Живые страницы — Альтрон</title><link rel="stylesheet" href="pages.css"></head><body><div class="wrap"><h1>Живые страницы</h1>
+<div class="mut">Страницы, которые Альтрон сделал (~/Altron-code/<имя>/index.html). Пока вы смотрите, она обновляется сама, как только файл изменился. Можно встроить в чат: iframe на live.html?name=…&embed=1.</div>
+<div class="row"><select id="sel" class="grow"></select><button id="rl">Обновить сейчас</button><span id="st" class="mut"></span></div>
+<iframe id="fr" sandbox="allow-scripts allow-forms allow-popups" style="width:100%;height:calc(100vh - 230px);min-height:420px;margin-top:10px;border:1px solid var(--line);border-radius:12px;background:#fff"></iframe>
+<script src="pages.js"></script><script>
+let mt=0,nm=new URLSearchParams(location.search).get('name')||'';
+if(new URLSearchParams(location.search).get('embed')){document.querySelectorAll('nav.top,h1,.mut,.row').forEach(e=>e.style.display="none");}
+async function pull(force){if(!nm)return;try{const d=await J('/p/live?name='+encodeURIComponent(nm));if(d.error){st.textContent=d.error;return}
+ if(force||d.mtime!==mt){mt=d.mtime;fr.srcdoc=d.html;st.textContent='обновлено '+new Date().toLocaleTimeString()}}catch(e){}}
+(async()=>{const d=await J('/p/livelist');sel.innerHTML=d.pages.map(p=>`<option>${esc(p.name)}</option>`).join('');if(!nm&&d.pages[0])nm=d.pages[0].name;sel.value=nm;sel.onchange=()=>{nm=sel.value;pull(true)};pull(true)})();
+rl.onclick=()=>pull(true);setInterval(pull,1500);
+</script></div></body></html>

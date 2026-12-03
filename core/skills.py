@@ -637,6 +637,10 @@ def handle(text: str, state: dict) -> str | None:
         r = tg_clients.edit(text, low, state)
         if r:
             return r
+    import uz_dub   # 03.12 «озвучь на узбекском <видео>» → перевод на проверку → «да, озвучивай» → видео
+    r = uz_dub.command(text, state)
+    if r:
+        return r
     import installer   # «установи из GitHub …»: поиск → план → «да» → установка (раньше общего «да/нет»)
     r = installer.command(text, state)
     if r:

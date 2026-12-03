@@ -119,7 +119,7 @@ def extra_checks() -> list[tuple[str, bool, float, str]]:
             for m in ("web_tools", "tool_forge", "twin", "selfdesc", "agent_ext", "providers", "orch_queue", "orch_multi",
                       "mcp_hub", "altron_mcp", "plugin_manifest", "ext_plugins", "acp_bridge", "skill_tools", "agent_design",
                       "dialog_tools", "forms", "office", "charts", "integrations", "emlx_index", "life_plus", "world",
-                      "prayer", "thinking", "knowledge"):
+                      "prayer", "thinking", "knowledge", "uz_dub"):
                 try:
                     if not importlib.import_module(m).selftest():
                         bad.append(m)

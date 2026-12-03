@@ -31,7 +31,7 @@ cd ~/Altron && ./install.sh
 | Gemini | `config/gemini.key` | желательно, бесплатный запасной | aistudio.google.com → Get API key |
 | OpenAI | `config/openai.key` | по желанию (картинки, распознавание) | platform.openai.com → API keys |
 | OpenRouter | `config/openrouter.key` | по желанию | openrouter.ai → Keys |
-| ElevenLabs | `config/elevenlabs.key` | по желанию, живой голос | elevenlabs.io → Profile → API Key |
+| ElevenLabs | `config/elevenlabs.key` | **для голоса Альтрона** (Artem); без него голос будет другой | elevenlabs.io → Profile → API Key |
 | Telegram-бот | `keys/Telegram/bot_token.txt` | по желанию | @BotFather в Telegram |
 | YouTube | `keys/YouTube/client.json` | по желанию, выкладка роликов | console.cloud.google.com → OAuth client |
 

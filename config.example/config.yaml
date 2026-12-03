@@ -32,6 +32,7 @@ whisper_wake: mlx-community/whisper-base-mlx  # «Альтрон?» + язык, 
 
 # Голос: elevenlabs (облако), silero или piper (офлайн), say (macOS)
 voice_engine: elevenlabs    # elevenlabs → (нет сети) silero → piper → say
+voice_strict: true          # один голос всегда: ElevenLabs Artem (нужен config/elevenlabs.key); без облака — только Silero aidar
 voice_strict: true          # один голос всегда (хозяин 01.12): ElevenLabs Artem, при сбое повтор им же; без облака — только Silero aidar. Edge/Piper/say не звучат. Код: voice.main_voice()
 piper_voice: dmitri
 silero_voice: aidar        # Silero: aidar, eugene (мужские), baya, kseniya, xenia (женские)

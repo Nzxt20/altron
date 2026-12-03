@@ -425,16 +425,35 @@ def voice_rows() -> list[tuple[str, bool, float, str]]:
     voice.subprocess.run = run
     voice.note_fallback = lambda *a: None
     voice_cache.get = lambda *a: None
+    real_key, real_qwen = voice.has_key, voice.qwen_stream
     t0 = time.time()
+    tests = []
     try:
+        # 1) с ключом ElevenLabs (у хозяина): один голос, повтор им же, чужих нет — проверяем всегда, ключ подменён
+        voice.has_key = lambda c: True
         v = voice.main_voice(cfg)
         list(voice_out.synth_chunks("Проверка голоса.", cfg, fast=True, lang="ru", stopped=lambda: False))
-        tests = [("голос: задан в одном месте", v["id"] == cfg.get("elevenlabs_voice_id") and v["strict"]
+        tests += [("голос: задан в одном месте", v["id"] == cfg.get("elevenlabs_voice_id") and v["strict"]
                   and v["id"] in voice.cache_tag(cfg)),
                  ("голос: сбой → тот же голос повтором", calls["eleven"] >= 2),
                  ("голос: нет чужих (Edge/say/Piper)", calls["edge"] == 0 and calls["say"] == 0
                   and set(calls["silero"]) <= {v["backup"]})]
+        # 2) без ключа (GitHub-версия): облако не трогаем вовсе, сразу бесплатный Qwen3-TTS
+        calls.update(edge=0, eleven=0, silero=[], say=0, qwen=0)
+        voice.has_key = lambda c: False
+
+        def qwen(*a, **k):
+            calls["qwen"] += 1
+            yield voice.np.zeros(2400, dtype=voice.np.float32)
+        voice.qwen_stream = qwen
+        fcfg = {**cfg, "free_voice": "qwen"}
+        f = voice.main_voice(fcfg)
+        list(voice_out.synth_chunks("Проверка голоса.", fcfg, fast=True, lang="ru", stopped=lambda: False))
+        tests += [("голос без ключа: Qwen, облако не трогаем", f["engine"] == "free" and calls["qwen"] == 1
+                   and calls["eleven"] == 0 and calls["edge"] == 0 and calls["say"] == 0 and not calls["silero"]
+                   and f["id"] in voice.cache_tag(fcfg))]
     finally:
+        voice.has_key, voice.qwen_stream = real_key, real_qwen
         (voice._eleven, voice.eleven_stream, voice._silero, voice.offline, voice_cloud.edge_tts_pcm,
          voice.subprocess.run, voice.note_fallback, voice_cache.get) = real
     out = []

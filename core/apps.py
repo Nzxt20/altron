@@ -40,7 +40,7 @@ def osa(script: str, *args: str) -> str:
                            capture_output=True, text=True, timeout=8)
     except subprocess.TimeoutExpired:   # macOS ждёт «Разрешить управление…» от хозяина
         raise NoPermission from None
-    if "-1743" in r.stderr:             # управление приложением запрещено в настройках
+    if re.search(r"-1743|-10004|not authori[sz]ed|не разрешено", r.stderr, re.I):   # управление запрещено в настройках
         raise NoPermission
     return (r.stdout or r.stderr).strip()
 
@@ -54,6 +54,7 @@ def running(app: str) -> bool:
 
 
 def player() -> str:
+    """Spotify, если он открыт; иначе встроенная «Музыка» (есть на любом Маке)."""
     return "Spotify" if running("Spotify") else "Music"
 
 
@@ -87,8 +88,19 @@ def _music(low: str) -> str | None:
     return None
 
 
+def has_chrome() -> bool:
+    return any((Path(b) / "Google Chrome.app").exists() for b in ("/Applications", str(Path.home() / "Applications")))
+
+
 def chrome(url: str) -> bool:
-    return subprocess.run(["open", "-a", "Google Chrome", url], capture_output=True).returncode == 0
+    """03.12 mac: у нового человека Chrome может не быть — тогда браузер по умолчанию (обычно Safari)."""
+    if has_chrome() and subprocess.run(["open", "-a", "Google Chrome", url], capture_output=True).returncode == 0:
+        return True
+    return subprocess.run(["open", url], capture_output=True).returncode == 0
+
+
+def browser_name() -> str:
+    return "Chrome" if has_chrome() else "браузере"
 
 
 def find_app(name: str) -> str | None:
@@ -153,7 +165,7 @@ def handle(low: str) -> str | None:
     name = m.group(3).strip(" .!")
     if name in SITES or m.group(2) or m.group(4) or re.search(r"\.(com|ru|uz|org|net|io|ai|app|me)\b", name):
         url = SITES.get(name) or (name if name.startswith("http") else "https://" + name.replace(" ", ""))
-        return f"Открываю {name} в Chrome." if chrome(url) else f"Не смог открыть {name}."
+        return f"Открываю {name} в {browser_name()}." if chrome(url) else f"Не смог открыть {name}."
     app = find_app(name)
     if app and subprocess.run(["open", app], capture_output=True).returncode == 0:
         return f"Открываю {Path(app).stem}."

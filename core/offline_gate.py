@@ -24,8 +24,32 @@ def enabled() -> bool:
     return _cache["on"]
 
 
+_KEYS = {"t": 0.0, "on": True}
+
+
+def has_cloud() -> bool:
+    """03.12 brain: есть ли хоть один облачный ключ (Anthropic/Groq/Gemini/OpenAI/OpenRouter/FreeLLMAPI). Кэш 30 с."""
+    if time.time() - _KEYS["t"] < 30:
+        return _KEYS["on"]
+    on = False
+    try:
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import claude_fast
+        cfg = CFG_FILE.parent
+        on = bool(claude_fast.key()) or any(
+            (cfg / f).exists() and (cfg / f).read_text().strip()
+            for f in ("groq.key", "gemini.key", "openai.key", "openrouter.key", "freellmapi.key"))
+    except Exception:  # noqa: BLE001
+        on = True   # не знаем — ведём себя как раньше
+    _KEYS.update(t=time.time(), on=on)
+    return on
+
+
 def allowed() -> bool:
     if enabled() or 1 <= time.localtime().tm_hour < 7:
+        return True
+    if not has_cloud():   # 03.12 brain: ключей нет совсем — Ollama единственный мозг, и днём тоже
         return True
     try:
         import netwatch

@@ -87,14 +87,14 @@ def _extra_wait(text: str, cfg: dict) -> float:
     t = (text or "").strip()
     if not t:
         return 0.0
-    if t.endswith(("...", "…", ",", "—", "-", ":")):
-        return float(cfg.get("turn_wait_comma", 1.5))
     core = re.sub(r"[^\w\s'-]", " ", t).strip().lower()
     words = core.split()
+    if WAKE_ONLY.match(core):                       # «Альтрон…» / «Альтрон,» — может, команда идёт следом
+        return float(cfg.get("turn_wait_name", 0.6))   # 03.12 (critics #10): раньше запятая давала 1,5 с
+    if t.endswith(("...", "…", ",", "—", "-", ":")):
+        return float(cfg.get("turn_wait_comma", 1.5))
     if not words:
         return 0.0
-    if WAKE_ONLY.match(core):                       # «Альтрон…» — может, команда идёт следом
-        return float(cfg.get("turn_wait_name", 0.6))
     if t.endswith(("?", "!")) or DONE_SHORT.match(core):
         return 0.0
     if CONJ.search(core):                           # «открой мне …», «найди и» — мысль не закончена

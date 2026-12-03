@@ -95,6 +95,18 @@ def language() -> str:
     return _s("language", "ru")
 
 
+LANG_NAMES = {"ru": "русский", "uz": "узбекский", "en": "английский", "kk": "казахский", "tr": "турецкий", "ky": "киргизский",
+              "tg": "таджикский", "az": "азербайджанский", "uk": "украинский", "de": "немецкий"}
+
+
+def audience_langs() -> str:
+    """Языки аудитории для промптов контента: language + узбекский, если uzbek: true. «узбекский и русский»."""
+    langs = [LANG_NAMES.get(language(), language())]
+    if str(cfg().get("uzbek", "")).lower() in ("true", "1", "yes") and "узбекский" not in langs:
+        langs.insert(0, "узбекский")
+    return " и ".join(langs)
+
+
 def city(lang: str = "ru") -> str:
     """Город хозяина: city_ru (по-русски) или city (латиницей, для погоды). Пусто — не задан."""
     if lang == "en":

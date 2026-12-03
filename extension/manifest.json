@@ -3,10 +3,34 @@
   "name": "Альтрон",
   "version": "1.0.0",
   "description": "Отправить страницу или выделенный текст личному ассистенту Альтрон (локально, 127.0.0.1:7777).",
-  "permissions": ["activeTab", "scripting", "contextMenus", "sidePanel", "storage"],
-  "host_permissions": ["http://127.0.0.1:7777/*"],
-  "action": {"default_popup": "popup.html", "default_title": "Альтрон"},
-  "background": {"service_worker": "background.js"},
-  "side_panel": {"default_path": "sidepanel.html"},
-  "commands": {"send-page": {"suggested_key": {"default": "Alt+Shift+A", "mac": "Alt+Shift+A"}, "description": "Отправить страницу Альтрону"}}
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "contextMenus",
+    "sidePanel",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:7777/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Альтрон"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "commands": {
+    "send-page": {
+      "suggested_key": {
+        "default": "Alt+Shift+A",
+        "mac": "Alt+Shift+A"
+      },
+      "description": "Отправить страницу Альтрону"
+    }
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9xSYMqLX94K0sviGuIY5AnMtp/yRU0iE/CYiieMzk65kSIXjpiI2S/SQXHt8OHWTFJjePAVjbtNdnZ05E6bvv0ACm+su5yLpr8QjtWRzGvpXqPUfrUMRBXCUg5YdcDvhLD1jWolNvXCVKaUn4o/KctNcz1ZJUL9gK9czehkh8nubn9mh7yul9c5p2nlx0lLNl0oSZbZY+Cb2KYWdjYwAj1wmF7Um4jFFhcJAcGkgYuIdSRovpeD3B8tbyi8KaU/4dOswtDA8DP3nh3P/AuFadA/e/u4dtLEOYpW550/sYU19QkM9NTY74IshEA61O9GnLbosZ8MnSWawIPYX1V7DVwIDAQAB"
 }

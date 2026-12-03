@@ -395,7 +395,7 @@ def ad_images(product: str, count: int, state: dict) -> str:
         import yt_edit
         out = []
         for i in range(count):
-            r = yt_edit.ai_image(f"Advertising photo for a phone shop in Tashkent: {product}, variant {i + 1}, clean, no text",
+            r = yt_edit.ai_image(f"Advertising photo for a shop{(' in ' + OWN.city('en')) if OWN.city('en') else ''}: {product}, variant {i + 1}, clean, no text",
                                  REPORTS / "ads" / f"{slug(product)}-{i + 1}.png")
             out.append(str(r))
         return "Готово:\n" + "\n".join(out)

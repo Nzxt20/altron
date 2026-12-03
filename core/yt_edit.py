@@ -446,7 +446,7 @@ def ugc_ad(product: str, dst):
     if not _key(d / "api_key.txt"):
         return need_key("HeyGen", d / "api_key.txt")
     script = _brain(f"Напиши живой UGC-сценарий рекламного ролика на 20-30 секунд (60-80 слов) для магазина {OWN.shop('name', 'мой магазин')} "
-                    f"(Ташкент). Товар: {product}. Крючок в первой фразе, польза, призыв написать в Telegram. "
+                    f"{('(' + OWN.city() + ') ') if OWN.city() else ''}на языке: {OWN.audience_langs()}. Товар: {product}. Крючок в первой фразе, польза, призыв написать в Telegram. "
                     "Только текст диктора, без ремарок и эмодзи.", 600).strip()
     return avatar_video(script, dst)
 

@@ -223,6 +223,25 @@ def synth_chunks(text: str, cfg: dict, fast: bool, lang: str | None, stopped):
     Узбекский: Edge TTS (Sardor; uz_tts: elevenlabs — наоборот) → ElevenLabs. Silero для uz не берём (CC-NC, только ru)."""
     import voice_cloud
     lang = lang or voice.language(text) or "ru"
+    if voice.main_voice(cfg)["engine"] == "free":    # нет ключа ElevenLabs: сразу бесплатный голос, без сети
+        if lang == "uz" and cfg.get("edge_tts", True) and not voice.offline():
+            a = voice_cloud.edge_tts_pcm(text, "uz", cfg.get("edge_voice_uz"), SR)
+            if a is not None:
+                yield a
+                return
+        if cfg.get("free_voice") == "qwen" and lang != "uz":
+            got = False
+            try:
+                for a in voice.qwen_stream(text, cfg, stopped):
+                    got = True
+                    yield _resample(a, 24000)
+            except Exception:  # noqa: BLE001 — сбой Qwen: дальше Piper
+                pass
+            if got or stopped():
+                return
+        if not stopped():
+            yield from _wav_chunks(text, cfg)
+        return
     if voice.main_voice(cfg)["strict"] and cfg.get("voice_engine") in ("elevenlabs", "openai"):
         yield from _strict_chunks(text, cfg, fast, lang, stopped)
         return
@@ -263,6 +282,39 @@ def synth_chunks(text: str, cfg: dict, fast: bool, lang: str | None, stopped):
     try:
         if not voice.to_wav(text, tmp, {**cfg, "voice_engine": "silero" if cfg.get("voice_engine") == "elevenlabs"
                                         else cfg.get("voice_engine")}):
+            return
+        with wave.open(str(tmp)) as w:
+            sr, n, ch = w.getframerate(), w.getnframes(), w.getnchannels()
+            a = np.frombuffer(w.readframes(n), dtype=np.int16).astype(np.float32) / 32768
+        if ch > 1:
+            a = a.reshape(-1, ch).mean(axis=1)
+        if sr != SR:
+            from math import gcd
+
+            from scipy.signal import resample_poly
+            g = gcd(sr, SR)
+            a = resample_poly(a, SR // g, sr // g).astype(np.float32)
+        yield a
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _resample(a, sr: int):
+    if sr == SR:
+        return a
+    from math import gcd
+
+    from scipy.signal import resample_poly
+    g = gcd(sr, SR)
+    return resample_poly(a, SR // g, sr // g).astype(np.float32)
+
+
+def _wav_chunks(text: str, cfg: dict):
+    """to_wav → один кусок float32 @SR."""
+    tmp = Path(voice.ROOT) / "cache" / "audio" / f"say-{time.time_ns()}.wav"
+    tmp.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if not voice.to_wav(text, tmp, cfg):
             return
         with wave.open(str(tmp)) as w:
             sr, n, ch = w.getframerate(), w.getnframes(), w.getnchannels()

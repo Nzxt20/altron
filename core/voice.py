@@ -18,10 +18,25 @@ _lock = threading.Lock()
 
 
 # ---------- один голос (хозяин 01.12: «хочу, чтобы статично был один и тот же голос») ----------
+def has_key(cfg: dict) -> bool:
+    """Есть ли ключ облачного голоса. Нет ключа — облако не трогаем вообще (без таймаутов), сразу free_voice."""
+    eng = cfg.get("voice_engine", "elevenlabs")
+    if eng == "openai":
+        kf = ROOT / cfg.get("tts_key_file", "config/openai.key")
+        return kf.exists() and kf.stat().st_size > 5
+    if eng != "elevenlabs":
+        return False
+    kf = ROOT / "config" / "elevenlabs.key"
+    return bool(cfg.get("elevenlabs_voice_id")) and kf.exists() and kf.stat().st_size > 5
+
+
 def main_voice(cfg: dict) -> dict:
     """Единственное место, где решается, каким голосом говорит Альтрон.
     Основной — ElevenLabs elevenlabs_voice_id (config.yaml). Запасной — только Silero silero_voice и только
     когда облака нет совсем (нет сети / кончились кредиты). Edge, Piper и macOS say при voice_strict не звучат."""
+    if cfg.get("voice_engine", "elevenlabs") in ("elevenlabs", "openai") and not has_key(cfg):
+        return {"engine": "free", "id": f"{cfg.get('free_voice', 'piper')}:{cfg.get('piper_voice', 'dmitri')}",
+                "backup": "", "strict": bool(cfg.get("voice_strict", True))}
     return {"engine": cfg.get("voice_engine", "elevenlabs"), "id": cfg.get("elevenlabs_voice_id", ""),
             "backup": cfg.get("silero_voice", "aidar"), "strict": bool(cfg.get("voice_strict", True))}
 
@@ -60,6 +75,8 @@ def to_wav(text: str, wav: Path, cfg: dict) -> bool:
         return False
     engine = cfg.get("voice_engine", "piper")
     v = main_voice(cfg)
+    if v["engine"] == "free":                          # нет ключа: облако не трогаем, сразу бесплатный голос
+        return free_wav(text, wav, cfg)
     if v["strict"] and engine == "elevenlabs":        # только свой голос: ElevenLabs, повтор, иначе Silero
         if _eleven(text, wav, cfg):
             return True
@@ -88,6 +105,139 @@ def to_wav(text: str, wav: Path, cfg: dict) -> bool:
                     _voice["v"].synthesize_wav(text, w)
             return True
         except Exception:  # noqa: BLE001 — упал Piper: говорим голосом macOS
+            pass
+    aiff = wav.with_suffix(".aiff")
+    subprocess.run(["say", "-v", cfg.get("voice", "Milena"), "-o", str(aiff), text], check=False)
+    if not aiff.exists():
+        return False
+    subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@22050", str(aiff), str(wav)], check=False)
+    aiff.unlink(missing_ok=True)
+    return wav.exists()
+
+
+PIPER_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/{n}/medium/ru_RU-{n}-medium.onnx"
+_piper = {"name": None, "v": None, "dl": False}
+
+
+def _piper_get(cfg: dict):
+    """Piper (MIT, голоса dmitri/denis — датасет CC0): загрузить один раз. Нет модели — скачать в фоне (~60 МБ)."""
+    name = cfg.get("piper_voice", "dmitri")
+    if _piper["name"] == name and _piper["v"] is not None:
+        return _piper["v"]
+    model = ROOT / "voice" / "piper" / f"ru_RU-{name}-medium.onnx"
+    if not model.exists() or not model.with_suffix(".onnx.json").exists():
+        if not _piper["dl"]:
+            _piper["dl"] = True
+            threading.Thread(target=_piper_download, args=(name, model), daemon=True).start()
+        return None
+    from piper import PiperVoice
+    _piper["v"], _piper["name"] = PiperVoice.load(str(model)), name
+    return _piper["v"]
+
+
+def _piper_download(name: str, model: Path) -> None:
+    """Скачать с закреплённого коммита и проверить sha256 (core/voice_models.py). Обычно это уже сделал установщик."""
+    try:
+        import voice_models
+        voice_models.fetch_piper(name)
+    except Exception:  # noqa: BLE001 — нет сети: пока говорит macOS say
+        pass
+    finally:
+        _piper["dl"] = False
+
+
+def warm_free(cfg: dict) -> None:
+    """Загрузить бесплатный голос заранее (в фоне), чтобы первая фраза не ждала загрузку модели."""
+    def go():
+        try:
+            with _lock:
+                _piper_get(cfg)
+        except Exception:  # noqa: BLE001
+            pass
+        import voice_models
+        if voice_models.free_engine(cfg)[0] == "qwen":
+            _qwen_load(cfg)
+    threading.Thread(target=go, daemon=True).start()
+
+
+# ---------- Qwen3-TTS (Apache 2.0): голос Альтрона без ключа — клон voice/qwen/altron_ref.wav (хозяин 03.12: «2») ----------
+QWEN_REF_TEXT = "Привет, я Альтрон, твой голосовой помощник. Чем могу помочь сегодня?"
+_qwen = {"m": None, "loading": False, "bad": False}
+_qwen_lock = threading.Lock()
+
+
+def _qwen_load(cfg: dict) -> None:
+    """Загрузить Qwen3-TTS (первый раз — скачать ~1,5 ГБ). Идёт в фоне; пока не готов, говорит Piper."""
+    if _qwen["m"] is not None or _qwen["loading"] or _qwen["bad"]:
+        return
+    _qwen["loading"] = True
+    try:
+        import voice_models
+        from huggingface_hub import snapshot_download
+        from mlx_audio.tts.utils import load_model
+        _, repo = voice_models.free_engine(cfg)      # версия закреплена (voice_models.QWEN)
+        m = load_model(snapshot_download(repo, revision=voice_models.QWEN.get(repo)))
+        with _qwen_lock:                       # прогрев потоком: без потока пик памяти ≈5,7 ГБ, потоком ≈3,6
+            for _ in m.generate(text="Да.", stream=True, streaming_interval=0.5, **_qwen_kw()):
+                pass
+            try:
+                import mlx.core as mx
+                mx.clear_cache()
+            except Exception:  # noqa: BLE001
+                pass
+        _qwen["m"] = m
+    except Exception:  # noqa: BLE001 — нет mlx-audio / сети / памяти: остаётся Piper
+        _qwen["bad"] = True
+    finally:
+        _qwen["loading"] = False
+
+
+def _qwen_kw() -> dict:
+    return {"lang_code": "russian", "ref_audio": str(ROOT / "voice" / "qwen" / "altron_ref.wav"),
+            "ref_text": QWEN_REF_TEXT}
+
+
+def qwen_stream(text: str, cfg: dict, stopped=lambda: False):
+    """Куски float32 @24000 по мере синтеза (первый ≈0,5–1 с на M1). Модель не готова — ничего не отдаёт."""
+    import voice_models
+    if voice_models.free_engine(cfg)[0] != "qwen":    # Мак 8 ГБ (auto) — Qwen не грузим, говорит Piper
+        return
+    m = _qwen["m"]
+    if m is None:
+        if not _qwen["loading"]:
+            threading.Thread(target=_qwen_load, args=(cfg,), daemon=True).start()
+        return
+    with _qwen_lock:
+        for r in m.generate(text=text, stream=True, streaming_interval=0.5, **_qwen_kw()):
+            if stopped():
+                return
+            yield np.asarray(r.audio, dtype=np.float32)
+
+
+def free_wav(text: str, wav: Path, cfg: dict) -> bool:
+    """Бесплатный голос без ключа и без сети: Qwen3-TTS (free_voice: qwen) → Piper (piper_voice) → macOS say."""
+    if cfg.get("free_voice", "piper") == "qwen" and language(text) != "uz":
+        try:
+            parts = list(qwen_stream(text, cfg))
+            if parts:
+                pcm = (np.clip(np.concatenate(parts), -1, 1) * 32767).astype(np.int16)
+                with wave.open(str(wav), "wb") as w:
+                    w.setnchannels(1)
+                    w.setsampwidth(2)
+                    w.setframerate(24000)
+                    w.writeframes(pcm.tobytes())
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    if cfg.get("free_voice", "piper") in ("piper", "qwen"):
+        try:
+            with _lock:
+                pv = _piper_get(cfg)
+                if pv is not None:
+                    with wave.open(str(wav), "wb") as w:
+                        pv.synthesize_wav(text, w)
+                    return True
+        except Exception:  # noqa: BLE001
             pass
     aiff = wav.with_suffix(".aiff")
     subprocess.run(["say", "-v", cfg.get("voice", "Milena"), "-o", str(aiff), text], check=False)
@@ -160,6 +310,11 @@ def _client():
 def warm_net(cfg: dict) -> None:
     """Прогреть соединение с облачным голосом, пока человек ещё говорит (в фоне, без ключа и без квоты)."""
     import time
+    if main_voice(cfg)["engine"] == "free":           # нет ключа: в облако не ходим, греем бесплатный голос
+        if not _piper.get("warmed"):
+            _piper["warmed"] = True
+            warm_free(cfg)
+        return
     if cfg.get("voice_engine", "elevenlabs") != "elevenlabs" or not cfg.get("tts_prewarm", True):
         return
     if time.time() - _http.get("t", 0) < 30:          # соединение и так свежее
@@ -277,6 +432,8 @@ def openai_stream(text: str, cfg: dict, lang: str | None = None):
 
 
 def eleven_stream(text: str, cfg: dict, fast: bool = False, lang: str | None = None):
+    if not has_key(cfg):                              # нет ключа — ни одного сетевого запроса
+        return
     if cfg.get("voice_engine") == "openai":           # «голос через openai» (voice_extra) — замена этапа TTS
         yield from openai_stream(text, cfg, lang)
         return

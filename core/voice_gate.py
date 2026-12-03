@@ -21,7 +21,13 @@ def stranger(audio: np.ndarray, barge: bool = False) -> bool:
     """True — голос не хозяина (если включено в config: voice_id.enabled).
     barge=True — проверка «стоп/тихо» поверх ответа: работает и без enabled, если образец записан
     и voice_id.barge_only (02.12: чужие голоса рядом не обрывают Альтрона)."""
-    vid = CFG.get("voice_id") or {}
+    vid = dict(CFG.get("voice_id") or {})
+    if vid.get("enabled") == "auto":   # 03.12 (critics #20): auto — включается сам, как только записан образец голоса
+        try:
+            import voice_id
+            vid["enabled"] = voice_id.enrolled()
+        except Exception:  # noqa: BLE001
+            vid["enabled"] = False
     if not vid.get("enabled"):
         if not (barge and vid.get("barge_only", True)):
             return False

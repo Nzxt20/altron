@@ -10,7 +10,8 @@ import threading
 import time
 from pathlib import Path
 
-FLAG = Path.home() / "Library/Application Support/Altron/mic_off"
+# ALTRON_APP_DIR — своя папка флага (вторая копия Альтрона на том же Mac не усыпляет первую)
+FLAG = Path(os.environ.get("ALTRON_APP_DIR") or Path.home() / "Library/Application Support/Altron") / "mic_off"
 ROOT = Path(__file__).resolve().parent.parent
 
 

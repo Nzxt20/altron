@@ -19,26 +19,76 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 os.environ.setdefault("HF_HOME", str(ROOT / "cache" / "hf"))
-os.environ.setdefault("HF_HUB_OFFLINE", "1")   # модели уже на диске: в сеть не ходить
+
+
+def _cached(repo: str) -> bool:
+    """Модель скачана ЦЕЛИКОМ: есть config и веса, нет недокачанных блобов (critics Н1: прерванная загрузка
+    включала офлайн навсегда, и слух падал)."""
+    base = Path(os.environ["HF_HOME"]) / "hub" / ("models--" + repo.replace("/", "--"))
+    try:
+        if any((base / "blobs").glob("*.incomplete")):
+            return False
+        for snap in (base / "snapshots").iterdir():
+            names = {p.name for p in snap.iterdir()}
+            if "config.json" in names and any(n.endswith((".safetensors", ".npz")) for n in names):
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def _online() -> None:
+    """Разрешить скачивание (модель не докачана / нет на диске)."""
+    os.environ["HF_HUB_OFFLINE"] = "0"
+    try:
+        import huggingface_hub.constants as hc
+        hc.HF_HUB_OFFLINE = False
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# Модели уже на диске — в сеть не ходить. 03.12 (critics #1): на свежей установке модели нет, а офлайн-режим
+# не давал её скачать — Альтрон не слышал имени и молчал об этом. Теперь офлайн только если small уже скачан.
+if _cached("mlx-community/whisper-small-mlx"):
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 FAST = "mlx-community/whisper-small-mlx"
+
+
+def _mem_gb() -> float:
+    try:
+        import subprocess
+        return int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=2).stdout) / 1024 ** 3
+    except Exception:  # noqa: BLE001
+        return 16.0
+
+
+MEM_GB = _mem_gb()
 BIG = "mlx-community/whisper-large-v3-turbo"
 # Словарь хозяина (магазины, бренды, соцсети) — подсказка Whisper, чтобы он писал эти слова правильно.
 # Берётся из config.yaml: owner, owner_vocab.
 import yaml  # noqa: E402
 _CFG = yaml.safe_load((ROOT / "config" / "config.yaml").read_text(encoding="utf-8"))
 OWNER = _CFG.get("owner") or "Хозяин"
+OWNER = os.environ.get("ALTRON_ASR_OWNER", OWNER)        # стенд: проверить подсказку для другого хозяина
+_PLACEHOLDER = OWNER.strip().lower() in ("имя хозяина", "хозяин", "")
+# critics #19 (круг 2): у новичка имени нет — в подсказке не «Хозяин,» (Whisper писал его из шума),
+# а нейтральное русское «Привет.» (стенд say: «Так.» 24/26, «Хозяин,» 25/26, «Привет.» 26/26): подсказка остаётся русской, turbo не уходит в английский.
+# 03.12 (critics #19): имя в подсказке иногда рождает «хозяин, Альтрон,» из шума — это ловит prompt_echo.
+# Без имени стенд хуже (22/26 против 26/26: turbo слышит «Hey, Aytron» — подсказка из одних брендов
+# тянет в английский). Поэтому по умолчанию имя есть; asr_prompt_owner: false — убрать.
+_OWN = os.environ.get("ALTRON_ASR_PREFIX", "Привет. ") if _PLACEHOLDER else f"{OWNER}, " if _CFG.get("asr_prompt_owner", True) else ""
 VOCAB = _CFG.get("owner_vocab") or "iPhone, Galaxy, MacBook, YouTube, Telegram, Instagram."
 PROMPT = {
     # Готовых команд в подсказке быть не должно: на шуме Whisper «слышит» саму подсказку
     # («Альтрон, открой чат» 42 раза за неделю — чат открывался сам).
-    "ru": f"{OWNER}, Альтрон, " + VOCAB,
-    "uz": f"{OWNER}, Altron, " + VOCAB,
+    "ru": f"{_OWN}Альтрон, " + VOCAB,
+    "uz": f"{_OWN}Altron, " + VOCAB,
     "en": "Hey Altron.",
     "stop": "Стоп. Хватит. Альтрон, стоп. Тихо.",   # пока Альтрон говорит — ждём именно это
     # большой модели слово «Альтрон» в подсказке не даём: на шуме она его «слышит»
-    "big-ru": f"{OWNER}, " + VOCAB,
-    "big-uz": f"Salom, {OWNER}. Bugun qanday? Ob-havo. " + VOCAB,   # 04.12 night: «obhava/opxal» → «ob-havo»
+    "big-ru": _OWN + VOCAB,
+    "big-uz": ("Salom. " if _PLACEHOLDER else f"Salom, {OWNER}. ") + "Bugun qanday? Ob-havo. " + VOCAB,   # 04.12 night: «obhava/opxal» → «ob-havo»
 }
 def prompt_echo(text: str) -> bool:
     """Распознанное — просто кусок подсказки (2+ слова подряд из неё): это шум, а не речь."""
@@ -87,11 +137,22 @@ def _model(repo: str):
             # Закрепить веса в памяти (wired): при нехватке памяти macOS выгружал turbo в своп,
             # и фраза ждала 16–26 с. small + turbo ≈ 2,1 ГБ.
             try:
-                mx.set_wired_limit(int(float(os.environ.get("ALTRON_ASR_WIRED_GB", "3")) * 1024 ** 3))
+                # critics #8: 3 ГБ на Mac с 8 ГБ — слишком; не больше 20 % памяти
+                gb = min(float(os.environ.get("ALTRON_ASR_WIRED_GB", "3")), 0.2 * MEM_GB)
+                mx.set_wired_limit(int(gb * 1024 ** 3))
             except Exception:  # noqa: BLE001 — старая macOS/mlx: обойдёмся подогревом
                 pass
-        _models[repo] = load_model(repo, dtype=mx.float16)
+        try:
+            _models[repo] = load_model(repo, dtype=mx.float16)
+        except Exception:  # noqa: BLE001 — офлайн, а модели нет/не докачана: один раз попробовать скачать (Н1)
+            if os.environ.get("HF_HUB_OFFLINE") != "1":
+                raise
+            _online()
+            _models[repo] = load_model(repo, dtype=mx.float16)
     return _models[repo]
+
+
+WARM_ERR = ["", ""]  # 03.12: [0] слух не готов (быстрая модель), [1] не грузится точная (turbo); пусто — всё хорошо
 
 
 def warm(cfg: dict | None = None, keep: bool = True) -> None:
@@ -101,16 +162,27 @@ def warm(cfg: dict | None = None, keep: bool = True) -> None:
     repos = (cfg.get("asr_fast", FAST),)       # turbo (1,6 ГБ) грузится только когда нужен — память Mac занята
     for repo in repos:
         try:
+            if repo not in _models and not _cached(repo):   # Р1: скачать без _lock, потом грузить
+                _online()
+                from huggingface_hub import snapshot_download
+                snapshot_download(repo)
             decode(np.zeros(16000, np.float32), repo, "ru")
-        except Exception:  # noqa: BLE001 — нет модели на диске: обойдёмся
-            pass
+            WARM_ERR[0] = ""
+        except Exception as e:  # noqa: BLE001 — нет модели и сети: сказать громко, а не молчать (critics #1)
+            WARM_ERR[0] = f"{repo}: {str(e)[:160]}"
+            print(f"СЛУХ НЕ ГОТОВ: модель распознавания {repo} не загрузилась ({str(e)[:120]}). "
+                  f"Нужен интернет один раз или: venv/bin/python -c \"import mlx_whisper\" + install.sh", flush=True)
+            try:
+                __import__("altron").log("asr_missing", repo=repo, error=str(e)[:200])
+            except Exception:  # noqa: BLE001
+                pass
     if not keep:
         return
 
     def loop() -> None:
         n = 0
         while True:
-            time.sleep(25)
+            time.sleep(cfg.get("asr_keepwarm_s", 25 if MEM_GB >= 16 else 90))   # critics #8: на 8 ГБ реже
             n += 1
             for repo in list(_models):                       # всё загруженное — каждые 25 с, чтобы не ушло в своп
                 if not _lock.locked():
@@ -119,7 +191,7 @@ def warm(cfg: dict | None = None, keep: bool = True) -> None:
                     except Exception:  # noqa: BLE001
                         pass
             big = cfg.get("asr_big", BIG)                    # turbo не нужен 5 минут — освободить 1,6 ГБ
-            if big in _models and time.time() - _used.get(big, 0) > cfg.get("asr_big_keep", 300):
+            if big in _models and time.time() - _used.get(big, 0) > cfg.get("asr_big_keep", 300 if MEM_GB >= 16 else 60):
                 with _lock:
                     _models.pop(big, None)
                     try:
@@ -182,7 +254,33 @@ def _precise(audio: np.ndarray, lang: str, cfg: dict, allow_big: bool = True) ->
     big = cfg.get("asr_big", BIG)
     if not big or (not allow_big and big not in _models):   # грузить turbo с диска (~5 с) ради русского не стоит
         return None, ""
+    if big not in _models and not _cached(big):
+        # critics Р1: turbo нет на диске — раньше качался прямо в decode под _lock, и слух глох на минуты.
+        # Теперь качаем в фоне (без замка), а эту фразу оставляем быстрой модели.
+        fetch_bg(big)
+        return None, ""
     return decode(audio, big, lang, PROMPT.get("big-" + lang)), "big"
+
+
+_fetching: set[str] = set()
+
+
+def fetch_bg(repo: str) -> None:
+    """Скачать модель в фоне (только сеть и диск, без MLX и без _lock). Один поток на модель."""
+    if repo in _fetching:
+        return
+    _fetching.add(repo)
+
+    def run() -> None:
+        try:
+            _online()
+            from huggingface_hub import snapshot_download
+            snapshot_download(repo)
+        except Exception as e:  # noqa: BLE001
+            WARM_ERR[1] = f"{repo}: {str(e)[:120]}"
+        finally:
+            _fetching.discard(repo)
+    threading.Thread(target=run, daemon=True).start()
 
 
 def recognize(audio: np.ndarray, cfg: dict | None = None, hint: str | None = None,
@@ -221,13 +319,28 @@ def recognize(audio: np.ndarray, cfg: dict | None = None, hint: str | None = Non
 
 
 def refine(audio: np.ndarray, r: dict, cfg: dict | None = None) -> dict:
-    """Уточнить уже распознанную команду (облако → turbo). Возвращает лучший результат."""
+    """Уточнить уже распознанную команду (облако → turbo). Возвращает лучший результат.
+    Никогда не бросает (critics Р5): любая ошибка — остаётся быстрая модель."""
+    try:
+        return _refine(audio, r, cfg)
+    except Exception as e:  # noqa: BLE001
+        WARM_ERR[1] = f"refine: {str(e)[:140]}"
+        out = {**r, "steps": f"{r.get('steps', '')}+err"}
+        out["junk"] = is_junk(out, cfg)
+        return out
+
+
+def _refine(audio: np.ndarray, r: dict, cfg: dict | None = None) -> dict:
     cfg = cfg or {}
     t0 = time.time() - r.get("secs", 0)
     # Язык неясен — облако спрашиваем «по-узбекски»: русскую речь оно и так пишет кириллицей верно,
     # а узбекскую — латиницей (в режиме «ru» узбекская речь выходит казахской кириллицей и бессмыслицей).
     probe = "uz" if r["need"] == "mixed" and cfg.get("uzbek", True) else r["lang"]
-    p, how = _precise(audio, probe, cfg, allow_big=r["need"] == "uz")
+    try:
+        p, how = _precise(audio, probe, cfg, allow_big=r["need"] == "uz")
+    except Exception as e:  # noqa: BLE001 — turbo не скачан/не грузится: оставить быструю модель (Н1)
+        p, how = None, "err"
+        WARM_ERR[1] = f"{cfg.get('asr_big', BIG)}: {str(e)[:120]}"
     if p and probe == "ru" and KZ_CYR.search(p["text"]) and cfg.get("uzbek", True):
         p2, how2 = _precise(audio, "uz", cfg)
         if p2 and p2["text"]:

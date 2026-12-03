@@ -7,14 +7,15 @@
 """
 from __future__ import annotations
 import no_launch  # noqa: F401,E402 — 02.12: фон/самотест не открывает Календарь, Почту, Музыку, Контакты
-import json, sys, time, urllib.request, urllib.error
+import json, os, secrets, sys, time, urllib.request, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 UI = ROOT / "ui"
-MAIN = "http://127.0.0.1:7777"
+MAIN = f"http://127.0.0.1:{os.environ.get('ALTRON_PORT', '7777')}"
 PORT = 7778
+LAN_TOKEN = ""
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
 
 
@@ -359,15 +360,34 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-cache")
+        if LAN_TOKEN and "t=" in self.path:   # вход по ссылке с кодом — дальше страницы ходят с cookie
+            self.send_header("Set-Cookie", f"altron_token={LAN_TOKEN}; Path=/; HttpOnly; SameSite=Strict")
         self.end_headers()
         self.wfile.write(body)
+
+    def _allowed(self) -> bool:
+        """03.12 fresh: тот же сторож, что у основного окна — чужие сайты (CSRF) и DNS-rebinding не проходят;
+        в режиме --lan — только с кодом ALTRON_LAN_TOKEN (заголовок x-altron-token, cookie или ?t=)."""
+        import security_ops
+        if LAN_TOKEN:
+            tok = self.headers.get("x-altron-token") or ""
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == "altron_token":
+                    tok = tok or v
+            tok = tok or (parse_qs(urlparse(self.path).query).get("t") or [""])[0]
+            if not secrets.compare_digest(tok, LAN_TOKEN):
+                return False
+            return True
+        return security_ops.origin_ok(self.headers.get("Origin"), self.headers.get("Host"))
 
     def _proxy(self, method):
         data = None
         if method == "POST":
             data = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         req = urllib.request.Request(MAIN + self.path, data=data, method=method,
-                                     headers={"Content-Type": self.headers.get("Content-Type", "application/json")})
+                                     headers={"Content-Type": self.headers.get("Content-Type", "application/json"),
+                                              "Origin": MAIN})   # проверено в _allowed()
         try:
             with urllib.request.urlopen(req, timeout=300) as r:
                 self.send_response(r.status)
@@ -383,6 +403,8 @@ class H(BaseHTTPRequestHandler):
             self._send(502, json.dumps({"error": "основной Альтрон (7777) не отвечает"}, ensure_ascii=False).encode())
 
     def do_GET(self):
+        if not self._allowed():
+            return self._send(403, b'{"error":"forbidden"}')
         path = self.path.split("?")[0]
         if path == "/ws":
             return ws_serve(self)
@@ -399,6 +421,8 @@ class H(BaseHTTPRequestHandler):
         self._send(404, b'{"error":"\xd0\xbd\xd0\xb5\xd1\x82"}')
 
     def do_POST(self):
+        if not self._allowed():
+            return self._send(403, b'{"error":"forbidden"}')
         if self.path in POSTS:
             try:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
@@ -414,7 +438,12 @@ class H(BaseHTTPRequestHandler):
 
 
 def main():
-    host = "0.0.0.0" if "--lan" in sys.argv else "127.0.0.1"
+    global LAN_TOKEN
+    host = "127.0.0.1"
+    if "--lan" in sys.argv:      # 03.12 fresh: в сеть — только с кодом, иначе любой в Wi-Fi управляет Маком
+        LAN_TOKEN = os.environ.get("ALTRON_LAN_TOKEN") or secrets.token_urlsafe(16)
+        host = "0.0.0.0"
+        print(f"Вход с другого устройства: http://<IP этого Mac>:{PORT}/hub.html?t={LAN_TOKEN}", flush=True)
     print(f"Альтрон-страницы: http://{host}:{PORT}/hub.html", flush=True)
     ThreadingHTTPServer((host, PORT), H).serve_forever()
 

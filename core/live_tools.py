@@ -349,7 +349,12 @@ def needs(text: str) -> bool:
         return False   # 03.12 release: «переведи: men bugun juda charchadim» — «bugun» запускал поиск в интернете (13 с)
     if CLOCK.search(t):   # 03.12 release: «какое сегодня число / который час» — дата есть в системной строке, поиск 3+ с не нужен
         return False
+    if not STRONG.search(t) and PERSONAL.search(t):   # 03.12 brain: «мне сегодня грустно» — не новости и не Википедия (+0,8 с)
+        return False
     return bool(t) and len(t) < 300 and bool(FRESH.search(t)) and not LOCAL.search(t)
+
+
+PERSONAL = re.compile(r"(^|\s)(мне|меня|я|мой|моя|мои|у меня|men|meni|menga|i|i'm|me|my)(\s|$|[,.!?])", re.I)
 
 
 CLOCK = re.compile(r"^\W*(альтрон\W*)?(а\s+)?(какое\s+(сегодня\s+)?число|какой\s+(сегодня\s+)?день(\s+недели)?|"

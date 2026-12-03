@@ -33,7 +33,7 @@ SRC = ROOT / "core" / "gaze_cam.swift"
 FRAMES = ROOT / "tests" / "gaze_frames"       # размеченные кадры для проверки: look_*.jpg, away_*.jpg, none_*.jpg
 ADDR = ("127.0.0.1", 47811)
 DEFAULTS = {"enabled": True, "address": False, "address_mode": "command", "guard_stop": True, "yaw": 16, "pitch_min": -20, "pitch_max": 35, "min_face": 0.07,
-            "min_frames": 2, "min_lp": -0.45, "max_nsp": 0.35, "min_words": 2, "wait": 0.3, "linger": 0.9}
+            "min_frames": 2, "wake_need": "off", "min_lp": -0.45, "max_nsp": 0.35, "min_words": 2, "wait": 0.3, "linger": 0.9}
 PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -52,6 +52,7 @@ PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 
 _lock = threading.Lock()
 _st = {"res": None, "th": None, "t0": 0.0, "on": False, "dl": None}
+_hist: list[str] = []       # 03.12 wake: последние вердикты с лицом (looking/away) — для misplaced()
 
 
 def _A():
@@ -147,6 +148,8 @@ def _fetch(g: dict) -> None:
     else:
         info["first"] = snap.get("first")       # через сколько секунд после начала речи пришёл первый кадр
     _st["res"] = v
+    if v in ("looking", "away"):
+        _hist[:] = (_hist + [v])[-30:]
     try:
         _A().log("gaze", looking={"looking": True, "away": False}.get(v), verdict=v,
                  secs=round(time.time() - _st["t0"], 2), ms=round((time.time() - t0) * 1000), **info)
@@ -173,6 +176,22 @@ def verdict() -> str:
             _st["dl"] = time.time() + cfg()["wait"]
         th.join(max(0.0, _st["dl"] - time.time()))
     return _st["res"] or "none"
+
+
+def misplaced() -> bool:
+    """03.12 wake: камера почти всегда видит лицо «отвернутым» (другой Mac, внешний монитор, камера сбоку) —
+    углы не подходят этому месту, блокировать имя по камере нельзя. Нужно ≥12 фраз с лицом, из них ≥85 % away."""
+    return len(_hist) >= 12 and _hist.count("away") >= 0.85 * len(_hist)
+
+
+def wake_block() -> bool:
+    """«Альтрон» сказали, а камера против: молчать? Только если в config.yaml явно gaze.wake_need: away|look
+    (по умолчанию off — у нового пользователя углы камеры не настроены) и камера стоит правильно."""
+    need = cfg().get("wake_need", "off")
+    if need not in ("away", "look") or not enabled() or misplaced():
+        return False
+    v = verdict()
+    return v == "away" or (need == "look" and v != "looking")
 
 
 def away() -> bool:

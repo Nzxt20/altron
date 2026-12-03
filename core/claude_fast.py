@@ -28,15 +28,71 @@ class Busy(RuntimeError):
         self.status, self.retry_after = status, retry_after
 
 
+def _paths() -> list[Path]:
+    """03.12 brain: где бывает ключ Anthropic — у нового пользователя config/anthropic.key
+    или папка ключей из настроек (owner.api_dir(), config.yaml → api_dir)."""
+    out = [ROOT / "config" / "anthropic.key"]
+    try:
+        import owner
+        out.append(owner.api_dir() / "Anthropic" / "api_key.txt")
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def key() -> str:
-    for p in (ROOT / "config" / "anthropic.key", Path("keys/Anthropic/api_key.txt")):
+    import os
+    for p in _paths():
         try:
             k = p.read_text().strip()
             if k:
-                return k
+                return k.split()[0]
         except OSError:
             pass
-    return ""
+    return os.environ.get("ANTHROPIC_API_KEY", "").strip()
+
+
+def key_path() -> Path | None:
+    """Файл с ключом (для модулей, которые читают ключ сами) или None."""
+    for p in _paths():
+        try:
+            if p.read_text().strip():
+                return p
+        except OSError:
+            pass
+    return None
+
+
+_WARM = {"t": 0.0}
+
+
+def prewarm() -> None:
+    """03.12 brain: открыть TLS-соединение с Anthropic заранее (пока собирается подсказка): −0,3–0,6 с к первому слову
+    после простоя. Без ключа или недавно открыто — ничего. Фоном, не ждём."""
+    import threading
+    import time
+    if time.time() - _WARM["t"] < 4 or not key():
+        return
+    _WARM["t"] = time.time()
+
+    def go():
+        try:
+            if "c" not in _HTTP:
+                _HTTP["c"] = httpx.Client(timeout=httpx.Timeout(60, connect=5, read=12), limits=httpx.Limits(keepalive_expiry=60))
+            _HTTP["c"].head("https://api.anthropic.com/", timeout=5)
+        except Exception:  # noqa: BLE001
+            pass
+    threading.Thread(target=go, daemon=True).start()
+
+
+def complete(msgs: list[dict], model: str = "claude-haiku-5-5", max_tokens: int = 900, timeout=None) -> str:
+    """Ответ целиком (A.llm у пользователя только с ключом Anthropic). Пусто — не вышло."""
+    if not key():
+        return ""
+    try:
+        return "".join(stream(msgs, model, max_tokens, timeout)).strip()
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def split(msgs: list[dict]) -> tuple[str, list[dict]]:
@@ -63,9 +119,11 @@ def stream(msgs: list[dict], model: str = "claude-haiku-5-5", max_tokens: int = 
     k = key()
     if not k:
         raise Busy(401)
+    import time
+    _WARM["t"] = time.time()   # соединение только что живое — prewarm не нужен
     system, conv = split(msgs)
     if "c" not in _HTTP:
-        _HTTP["c"] = httpx.Client(timeout=httpx.Timeout(60, connect=5, read=12))
+        _HTTP["c"] = httpx.Client(timeout=httpx.Timeout(60, connect=5, read=12), limits=httpx.Limits(keepalive_expiry=60))
     body = {"model": model, "max_tokens": max_tokens, "messages": conv, "stream": True}
     off = None if think else NO_THINK.get(next((k for k in NO_THINK if k in model), ""))
     if off and model not in _THINK_BAD:
@@ -110,10 +168,13 @@ def gemini_fold(msgs: list[dict]) -> list[dict]:
 
 
 def race(makers: list, hedge_after: float = 1.2, hedge_max: int = 3, info: dict | None = None, live_max: int = 2):
-    """04.12 night: гонка за первое слово. makers — [(имя, () -> генератор кусочков)].
+    """04.12 night: гонка за первое слово. makers — [(имя, () -> генератор кусочков)] или
+    (имя, fn, {"after": с, "cancel_prev": True}) — 03.12 brain: свой порог запуска (повтор того же Claude — только
+    при настоящем зависании, ≥5 с без слова) и отмена зависшего первого.
     Первый стартует сразу; следующий — если все запущенные упали/вернули пусто, или прошло hedge_after с без слова
     и сейчас работает меньше live_max (упавший запасной сразу заменяется). По таймеру — только первые hedge_max. Кто первым дал слово — тот и отвечает,
-    остальные закрываются. info["won"] = имя победителя, info["errors"] = [(имя, ошибка)]. Все упали — последняя ошибка."""
+    остальные закрываются. Закрыли саму гонку («стоп») — закрываются все запросы.
+    info["won"] = имя победителя, info["errors"] = [(имя, ошибка)]. Все упали — последняя ошибка."""
     import queue
     import threading
     import time
@@ -128,57 +189,66 @@ def race(makers: list, hedge_after: float = 1.2, hedge_max: int = 3, info: dict 
             for d in g:
                 if i in stop:
                     g.close()
+                    q.put((i, "e", RuntimeError("отменён")))
                     return
                 q.put((i, "d", d))
             q.put((i, "end", None))
         except BaseException as e:  # noqa: BLE001
             q.put((i, "e", e))
 
-    started, failed, winner, last_start, last_err = 0, set(), None, time.time(), None
+    started, failed, winner, last_err = 0, set(), None, None
+
+    def opt(j: int) -> dict:
+        return makers[j][2] if len(makers[j]) > 2 else {}
 
     def start() -> None:
-        nonlocal started, last_start
+        nonlocal started
+        if opt(started).get("cancel_prev"):
+            stop.update(range(started))   # повтор того же запроса: зависший первый больше не ждём
         threading.Thread(target=run, args=(started, makers[started][1]), daemon=True).start()
         started += 1
-        last_start = time.time()
 
     if not makers:
         raise RuntimeError("нет моделей")
     t_first = time.time()
     start()
-    while True:
-        live = started - len(failed)
-        if winner is None and started < len(makers) and (
-                live == 0 or (time.time() - t_first >= hedge_after and started < hedge_max and live < live_max)):
-            start()
-            continue
-        try:
-            i, kind, d = q.get(timeout=0.05 if winner is None else 60)
-        except queue.Empty:
-            if winner is not None:
-                break   # победитель молчит минуту — конец
-            continue
-        if winner is None:
-            if kind == "d":
-                winner = i
-                info["won"] = makers[i][0]
-                stop.update(j for j in range(len(makers)) if j != i)
-                yield d
-            else:
-                failed.add(i)
-                if kind == "e":
-                    last_err = d
+    try:
+        while True:
+            live = started - len(failed)
+            if winner is None and started < len(makers) and (
+                    live == 0 or (time.time() - t_first >= max(hedge_after, opt(started).get("after", 0))
+                                  and started < hedge_max and live < live_max)):
+                start()
+                continue
+            try:
+                i, kind, d = q.get(timeout=0.05 if winner is None else 60)
+            except queue.Empty:
+                if winner is not None:
+                    break   # победитель молчит минуту — конец
+                continue
+            if winner is None:
+                if kind == "d":
+                    winner = i
+                    info["won"] = makers[i][0]
+                    stop.update(j for j in range(len(makers)) if j != i)
+                    yield d
+                else:
+                    failed.add(i)
+                    if kind == "e":
+                        last_err = d
+                        info["errors"].append((makers[i][0], d))
+                    if len(failed) == len(makers):
+                        raise last_err or RuntimeError("все модели вернули пустой ответ")
+            elif i == winner:
+                if kind == "d":
+                    yield d
+                elif kind == "e":
                     info["errors"].append((makers[i][0], d))
-                if len(failed) == len(makers):
-                    raise last_err or RuntimeError("все модели вернули пустой ответ")
-        elif i == winner:
-            if kind == "d":
-                yield d
-            elif kind == "e":
-                info["errors"].append((makers[i][0], d))
-                return   # оборвался посреди ответа — что успел, то и сказал
-            else:
-                return
+                    return   # оборвался посреди ответа — что успел, то и сказал
+                else:
+                    return
+    finally:   # 03.12 brain: гонку закрыли («стоп») — все потоки бросают свои запросы на следующем кусочке
+        stop.update(range(len(makers)))
 
 
 if __name__ == "__main__":

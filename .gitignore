@@ -18,7 +18,7 @@ exams/*
 !exams/.gitkeep
 videos/
 shorts/
-voice/
+voice/*
 *.key
 *api_key*
 *.token
@@ -52,3 +52,9 @@ __pycache__/
 *.db
 *.jsonl
 *.log
+
+# Собирается/пишется установщиком на месте
+Altron.app/
+.altron.env
+!voice/qwen/
+!voice/qwen/altron_ref.wav

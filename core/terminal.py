@@ -38,6 +38,8 @@ def _profile(py: str | None) -> Path:
     pyroot = str(Path(py).parent.parent) if py else code
     (CODE_DIR / ".tmp").mkdir(parents=True, exist_ok=True)
     prof = CODE_DIR / ".tmp" / "terminal.sb"
+    # 03.12: ключи, память и настройки — нельзя читать (пути из owner.py, работают на любом Маке)
+    secret = " ".join(f'(deny file-read* (subpath "{d}"))' for d in _secret_dirs())
     prof.write_text(f"""(version 1)
 (allow default)
 (deny network*)
@@ -45,6 +47,7 @@ def _profile(py: str | None) -> Path:
   (literal "/dev/tty") (literal "/dev/dtracehelper"))))
 (deny file-read* (require-all (subpath "{home}") (require-not (require-any (subpath "{code}") (subpath "{pyroot}")))))
 (deny file-read* (subpath "/Volumes"))
+{secret}
 (deny process-exec*)
 (allow process-exec* (subpath "/bin") (subpath "/usr/bin") (subpath "{pyroot}"))
 """, encoding="utf-8")
@@ -230,6 +233,18 @@ def _work_dirs(cmds: list[str]) -> list[str]:
     return found[:3]
 
 
+def _secret_dirs() -> list[str]:
+    out = []
+    for d in (OWN.api_dir(), OWN.ROOT / "config", OWN.ROOT / "memory", OWN.ROOT / "keys"):
+        try:
+            r = str(Path(d).resolve())
+        except OSError:
+            continue
+        if r not in out and r != "/":
+            out.append(r)
+    return out
+
+
 def _net_profile(extra: list[str]) -> Path:
     home, code = str(Path.home()), str(CODE_DIR)
     py = python()
@@ -237,12 +252,13 @@ def _net_profile(extra: list[str]) -> Path:
     rw = " ".join(f'(subpath "{d}")' for d in [code, *extra])
     (CODE_DIR / ".tmp").mkdir(parents=True, exist_ok=True)
     prof = CODE_DIR / ".tmp" / "terminal_net.sb"
+    secret = " ".join(f'(deny file-read* (subpath "{d}"))' for d in _secret_dirs())
     prof.write_text(f"""(version 1)
 (allow default)
 (deny file-write* (require-not (require-any {rw} (literal "/dev/null") (subpath "/dev/fd") (literal "/dev/tty")
   (literal "/dev/dtracehelper") (subpath "/private/var/folders") (subpath "{home}/.cache/uv"))))
 (deny file-read* (require-all (subpath "{home}") (require-not (require-any (subpath "{code}") (subpath "{pyroot}") (subpath "{home}/.local") (subpath "{home}/Documents/Codex") (subpath "{home}/.cache/uv")))))
-(deny file-read* (subpath "<папка Альтрона>"))
+{secret}
 """, encoding="utf-8")
     return prof
 

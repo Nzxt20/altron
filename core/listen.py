@@ -119,7 +119,8 @@ def prewarm() -> None:
         import voice
         import voice_cloud
         voice.warm_net(CFG)
-        voice_cloud.warm()
+        if (A.ROOT / "config" / "groq.key").exists():   # critics Н10: без ключа на Groq не ходить
+            voice_cloud.warm()
     except Exception:  # noqa: BLE001
         pass
 
@@ -322,6 +323,7 @@ class Ears:
             if t - self.silent_since > 20 and not A.STATE.get("mic_silent"):
                 A.STATE["mic_silent"] = True
                 A.log("mic_silent", secs=round(t - self.silent_since))
+                tell_mic_silent()   # critics #3: phrase() ждёт речь без конца — сказать сразу, не дожидаясь фразы
         else:
             self.silent_since = 0.0
             A.STATE.pop("mic_silent", None)
@@ -331,7 +333,16 @@ class Ears:
         self._push(time.time(), indata[:, 0].copy())
 
     def watchdog(self) -> None:
-        """Помощник эхоподавления умер насовсем — перейти на обычный микрофон."""
+        """Помощник эхоподавления умер насовсем — перейти на обычный микрофон.
+        Кадров нет совсем 20 с (микрофон отняли/нет доступа) — сказать человеку (critics #3)."""
+        now = time.time()
+        if now - getattr(self, "wd_t", now) > 5:      # critics Р3: Mac спал — старый self.last не считать тишиной
+            self.last = max(self.last, now) if self.last != float("inf") else self.last
+        self.wd_t = now
+        if time.time() - self.last > 20 and self.last != float("inf") and not A.STATE.get("mic_silent"):
+            A.STATE["mic_silent"] = True
+            A.log("mic_silent", secs=round(time.time() - self.last), why="no_frames")
+            tell_mic_silent()
         if self.stream is None and time.time() - self.last > 5 and not VO.AEC.alive:
             log("эхоподавление пропало — обычный микрофон")
             self.stream = sd.InputStream(samplerate=SR, channels=1, dtype="float32",
@@ -344,7 +355,10 @@ class Ears:
 
     def threshold(self, t: float, rms: float, loud_mult: float) -> tuple[float, bool]:
         """Порог «это речь». Пока Альтрон говорит сам — выше на ожидаемую громкость эха."""
-        thr = max(self.noise * 3.0, 0.012) * loud_mult
+        # 03.12 wake: нижняя граница 0.012 была под горячий микрофон хозяина (комната −36 дБ). На тихом встроенном
+        # микрофоне другого Mac речь 0,005–0,01 вовсе не открывала фразу. С Silero VAD граница ниже — шум отсекает VAD.
+        floor = CFG.get("speech_floor", 0.005 if self.vad.kind == "silero" and CFG.get("vad", True) else 0.012)
+        thr = max(self.noise * 3.0, floor) * loud_mult
         ref = VO.ECHO.level(t)
         if ref < 0.003:
             return thr, False
@@ -444,8 +458,10 @@ class Ears:
                         A.log("turn_wait", text=r.get("text", "")[:80], extra=round(extra, 2))
                 need = TAIL + (int(extra / 0.03) if extra > 0 else 0)
                 if quiet > need or len(buf) > max_secs / 0.03:
-                    if len(buf) > 12 / 0.03 and loud_mult == 1.0 and not echo:  # 12 с без паузы — шум
-                        self.noise = max(self.noise, rms / 2.5)
+                    if len(buf) > 12 / 0.03 and loud_mult == 1.0 and not echo and not use_vad:  # 12 с без паузы — шум
+                        # 03.12 (critics #21): только без VAD (по громкости). С Silero 12 с — это длинная речь,
+                        # а не шум; поднятый порог потом глушил слух. И не выше 0.03.
+                        self.noise = min(0.03, max(self.noise, rms / 2.5))
                     audio = np.concatenate(buf)
                     if len(audio) / SR >= 0.45:
                         self.t_end = time.time()
@@ -698,15 +714,79 @@ def _barge_loop(ears: "Ears", th: threading.Thread, lang: str | None, on_speech)
     return new
 
 
+def tell_mic_silent() -> None:
+    if A.STATE.get("_silent_told") or os.environ.get("ALTRON_SELFTEST"):
+        return
+    A.STATE["_silent_told"] = True
+    threading.Thread(target=speak_quiet, args=("Микрофон молчит уже 20 секунд. Проверьте, что он не "
+                                               "выключен и у Альтрона есть доступ.",), daemon=True).start()
+
+
+def asr_watch() -> None:
+    """critics #1: слух не готов (модель распознавания не скачалась) — сказать голосом и в чат один раз,
+    потом раз в минуту пробовать снова; получилось — «Слух готов»."""
+    time.sleep(20)
+    told, retry = False, 0.0
+    while True:                       # critics Р4: следим всё время, не один раз — поздняя ошибка тоже озвучивается
+        err = ASR.WARM_ERR[0]
+        if not err:
+            if told:
+                told = False
+                A.STATE.pop("asr_error", None)
+                speak_quiet("Слух готов. Скажите: «Альтрон», и я отвечу.")
+            time.sleep(10)
+            continue
+        A.STATE["asr_error"] = err
+        if not told:
+            told = True
+            log(f"СЛУХ НЕ ГОТОВ: {err}")
+            show_text("Альтрон пока не слышит: не скачалась модель распознавания речи. Нужен интернет — "
+                      "попробую снова через минуту (или перезапустите install.sh).")
+            VO.earcon("wake")
+            try:
+                if not VO.say_now("Я пока не слышу: не скачалась модель распознавания речи. Нужен интернет.", CFG):
+                    speak("Я пока не слышу: не скачалась модель распознавания речи. Нужен интернет.")
+            except Exception:  # noqa: BLE001
+                pass
+        time.sleep(10)
+        if time.time() - retry >= 60:
+            retry = time.time()
+            ASR.WARM_ERR[0] = ""              # проверить заново: warm() сам поставит ошибку, если модель не грузится
+            ASR.warm(CFG, keep=False)
+
+
+def voice_hint() -> None:
+    """critics #20: voice_id auto, образца нет — после 3-го разговора один раз подсказать, как не отвечать чужим/ТВ."""
+    vid = CFG.get("voice_id") or {}
+    if vid.get("enabled") != "auto" or os.environ.get("ALTRON_SELFTEST"):
+        return
+    flag = A.ROOT / "cache" / "voice_hint_told"
+    try:
+        import voice_id
+        if voice_id.enrolled() or flag.exists():
+            return
+    except Exception:  # noqa: BLE001
+        return
+    A.STATE["_wakes"] = A.STATE.get("_wakes", 0) + 1
+    if A.STATE["_wakes"] == 3:
+        try:                                   # critics Р8: в цикле слуха — без исключений
+            flag.write_text(time.strftime("%F %T"))
+        except OSError:
+            pass
+        threading.Thread(target=speak_quiet, args=("Кстати: скажите «Альтрон, запомни мой голос» — и я не буду "
+                                                   "отвечать чужим голосам и телевизору.", False, 120), daemon=True).start()
+
+
 def look_ok() -> bool:
     """03.12: обращение засчитывается по камере внимания. gaze.wake_need: away — молчать, только если отвернулся;
     look — только если камера видит лицо, повернутое к MacBook. Камера выключена или недоступна — всегда да."""
-    if not GZ.enabled():
+    need = GZ.cfg().get("wake_need", "off")
+    if not GZ.enabled() or need not in ("away", "look") or GZ.misplaced():   # critics Н2: off/камера сбоку — не мешать
         return True
     v = GZ.verdict()
     if v == "away":
         return False
-    return v == "looking" or GZ.cfg().get("wake_need", "away") != "look"
+    return v == "looking" or need != "look"
 
 
 END_TALK = re.compile(r"^(спасибо|благодарю|пока|всё,? спасибо|все,? спасибо|ладно,? пока|на этом всё|на этом все|"
@@ -768,7 +848,12 @@ def _converse(ears: Ears, cmd: str | None, lang: str | None) -> None:
                     VO.earcon("bye")
                 A.STATE.pop("asked_still", None)
                 return
-            r = ears.take(audio, lambda a: _fast(a, lang))   # в разговоре фраза — уже команда: уточнить
+            try:
+                r = ears.take(audio, lambda a: _fast(a, lang))   # в разговоре фраза — уже команда: уточнить
+            except Exception as e:  # noqa: BLE001 — critics Р5: ошибка распознавания не роняет слух
+                ASR.WARM_ERR[0] = ASR.WARM_ERR[0] or str(e)[:160]
+                A.log("asr_error", error=str(e)[:200], where="converse")
+                continue
             if r.get("need"):
                 r = ASR.refine(audio, r, CFG)
             heard = r["text"]
@@ -1081,6 +1166,12 @@ def addressed(src: str, m: re.Match) -> str:
     if before and before.lower().strip(" ,.!?") not in PARTICLES and not re.search(r"[,.!?—-]$", before) and not re.match(r"\s*[,.!?—-]", after) \
             and not GREET.match(before + " ") and len(src[m.end():].split()) >= 1:
         return "narrative"
+    # 03.12 wake: «А альтрон сегодня дорожает» (стенд: «Алтын…» чужим голосом) — частица без запятой, после имени
+    # ни запятой, ни паузы, дальше не просьба и не вопрос — это рассказ, а не зов. «А, Альтрон, открой…» — зов.
+    rest = src[m.end():].strip()
+    if before and not re.search(r"[,.!?—-]$", before) and not re.match(r"[,.!?—-]", after.strip()[:1] or ",") \
+            and len(rest.split()) >= 2 and not GZ.commandish(rest):
+        return "narrative"
     return ""
 
 
@@ -1167,6 +1258,15 @@ def wake_check(audio: np.ndarray, r: dict, ack=None) -> tuple[str, str, str, dic
     if low:
         A.log("wake_ignored", heard=text[:200], lp=r.get("lp"))
         return "low_lp", text, r.get("lang"), r, ""
+    if only_wake and len(audio) / SR > CFG.get("wake_name_only_max_s", 4.0):
+        # 03.12 23:26: из 12 с речи/шума вышло только «Альтрон, Альтрон,» — Whisper дописал имя из подсказки.
+        # Настоящий зов «Альтрон» — 1–2 с. Длинный звук с одним лишь именем верим, только если без подсказки слышно имя.
+        r0 = ASR.wake_recheck(audio, biased=False)
+        if not (r0["text"] and (WAKE.search(r0["text"]) or ASR.wake_like(r0["text"]))):
+            A.log("wake_ignored", heard=text[:200], plain=(r0["text"] or "")[:80],
+                  sec=round(len(audio) / SR, 1), why="name_only_long")
+            log(f"молчу: только имя в длинном звуке ({len(audio) / SR:.0f} с), без подсказки не слышно: {(r0['text'] or '')[:60]}")
+            return "name_only_long", text, r.get("lang"), r, ""
     if ack:
         ack(only_wake)
     lang = r["lang"]
@@ -1232,6 +1332,15 @@ def wake_check(audio: np.ndarray, r: dict, ack=None) -> tuple[str, str, str, dic
         log(f"пропустил «{text[:80]}»: после «Альтрон» не по-русски (видео/шум)")
         return "foreign", text, lang, r, ""
     return "wake", text, lang, r, rest
+
+
+def name_first(r: dict) -> bool:
+    """Быстрая модель слышала «Альтрон» первым словом (перед ним разве что «эй/привет»), фраза короткая, не видео."""
+    ft = r.get("fast_text") or ""
+    m = WAKE.search(ft)
+    if not m or GREET.sub("", ft[:m.start()].strip(" ,.!?—-")).strip(" ,.!?—-"):
+        return False
+    return len(ft.split()) <= 8 and not foreign(ft[m.end():], "ru") or len(ft[m.end():].strip(" ,.!?—-")) < 3
 
 
 def listen_mode() -> str:
@@ -1320,6 +1429,7 @@ def main() -> None:
     threading.Thread(target=ASR.warm, args=(CFG,), daemon=True).start()   # модели слуха — в фоне (decode ждёт lock)
     threading.Thread(target=VC.warm, args=(CFG,), daemon=True).start()   # мгновенные отклики — заранее
     threading.Thread(target=startup_probe, daemon=True).start()          # замер TTFA при старте
+    threading.Thread(target=asr_watch, daemon=True).start()              # слух не готов — сказать человеку
     ears = Ears()
     EARS[0] = ears
     ears.start()
@@ -1379,7 +1489,7 @@ def main() -> None:
     threading.Thread(target=notify.watch, args=(speak_quiet, lambda: A.STATE.get("busy")), daemon=True).start()
     log("слушаю. Скажите: «Альтрон, …»")
     while True:
-        if A.STATE.get("mic_silent") and not A.STATE.get("_silent_told"):
+        if False and A.STATE.get("mic_silent") and not A.STATE.get("_silent_told"):   # теперь tell_mic_silent()
             A.STATE["_silent_told"] = True
             threading.Thread(target=speak_quiet, args=("Микрофон молчит уже 20 секунд. Проверьте, что он не "
                                                        "выключен и у Альтрона есть доступ.",), daemon=True).start()
@@ -1402,7 +1512,12 @@ def main() -> None:
             continue
         if hud_listening():                  # микрофон сейчас у окна (HUD) — нативный слух не отвечает
             continue
-        r = ears.take(audio, lambda a: ASR.recognize(a, CFG))
+        try:
+            r = ears.take(audio, lambda a: ASR.recognize(a, CFG))
+        except Exception as e:  # noqa: BLE001 — critics Н1: модель не грузится — слух не падает, ждём asr_watch
+            ASR.WARM_ERR[0] = ASR.WARM_ERR[0] or str(e)[:160]
+            A.log("asr_error", error=str(e)[:200])
+            continue
         text = r["text"]
         if not text:
             continue
@@ -1417,7 +1532,11 @@ def main() -> None:
             converse(ears, GREET.sub("", text.strip(" ,.!?—-")).strip(" ,.!?—-") or None, r.get("lang"))
             ears.drain()
             continue
-        verdict, text, lang, r, rest = wake_check(audio, r, wake_ack)
+        try:
+            verdict, text, lang, r, rest = wake_check(audio, r, wake_ack)
+        except Exception as e:  # noqa: BLE001 — critics Н1: перепроверка упала (модель) — слух живёт дальше
+            A.log("asr_error", error=str(e)[:200], where="wake_check")
+            continue
         if verdict == "" and GZ.address(r, lambda: not plausible(r, ears, r.get("lang")) and not foreign(text, r.get("lang"))
                                         and not stranger(audio)):   # 03.12: смотрит на экран — обращение без «Альтрон»
             verdict, lang, rest = "wake", "ru", GREET.sub("", text.strip(" ,.!?—-")).strip(" ,.!?—-")
@@ -1434,6 +1553,15 @@ def main() -> None:
         if verdict == "junk" and CFG.get("junk_silent", True):
             # 03.12 хозяин: «как Джарвис — включается только когда зову». Невнятное «…Альтрон…» — молчать,
             # не переспрашивать (17:39: «Абисс, Санкто, Альтрон» → «Не расслышал, повтори»).
+            # 03.12 wake: но если «Альтрон» ясно первым словом, а дальше неразборчиво (акцент, тихий микрофон) —
+            # это зов: короткое «Да?» и ждём команду, как на голое «Альтрон».
+            if CFG.get("junk_ask", True) and name_first(r):
+                A.log("wake", heard=text[:200], lang=lang, why="junk_name_first", lp=r.get("lp"))
+                log(f"имя услышал, дальше неразборчиво — переспрошу: {text[:60]}")
+                wake_ack(True)
+                converse(ears, None, lang if lang in ("ru", "uz") else "ru")
+                ears.drain()
+                continue
             log(f"молчу (невнятно): {text[:60]}")
             continue
         if verdict == "junk":                # бессмыслица после «Альтрон» — коротко переспросить
@@ -1442,7 +1570,7 @@ def main() -> None:
             converse(ears, None, lang)
             ears.drain()
             continue
-        if verdict == "wake" and not look_ok():
+        if verdict == "wake" and GZ.wake_block():
             # 03.12, просьба хозяина: имя + смотрит на MacBook — отвечать; назвал имя, глядя в сторону, — молчать
             # (16:39–16:51: фон и разговоры рядом будили Альтрона). Камера выключена/нет доступа — как раньше.
             A.log("wake_ignored", heard=text[:120], why="not_looking", gaze=GZ.verdict(), lp=r.get("lp"))
@@ -1464,6 +1592,7 @@ def main() -> None:
             continue
         converse(ears, rest if len(rest) >= 3 else None, lang)
         ears.drain()
+        voice_hint()
 
 
 if __name__ == "__main__":

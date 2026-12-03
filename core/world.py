@@ -15,6 +15,7 @@ import re
 from urllib.parse import quote
 
 import lifeutil as U
+import owner as OWN  # noqa: E402
 
 AIRLINES = {"turkish": "TK", "турецк": "TK", "uzbekistan": "HY", "узбекистан": "HY", "уzbek": "HY", "air astana": "KC", "астана": "KC",
             "аэрофлот": "SU", "aeroflot": "SU", "emirates": "EK", "эмирейтс": "EK", "flydubai": "FZ", "флайдубай": "FZ",
@@ -93,10 +94,10 @@ def planes_overhead(lat: float = 41.3111, lon: float = 69.2797, box: float = 0.6
         alt = s[13] if s[13] is not None else s[7]
         rows.append(((s[1] or "").strip() or s[0], s[2], alt, (s[9] or 0) * 3.6, _dist_km(lat, lon, s[6], s[5])))
     if not rows:
-        return "Над Ташкентом (радиус около 60 км) сейчас нет самолётов в воздухе по данным OpenSky."
+        return f"Рядом ({OWN.city() or 'в радиусе'} около 60 км) сейчас нет самолётов в воздухе по данным OpenSky."
     rows.sort(key=lambda r: r[4])
     lines = [f"{c} ({o}), высота {a:.0f} м, {v:.0f} км/ч, в {d:.0f} км" for c, o, a, v, d in rows[:5] if a is not None]
-    return f"В небе рядом с Ташкентом {len(rows)} самолётов. Ближайшие: " + "; ".join(lines) + "."
+    return f"В небе рядом{(' — ' + OWN.city()) if OWN.city() else ''}: {len(rows)} самолётов. Ближайшие: " + "; ".join(lines) + "."
 
 
 # ---------- 743 статус рейса ----------

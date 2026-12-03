@@ -113,7 +113,7 @@ def _ollama(prompt: str) -> dict:
     import offline_gate; offline_gate.check()  # днём при интернете qwen3:8b не грузим
     c = A.CFG["brain"]
     r = httpx.post(c["url"].replace("/v1", "") + "/api/chat", timeout=60, json={
-        "model": c["model"], "stream": False, "think": False, "format": "json", "keep_alive": -1,
+        "model": c["model"], "stream": False, "think": False, "format": "json", "keep_alive": "10m",
         "options": {"temperature": 0.2, "num_predict": 400},
         "messages": [{"role": "user", "content": prompt + " /no_think"}]})
     r.raise_for_status()
@@ -122,9 +122,12 @@ def _ollama(prompt: str) -> dict:
 
 def _cloud(prompt: str) -> dict:
     import intents
-    key = intents.API / "Anthropic" / "api_key.txt"
+    import claude_fast   # 03.12 brain: ключ из config/, папки ключей или ANTHROPIC_API_KEY
+    k = claude_fast.key()
+    if not k:
+        raise RuntimeError("нет ключа Anthropic")
     r = httpx.post("https://api.anthropic.com/v1/chat/completions", timeout=6,
-                   headers={"Authorization": f"Bearer {key.read_text().strip()}"},
+                   headers={"Authorization": f"Bearer {k}"},
                    json={"model": "claude-sonnet-5-5", "max_tokens": 600, "messages": [{"role": "user", "content": prompt}]})
     r.raise_for_status()
     txt = r.json()["choices"][0]["message"]["content"] or ""

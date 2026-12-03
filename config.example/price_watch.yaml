@@ -8,23 +8,7 @@ pause_seconds: 6        # пауза между запросами к одном
 cache_hours: 3          # страницу не скачиваем повторно раньше этого срока
 change_percent: 2       # «подешевело/подорожало», если изменение больше этого
 
-shops:
-  texnomart:
-    - https://texnomart.uz/ru/katalog/smartfony-apple/
-    - https://texnomart.uz/ru/katalog/smartfon-samsung/
-    - https://texnomart.uz/ru/katalog/smartfony-xiaomi/
-    - https://texnomart.uz/ru/katalog/smartfony-honor/
-    - https://texnomart.uz/ru/katalog/smartfony/
-  mediapark:
-    - https://mediapark.uz/products/category/smartfony-po-brendu-660/smartfony-apple-iphone-211
-    - https://mediapark.uz/products/category/smartfony-po-brendu-660/smartfony-samsung-210
-    - https://mediapark.uz/products/category/smartfony-po-brendu-660/smartfony-xiaomi-216
-    - https://mediapark.uz/products/category/smartfony-po-brendu-660/smartfony-honor-364
-    - https://mediapark.uz/products/category/smartfony-po-brendu-660/smartfony-poco-1310
-  asaxiy:
-    - https://asaxiy.uz/ru/product/telefony-i-gadzhety/telefony/smartfony
-
-# Что отслеживаем. match — все слова должны быть в названии; not — ни одного из них.
+shops: {}      # магазин: [ссылки на каталоги]; пусто — слежка за ценами выключена
 watch:
   - {name: "iPhone 17",          match: [iphone, "17"],            not: [pro, max, air, plus, чехол, стекло]}
   - {name: "iPhone 17 Pro",      match: [iphone, "17", pro],       not: [max, чехол, стекло]}

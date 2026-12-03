@@ -76,8 +76,15 @@ def restart_ollama() -> None:
     time.sleep(1)
     env = {**os.environ, "OLLAMA_MODELS": str(AGENTS / "ollama" / "models"),
            "OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_KEEP_ALIVE": "10m"}
+    import shutil
+    exe = AGENTS / "ollama" / "bin" / "ollama"   # у хозяина — на диске; у остальных — из PATH или Ollama.app
+    exe = str(exe) if exe.exists() else (shutil.which("ollama") or "/Applications/Ollama.app/Contents/Resources/ollama")
+    if not Path(exe).exists():
+        return
+    if not (AGENTS / "ollama" / "models").exists():
+        env.pop("OLLAMA_MODELS", None)
     log = open(ROOT / "logs" / "ollama-serve.log", "a")  # noqa: SIM115
-    subprocess.Popen([str(AGENTS / "ollama" / "bin" / "ollama"), "serve"], env=env, stdout=log, stderr=log,
+    subprocess.Popen([exe, "serve"], env=env, stdout=log, stderr=log,
                      start_new_session=True)
     for _ in range(20):
         time.sleep(1)
@@ -124,10 +131,25 @@ def warm(log=print) -> bool:
     return ok
 
 
+BEAT = ROOT / "cache" / "netwatch.beat"
+
+
+def running_elsewhere() -> bool:
+    """Сторож уже работает в другом процессе (пульс свежее 15 с)."""
+    try:
+        return time.time() - BEAT.stat().st_mtime < 15
+    except OSError:
+        return False
+
+
 def _loop(log) -> None:
     was_online, last_health = True, 0.0
     FLAG.parent.mkdir(parents=True, exist_ok=True)
     while True:
+        try:
+            BEAT.write_text(str(time.time()))
+        except OSError:
+            pass
         # одна неудача с таймаутом 1 с — ещё не «нет интернета» (30.11 23:2x: 21 ложное «пропал» за час)
         up = online() or online(timeout=2.5)
         if not up:
@@ -153,7 +175,7 @@ def _loop(log) -> None:
 def start(log=print) -> None:
     """Запустить сторожа один раз на процесс."""
     global _started
-    if _started:
+    if _started or running_elsewhere():
         return
     _started = True
     if not online():

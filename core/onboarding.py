@@ -108,6 +108,27 @@ _INTRO_Q = [
 _LANG = {"ru": r"рус|ru|rus", "uz": r"узб|o'?zb|uzb|uz", "en": r"англ|eng|en"}
 
 
+# 03.12 brain: «какая погода» в ответ на «Как вас зовут?» становилась именем. Вопрос/просьба — обычная команда,
+# знакомство подождёт (вопрос повторится следующей репликой-ответом).
+REQUEST = re.compile(r"\?|^\W*(альтрон\W*)?(а\s+)?(как(ая|ой|ие|ое|ов)?|что|чт[оа]\b|кто|где|когда|почему|зачем|сколько|"
+                     r"расскажи|поставь|открой|включи|выключи|найди|напомни|покажи|сделай|скажи|помоги|можешь|посоветуй|"
+                     r"переведи|давай|запусти|what|how|who|where|when|why|tell|set|open|play|can you|nima|qanday|qachon)\b", re.I)
+
+
+GREET = re.compile(r"^\W*(альтрон\W*)?(привет\w*|здравствуй\w*|здрасьте|салам\w*|ассалом\w*|добр\w+ (утро|день|вечер)|"
+                   r"hi|hello|hey|salom|кто ты|ты кто|who are you|sen kim|давай познакомимся|познакомимся)\b\W*", re.I)
+WHO = re.compile(r"кто ты|ты кто|who are you|sen kim", re.I)
+
+
+def _off_topic(key: str, ans: str) -> bool:
+    """Ответ на вопрос знакомства — на самом деле просьба/вопрос (тогда знакомство не перехватывает)."""
+    if not ans or REQUEST.search(ans) is None:
+        return key == "owner" and len(ans.split()) > 4
+    if key == "language" and any(re.search(p, ans, re.I) for p in _LANG.values()) and len(ans.split()) <= 3:
+        return False
+    return True
+
+
 def _clean_name(s: str) -> str:
     s = re.sub(r"^(меня зовут|я|моё имя|мое имя|зовут)\s+", "", s.strip(), flags=re.I)
     s = re.sub(r"[.!?,;:«»\"']+$", "", s).strip()
@@ -163,15 +184,22 @@ def intro(text: str) -> str | None:
     if st.get("later"):
         return None
     if "step" not in st:                 # самый первый раз
+        # 03.12 brain: первая реплика — настоящий вопрос/просьба («поставь таймер») — сначала ответить, знакомство потом
+        # и знакомство начинаем только на приветствие / «кто ты», а не на «мне сегодня грустно»
+        if not GREET.search(t) or (REQUEST.search(GREET.sub("", t, count=1)) and not WHO.search(t)):
+            return None
         _intro_save({"step": 0})
-        return ("Привет! Я Альтрон, ваш голосовой помощник. Давайте познакомимся — четыре коротких вопроса "
-                "(«потом» — пропустить). " + _INTRO_Q[0][1])
+        return ("Привет! Я Альтрон — личный ИИ на этом Маке: болтаю, отвечаю, слежу за делами и немного шучу. "
+                "Давайте познакомимся — четыре коротких вопроса («потом» — пропустить). " + _INTRO_Q[0][1])
     if LATER.match(t) and st["step"] == 0:
         _intro_save({"later": True})
         return "Хорошо, познакомимся потом — скажите «зови меня …», когда захотите."
     step = st["step"]
     key = _INTRO_Q[step][0]
     ans = "" if LATER.match(t) else t
+    if _off_topic(key, ans):   # просьба посреди знакомства: ответить на неё, знакомство продолжить при следующем «привет»
+        INTRO.unlink(missing_ok=True)
+        return None
     if key == "owner":
         nm = _clean_name(ans)
         if not nm:

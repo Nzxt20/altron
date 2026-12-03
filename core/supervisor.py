@@ -141,7 +141,39 @@ def save_status(st: dict) -> None:
 
 
 def is_off(name: str) -> bool:
-    return (OFF_DIR / name).exists()
+    return (OFF_DIR / name).exists() or not configured(name)
+
+
+def _yaml(name: str) -> dict:
+    try:
+        import yaml
+        return yaml.safe_load((ROOT / "config" / name).read_text(encoding="utf-8")) or {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+NEEDS = {   # 03.12: демоны под чужую нишу не крутятся у нового человека — только если он сам заполнил список
+    "competitors": lambda: bool(_yaml("competitors.yaml").get("channels")),
+    "price_watch": lambda: bool(_yaml("price_watch.yaml").get("shops")),
+}
+
+
+def configured(name: str) -> bool:
+    f = NEEDS.get(name)
+    try:
+        return f() if f else True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def night_self_improve() -> bool:
+    """Ночное самоулучшение кода — только если включено в config.yaml (self_improve_night: true)."""
+    return bool(_yaml("config.yaml").get("self_improve_night", False))
+
+
+def hearing_bench_ready() -> bool:
+    """Стенд слуха: записи хозяина / Piper, у новичка wake_bench --quick сам берёт голоса macOS (say)."""
+    return any((ROOT / "voice" / "piper").glob("ru_RU-*-medium.onnx")) or Path("/usr/bin/say").exists()   # без Piper — голоса macOS (--quick сам)
 
 
 def check(st: dict) -> list[str]:
@@ -368,7 +400,7 @@ def daemon() -> None:
             log("tidy error:", e)
         try:   # раз в сутки (с 04:50, или как только Mac проснётся): «слышит ли меня Альтрон» — стенд из 12 записей
             now = dt.datetime.now()
-            if (now.hour, now.minute) >= (4, 50) and st.get("hearing_day") != now.strftime("%F"):
+            if hearing_bench_ready() and (now.hour, now.minute) >= (4, 50) and st.get("hearing_day") != now.strftime("%F"):
                 st["hearing_day"] = now.strftime("%F")
                 import threading
                 threading.Thread(target=hearing_check, daemon=True).start()
@@ -376,7 +408,7 @@ def daemon() -> None:
             log("hearing error:", e)
         try:   # ночное самоулучшение (core/self_improve.py): с 03:30 до 09:00, раз в сутки, отдельным процессом
             now = dt.datetime.now()
-            if (now.hour, now.minute) >= (3, 30) and now.hour < 9 and st.get("si_day") != now.strftime("%F"):
+            if night_self_improve() and (now.hour, now.minute) >= (3, 30) and now.hour < 9 and st.get("si_day") != now.strftime("%F"):
                 st["si_day"] = now.strftime("%F")
                 import threading
                 threading.Thread(target=self_improve_run, daemon=True).start()

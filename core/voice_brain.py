@@ -39,6 +39,24 @@ VOICE_UZ = (
 )
 
 
+UZ_TEXT = re.compile(r"[ўқғҳЎҚҒҲ]|\b\w*[og][\'ʻ’`]\w*|\b(nima|qanday|qanaqa|bugun|ertaga|havo|salom|assalomu|rahmat|"
+                     r"iltimos|qil|qiling|menga|sen|siz|kerak|soat|necha|qayer|qachon|nega|yaxshi|qo'y|och|yop)\b", re.I)
+
+
+def _lang(text: str, lang: str | None) -> str | None:
+    """03.12 brain: Whisper на короткой русской фразе иногда ставит «uz» — тогда ответ шёл по-узбекски.
+    Узбекский — только если язык пользователя uz или в самой фразе есть узбекские слова/буквы."""
+    if lang != "uz":
+        return lang
+    try:
+        import owner
+        if owner.language() == "uz":
+            return lang
+    except Exception:  # noqa: BLE001
+        pass
+    return lang if UZ_TEXT.search(text or "") else "ru"
+
+
 def rules(lang: str | None) -> str:
     return VOICE_UZ if lang == "uz" else VOICE_RU
 
@@ -48,6 +66,7 @@ def messages(text: str, lang: str | None = None, memory_chars: int = 1500, histo
     Для голоса память и история короче: у бесплатного Groq лимит 8000 токенов в минуту на модель,
     полный запрос (~5 тыс. токенов) после двух вопросов подряд упирался в «429» и ждал запасной мозг 10+ с."""
     import altron as A
+    lang = _lang(text, lang)
     hist = dialog_history()
     if hist and hist[-1]["role"] == "user" and hist[-1]["content"] == text.strip():
         hist = hist[:-1]
@@ -137,8 +156,9 @@ def _endpoint(provider: str):
         k = A.ROOT / "config" / "openai.key"
         return ("https://api.openai.com/v1", k.read_text().strip()) if k.exists() and k.read_text().strip() else None
     if provider == "anthropic":           # OpenAI-совместимый вход Anthropic (поток, max_tokens, temperature)
-        k = A.ROOT / "config" / "anthropic.key"
-        return ("https://api.anthropic.com/v1", k.read_text().strip()) if k.exists() and k.read_text().strip() else None
+        import claude_fast                # 03.12 brain: ключ из config/, папки ключей или ANTHROPIC_API_KEY
+        k = claude_fast.key()
+        return ("https://api.anthropic.com/v1", k) if k else None
     if provider == "gemini":
         k = A.ROOT / "config" / "gemini.key"
         return (GEMINI_URL, k.read_text().strip()) if k.exists() and k.read_text().strip() else None
@@ -197,6 +217,8 @@ def stream(msgs: list[dict], max_tokens: int = 450, temperature: float = 0.5):
         net_failed: list[str] = []
         # 04.12 night (хозяин: «думает 3–5 с — сразу следующая»): Claude первым, но гонкой — молчит 0,8 с или 429/529 →
         # параллельно следующая готовая модель (Gemini ~1 с / Groq), кто первым дал слово — тот и говорит.
+        # 03.12 brain: у нового пользователя нет ключа Groq — Claude первым (гонкой), а не третьим по списку
+        models = [m for m in models if m[0] != "groq" or _endpoint("groq")] or models
         if models and models[0][0] == "anthropic" and _ready(models[0][1], need) and _endpoint("anthropic"):
             import claude_fast
             backups = [m for m in models[1:] if m[0] in ("gemini", "groq") and _endpoint(m[0]) and _ready(m[1], need)]
@@ -230,6 +252,8 @@ def stream(msgs: list[dict], max_tokens: int = 450, temperature: float = 0.5):
                             yield d
             makers = [(f"anthropic:{models[0][1]}", _claude)] + \
                 [(f"{p}:{md}", (lambda p=p, md=md, ex=ex: _compat(p, md, ex))) for p, md, ex in backups[:3]]
+            if not backups:   # 03.12 brain: только Claude — повтор лишь при зависании (5 с без слова), первый отменяется
+                makers.append((f"anthropic:{models[0][1]}", _claude, {"after": 5.0, "cancel_prev": True}))
             info: dict = {}
             t0, got = time.time(), False
             try:

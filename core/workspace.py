@@ -30,7 +30,7 @@ PROJECTS = A.MEM / "projects.json"
 CHATS = A.MEM / "chats"
 GENERAL = {"id": "general", "name": "Общее", "path": str(Path.home() / "Altron-code" / "work")}
 VENDOR = A.ROOT / "ui" / "vendor"
-MIC_OFF = Path.home() / "Library/Application Support/Altron/mic_off"
+MIC_OFF = Path(os.environ.get("ALTRON_APP_DIR") or Path.home() / "Library/Application Support/Altron") / "mic_off"
 
 
 # ---------- проекты ----------

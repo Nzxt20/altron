@@ -48,8 +48,12 @@ def log(kind: str, **data) -> None:
         own = [f for f in fr if "/core/" in f.filename] or fr
         if own:
             rec["at"] = f"{Path(own[-1].filename).name}:{own[-1].lineno} {own[-1].name}"
-    with (LOGS / f"{dt.date.today()}.jsonl").open("a", encoding="utf-8") as f:
-        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    try:   # 03.12: диск отключился / нет места / нет папки logs — лог не должен ронять слух и чат
+        LOGS.mkdir(parents=True, exist_ok=True)
+        with (LOGS / f"{dt.date.today()}.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except (OSError, TypeError, ValueError):
+        pass
 
 
 # ---------- полная запись разговоров (память «до мелочей») ----------
@@ -60,8 +64,12 @@ def record(who: str, text: str) -> None:
     """Каждая реплика целиком пишется в memory/dialogs/ГГГГ-ММ-ДД.md.
     После ответа Альтрона в фоне учится: кладёт обмен в долгую память и выписывает факты о хозяине."""
     who = who or "Хозяин"   # имя ещё не задано (знакомство не пройдено)
-    with (DIALOGS / f"{dt.date.today()}.md").open("a", encoding="utf-8") as f:
-        f.write(f"**{dt.datetime.now():%H:%M:%S} {who}:** {text.strip()}\n\n")
+    try:   # 03.12: диск отключился — разговор не должен падать из-за записи истории
+        DIALOGS.mkdir(parents=True, exist_ok=True)
+        with (DIALOGS / f"{dt.date.today()}.md").open("a", encoding="utf-8") as f:
+            f.write(f"**{dt.datetime.now():%H:%M:%S} {who}:** {(text or '').strip()}\n\n")
+    except OSError:
+        pass
     try:   # 03.12: отдельная история темы (если включена «тема: …»)
         import topics
         topics.record(who, text)
@@ -138,8 +146,11 @@ HANDOVER = ROOT / "cache" / "handover.json"
 def new_session(text: str) -> str:
     """Ротация сессии: старые реплики уходят в сводку-передачу (handover), новый разговор начинается чисто."""
     old = recent_dialog(40)
-    with (DIALOGS / f"{dt.date.today()}.md").open("a", encoding="utf-8") as f:
-        f.write(f"**{dt.datetime.now():%H:%M:%S} Система:** ⟂ новый разговор\n\n")
+    try:
+        with (DIALOGS / f"{dt.date.today()}.md").open("a", encoding="utf-8") as f:
+            f.write(f"**{dt.datetime.now():%H:%M:%S} Система:** ⟂ новый разговор\n\n")
+    except OSError:
+        pass
 
     def work() -> None:
         body = "\n".join(f"{'Хозяин' if m['role'] == 'user' else 'Альтрон'}: {m['content'][:500]}" for m in old)
@@ -355,13 +366,16 @@ def undraft(out: str) -> str | None:
 
 def _api_key(name: str) -> str:
     import glob
-    for f in sorted(glob.glob(f"keys/{name}/*")):
+    for f in sorted(glob.glob(f"{OWN.api_dir()}/{name}/*")):
         try:
             t = Path(f).read_text(errors="ignore").split()
             if t:
                 return t[0]
         except OSError:
             pass
+    if name == "Anthropic":   # 03.12 brain: у нового пользователя ключ лежит в config/anthropic.key
+        import claude_fast
+        return claude_fast.key()
     return ""
 
 
@@ -402,6 +416,57 @@ def paid_cloud(messages: list[dict], max_tokens: int = 1200, temperature: float 
                 return out
         except Exception as e:  # noqa: BLE001
             log("paid_cloud_fallback", model="claude-haiku-5-5", reason=str(e)[:200])
+    return ""
+
+
+def _key_any(name: str) -> str:
+    """Ключ сервиса: config/<name>.key или папка ключей (api_dir/<Name>/…)."""
+    p = ROOT / "config" / f"{name.lower()}.key"
+    try:
+        k = p.read_text().strip()
+        if k:
+            return k.split()[0]
+    except OSError:
+        pass
+    return _api_key(name)
+
+
+def cloud_any(messages: list[dict], max_tokens: int = 1200, temperature: float = 0.4) -> str:
+    """03.12 brain: ответ целиком от любого облака, для которого есть ключ: Claude Haiku → Gemini flash-lite →
+    OpenAI gpt-5-mini → OpenRouter :free. Пусто — ни у кого не вышло (или ключей нет)."""
+    import claude_fast
+    msgs = [{**m, "content": m["content"].replace(" /no_think", "")} for m in messages]
+    tmo = httpx.Timeout(60, connect=4, read=15)
+    t0 = time.time()
+    out = claude_fast.complete(msgs, "claude-haiku-5-5", max_tokens, tmo)
+    if out:
+        log("llm", smart=STATE["smart"], model="anthropic:claude-haiku-5-5", secs=round(time.time() - t0, 1),
+            prompt=messages[-1]["content"][:200])
+        return out
+    for name, url, model, extra, fold in (
+            ("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash-lite",
+             {"max_tokens": max_tokens, "temperature": temperature}, True),
+            ("OpenAI", "https://api.openai.com/v1", "gpt-5-mini",
+             {"max_completion_tokens": max_tokens + 800, "reasoning_effort": "minimal"}, False),
+            ("OpenRouter", "https://openrouter.ai/api/v1", "google/gemma-4-31b-it:free",
+             {"max_tokens": max_tokens, "temperature": temperature}, False)):
+        k = _key_any(name)
+        if not k or _groq_busy.get(model, 0) > time.time():
+            continue
+        t0 = time.time()
+        try:
+            r = httpx.post(f"{url}/chat/completions", timeout=tmo, headers={"Authorization": f"Bearer {k}"},
+                           json={"model": model, "messages": claude_fast.gemini_fold(msgs) if fold else msgs, **extra})
+            if r.status_code in (401, 402, 403, 429, 503):
+                _groq_busy[model] = time.time() + (60 if r.status_code in (429, 503) else 1800)
+            r.raise_for_status()
+            out = undraft((r.json()["choices"][0]["message"].get("content") or "").strip()) or ""
+            if out:
+                log("llm", smart=STATE["smart"], model=f"{name.lower()}:{model}", secs=round(time.time() - t0, 1),
+                    prompt=messages[-1]["content"][:200])
+                return out
+        except Exception as e:  # noqa: BLE001
+            log("cloud_any_fallback", model=model, reason=str(e)[:200])
     return ""
 
 
@@ -448,6 +513,13 @@ def llm(messages: list[dict], max_tokens: int = 1200, temperature: float = 0.4) 
                 if not isinstance(e, httpx.HTTPStatusError):
                     break   # нет сети — другие модели Groq тоже не ответят
     key_path = ROOT / CFG["smart"]["key_file"]
+    if smart and not offline and not os.environ.get("ALTRON_SELFTEST") \
+            and not (key_path.exists() and key_path.read_text().strip()):
+        # 03.12 brain: нет FreeLLMAPI (новый пользователь: ключ Anthropic, Gemini, OpenAI или OpenRouter) — сразу облако
+        # по любому ключу, а не Ollama, которой нет («Мозг недоступен») или которая грузит 5 ГБ десятки секунд.
+        out = cloud_any(messages, max_tokens, temperature)
+        if out:
+            return out
     if smart and key_path.exists() and key_path.read_text().strip() and not offline:
         c = CFG["smart"]
         headers = {"Authorization": f"Bearer {key_path.read_text().strip()}"}
@@ -498,7 +570,7 @@ def llm(messages: list[dict], max_tokens: int = 1200, temperature: float = 0.4) 
                 STATE.pop("_force_local", None)
         where = "FreeLLMAPI" if smart else "Ollama"
         log("llm_error", where=where, error=str(e)[:300])
-        return f"Мозг недоступен ({where}): {e}. Проверьте, что сервер запущен и диск подключён."
+        return brain_down_text(f"{where}: {e}")
     clean = undraft(out)
     if clean is None:   # FreeLLMAPI/Ollama прислали черновик рассуждений без итога — спросить бесплатный пул (Gemini и др.)
         log("llm_draft", model=c["model"], head=out[:120])
@@ -614,12 +686,16 @@ def system_prompt(facts: int = 60) -> str:
     now = dt.datetime.now()
     days = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
     return (
-        f"Ты {CFG['name']} — личный ИИ хозяина по имени {CFG['owner']}. Живёшь на его MacBook. "
-        "Характер: уверенный, умный, с лёгким сухим юмором, как ИИ из фильмов про Железного человека, "
-        "но преданный хозяину. Говоришь живо и по делу, без канцелярита и без пустых фраз вроде "
-        "«Чем могу помочь?» в конце каждого ответа.\n"
+        f"Ты {CFG['name']} — личный ИИ хозяина"
+        + (f" по имени {OWN.name()}" if OWN.known() else " (имя пока не знаешь — не зови его «хозяин» вслух)")
+        + ". Живёшь на его Mac. "
+        "Характер: уверенный, умный, тёплый, с лёгким сухим юмором, как ИИ из фильмов про Железного человека, "
+        "но преданный хозяину. Говоришь как живой человек и друг: просто, по делу, без канцелярита, без «Как ИИ, я…», "
+        "«Я всего лишь программа», «Отличный вопрос!» и без пустых фраз вроде «Чем могу помочь?» в конце. "
+        "Уместная лёгкая шутка или ирония — да, но не в каждой фразе и не когда человеку плохо: тогда просто тепло и коротко.\n"
         "Правила:\n"
-        "- Отвечай на языке хозяина: русский или узбекский. Хозяин часто пишет русские слова латиницей "
+        + ("- Обращайся на «вы».\n" if OWN.formal() else "- Обращайся на «ты».\n")
+        + "- Отвечай на языке, на котором тебе написали (русский, узбекский, английский и т. д.). Хозяин часто пишет русские слова латиницей "
         "(например «pochemu medlenno otvechaesh» = «почему медленно отвечаешь», «ti kto» = «ты кто»): "
         "понимай это как русский и отвечай кириллицей.\n"
         "- Сначала суть, коротко: 1–4 предложения, если не просят подробно. Твои ответы часто зачитываются вслух.\n"
@@ -863,6 +939,22 @@ def chunks(text: str, size: int = 6000) -> list[str]:
 
 # ---------- умения ----------
 BRAIN_ERRORS = ("Мозг недоступен", "Умный режим не настроен")
+
+
+def brain_down_text(detail: str = "") -> str:
+    """03.12 brain: «Мозг недоступен» с понятной причиной: нет ключа / нет интернета / нет офлайн-модели."""
+    import netwatch
+    import offline_gate
+    head = "Мозг недоступен"
+    if not offline_gate.has_cloud():
+        return (f"{head}: нет ключа ИИ. Положите ключ Anthropic (console.anthropic.com → API Keys) в файл "
+                "config/anthropic.key и спросите ещё раз. Без ключа нужен офлайн-мозг: Ollama и «ollama pull "
+                f"{CFG['brain']['model']}» (~5 ГБ, 16 ГБ памяти).")
+    if netwatch.is_offline():
+        return (f"{head}: нет интернета, а офлайн-мозг не отвечает. Для работы без сети поставьте Ollama и "
+                f"«ollama pull {CFG['brain']['model']}».")
+    return (f"{head}: облако не ответило{' (' + detail[:120] + ')' if detail else ''}. Проверьте ключ в config/ "
+            "(anthropic.key, gemini.key, openai.key или openrouter.key) и баланс у сервиса, потом спросите ещё раз.")
 
 
 def study(src: str) -> str:
@@ -1280,6 +1372,12 @@ def build_messages(text: str, history: list[dict] | None = None, agent: dict | N
     """Системная роль (+ роль агента) + память по теме + история разговора + вопрос."""
     import agents
     import brain
+    try:   # 03.12 brain: пока ищем память/погоду — соединение с Claude уже открывается
+        import claude_fast
+        if not os.environ.get("ALTRON_SELFTEST"):
+            claude_fast.prewarm()
+    except Exception:  # noqa: BLE001
+        pass
     agent = agent or agents.pick(text)
     try:
         past_q = bool(brain.PAST.search(text))   # «помнишь», «вчера» — глубокий поиск по разговорам
@@ -1811,6 +1909,11 @@ def _handle(text: str, fallback=None) -> str | None:
 
 def main() -> None:
     log("start", voice=STATE["voice"])
+    try:   # 03.12 brain: без окна чата (server.py) некому замечать «нет интернета» — сторож здесь
+        import netwatch
+        netwatch.start(lambda m: log("netwatch", msg=m))
+    except Exception:  # noqa: BLE001
+        pass
     say(f"{CFG['name']} на связи. Офлайн режим. Скажите «помощь».")
     if len(sys.argv) > 1 and not sys.argv[1].startswith("--"):
         text = " ".join(a for a in sys.argv[1:] if not a.startswith("--"))
@@ -1827,7 +1930,11 @@ def main() -> None:
         if not text.strip():
             continue
         record(CFG["owner"], text)
-        reply = handle(text)
+        try:
+            reply = handle(text)
+        except Exception as e:  # noqa: BLE001 — 03.12 brain: одна ошибка не роняет текстовый режим
+            log("handle_error", text=text[:120], error=str(e)[:300])
+            reply = f"Не получилось: {e}. Попробуйте сказать иначе."
         if reply is None:
             break
         record(CFG["name"], reply)

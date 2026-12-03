@@ -183,6 +183,14 @@ aside{background:rgba(14,6,8,.55);-webkit-backdrop-filter:blur(30px) saturate(17
 .chip,.newchat,.tbtn,.mode{background:rgba(255,255,255,.04);border-color:rgba(255,255,255,.1);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);transition:background .25s,border-color .25s,transform .25s cubic-bezier(.2,.8,.2,1)}
 .chip:hover{background:rgba(255,255,255,.09);transform:translateY(-1px)}
 .tbtn.on{border-color:rgba(255,60,50,.5);color:#ff8a80;background:rgba(200,20,30,.12)}
+/* 03.12 fresh: кнопка микрофона — видно издалека, вкл/выкл */
+#hearBtn{font-size:13.5px;font-weight:600;padding:6px 13px;border-width:1.5px}
+#hearBtn::before{content:"";width:8px;height:8px;border-radius:50%;background:#8a8a8a}
+#hearBtn.on{border-color:rgba(60,210,120,.6);color:#7ee2a8;background:rgba(40,170,90,.14)}
+#hearBtn.on::before{background:#3ddc84;box-shadow:0 0 0 0 rgba(61,220,132,.6);animation:hearPulse 1.8s infinite}
+#hearBtn.off{border-color:rgba(255,70,60,.6);color:#ff8a80;background:rgba(200,20,30,.14)}
+#hearBtn.off::before{background:#ff5a4f}
+@keyframes hearPulse{70%{box-shadow:0 0 0 7px rgba(61,220,132,0)}100%{box-shadow:0 0 0 0 rgba(61,220,132,0)}}
 .box{background:rgba(26,10,12,.55);border-color:rgba(255,255,255,.11);-webkit-backdrop-filter:blur(28px) saturate(170%);backdrop-filter:blur(28px) saturate(170%);box-shadow:0 1px 0 rgba(255,255,255,.06) inset,0 24px 60px -24px rgba(0,0,0,.7);transition:border-color .3s,box-shadow .3s}
 .box:focus-within{border-color:rgba(255,70,60,.4);box-shadow:0 1px 0 rgba(255,255,255,.06) inset,0 0 0 4px rgba(255,40,40,.1),0 0 40px -10px rgba(255,30,30,.35),0 24px 60px -24px rgba(0,0,0,.7)}
 .card,.dlg{background:rgba(255,255,255,.045);border-color:rgba(255,255,255,.09);-webkit-backdrop-filter:blur(22px);backdrop-filter:blur(22px)}
@@ -332,7 +340,7 @@ aside .status{display:none!important}
     <div class="ttl" id="ttl"></div>
     <span class="where" id="where" title="Папка проекта"></span>
     <button class="tbtn" id="termBtn" title="Терминал в папке проекта (Ctrl+`)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>Терминал</button>
-    <button class="tbtn" id="hearBtn" title="Слух Альтрона: слушает ли он «Альтрон…» через микрофон Mac"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Слух</span></button>
+    <button class="tbtn" id="hearBtn" title="Слух Альтрона: слушает ли он «Альтрон…» через микрофон Mac"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Микрофон</span></button>
     <a class="tbtn" href="/dashboard" target="_blank" title="Дашборд: состояние Альтрона и Mac"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 20V10M12 20V4M19 20v-7"/></svg>Дашборд</a>
     <button class="mode" id="modeBtn" title="Офлайн — думаю на этом Mac. Умный — облачные модели">Офлайн</button>
   </div>
@@ -407,16 +415,17 @@ const pickModel = () => (modelSel && modelSel.value) || 'auto';
   try {
     const d = await (await fetch('/api/models')).json();
     const saved = localStorage.getItem('altron_model') || d.default;
-    modelSel.innerHTML = d.groups.map(g => `<optgroup label="${g.name}">` +
-      g.items.map(i => `<option value="${i.id}">${i.label}</option>`).join('') + '</optgroup>').join('');
+    modelSel.innerHTML = d.groups.map(g => `<optgroup label="${esc(g.name)}">` +
+      g.items.map(i => `<option value="${esc(i.id)}">${esc(i.label)}</option>`).join('') + '</optgroup>').join('');
     modelSel.value = [...modelSel.options].some(o => o.value === saved) ? saved : 'auto';
   } catch (e) { modelSel.innerHTML = '<option value="auto">Авто</option>'; }
   modelSel.onchange = () => localStorage.setItem('altron_model', modelSel.value);
 })();
 const modelName = id => (id || '').split(':').slice(1).join(':').split('/').pop();
 const $ = s => document.querySelector(s), $$ = s => document.querySelectorAll(s);
-const api = (u, body, isForm) => fetch(u, body === undefined ? {} : {method:'POST', ...(isForm ? {body} : {headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})}).then(r => r.json());
-const esc = s => s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const api = (u, body, isForm) => fetch(u, body === undefined ? {} : {method:'POST', ...(isForm ? {body} : {headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})})
+  .then(async r => { if (!r.ok){ let m = ''; try { m = (await r.json()).error || ''; } catch(e){} throw new Error(`${u}: ${r.status} ${m}`.trim()); } return r.json(); });   // 03.12 fresh: 403/500 — ошибка, а не тихое «ничего»
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));   // 03.12 fresh: и кавычки (XSS через href)
 let mode = 'idle', level = 0, env = null, envStep = .03;
 const audio = new Audio();
 // настоящий звук голоса → эквалайзер в ядре (AnalyserNode на <audio>; подключаем только когда AudioContext уже запущен)
@@ -457,7 +466,7 @@ function setMode(m){ mode = m; $('#mini').classList.toggle('on', m !== 'idle' ||
 function md(src){
   const blocks = []; src = esc(src).replace(/```(\w*)\n?([\s\S]*?)```/g, (_, l, c) => (blocks.push(l === 'terminal' ? `<pre class="term"><span class="tb">● ● ● Терминал Альтрона</span><code>${c.replace(/^(\$ .*)$/gm,'<b>$1</b>')}</code></pre>` : `<pre><button class="cpy" type="button">Копировать</button><code>${c}</code></pre>`), `\u0000${blocks.length-1}\u0000`));
   const inline = s => s.replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>').replace(/(^|[\s(])_([^_]+)_/g,'$1<i>$2</i>')
-                       .replace(/(https?:\/\/[^\s<)]+)/g,'<a href="$1" target="_blank">$1</a>');
+                       .replace(/(https?:\/\/[^\s<)]+)/g,'<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
   let html = '', list = null;
   for (const line of src.split('\n')){
     const m = line.match(/^\s*([-*•]|\d+[.)])\s+(.*)/);
@@ -494,9 +503,12 @@ async function send(text){
   const wantVoice = /голос(ом|ом\s|\b)|вслух|озвуч/i.test(text);
   $('#input').value = ''; grow(); busy = true; $('#send').disabled = true;
   showThread(); addUser(text); const ai = addAI(''); toBottom(); setMode('think'); audio.pause();
-  if (exam){ const r = await api('/api/exam/answer', {exam_id: exam.id, index: exam.i, answer: text});
-    exam = r.next == null ? null : {id: r.exam_id, i: r.next}; ai.dataset.raw = r.reply; ai.querySelector('.body').innerHTML = md(r.reply); cardsFix(ai, r.reply);
-    busy = false; setMode('idle'); if (voiceOn) play(r.voice); toBottom(); return; }
+  if (exam){ try { const r = await api('/api/exam/answer', {exam_id: exam.id, index: exam.i, answer: text});
+      exam = r.next == null ? null : {id: r.exam_id, i: r.next}; ai.dataset.raw = r.reply; ai.querySelector('.body').innerHTML = md(r.reply); cardsFix(ai, r.reply);
+      if (voiceOn) play(r.voice); }
+    catch (e){ exam = null; broken(ai, text, ''); }          // 03.12 fresh: ошибка не оставляет окно «занятым» навсегда
+    finally { busy = false; setMode('idle'); stopShow(); $('#send').disabled = !$('#input').value.trim(); toBottom(); }
+    return; }
   let raw = '', finished = false, used = '';
   try {
   ctl = new AbortController(); stopShow();
@@ -512,11 +524,11 @@ async function send(text){
       const ev = JSON.parse(line.slice(6));
       if (ev.chat_id && !chatId) chatId = ev.chat_id;
       if (ev.title) $('#ttl').textContent = ev.title;
-      if (ev.status && !raw){ ai.querySelector('.body').innerHTML = `<span class="status">${ev.status} <b>${ev.secs} с</b></span><span class="caret"></span>`; toBottom(); }
+      if (ev.status && !raw){ ai.querySelector('.body').innerHTML = `<span class="status">${esc(ev.status)} <b>${esc(ev.secs)} с</b></span><span class="caret"></span>`; toBottom(); }
       if (ev.model) used = ev.model;
       if (ev.delta){ raw += ev.delta; ai.querySelector('.body').innerHTML = md(raw) + '<span class="caret"></span>'; toBottom(); }
       if (ev.done){ const m = raw.match(/^\[exam:(\d+)\]\s*/); if (m){ exam = {id: m[1], i: 0}; raw = raw.slice(m[0].length); }
-        ai.dataset.raw = raw; ai.querySelector('.body').innerHTML = md(raw) + (used ? `<span class="mdl">${modelName(used)}</span>` : ''); cardsFix(ai, raw); if (ev.voice) play(ev.voice); if (ev.project){ curProj = ev.project; loadChats(); } finished = true; }
+        ai.dataset.raw = raw; ai.querySelector('.body').innerHTML = md(raw) + (used ? `<span class="mdl">${esc(modelName(used))}</span>` : ''); cardsFix(ai, raw); if (ev.voice) play(ev.voice); if (ev.project){ curProj = ev.project; loadChats(); } finished = true; }
     }
   }
   } catch(e){ /* обрыв связи — покажем кнопку повтора ниже */ }
@@ -547,9 +559,18 @@ audio.addEventListener('ended', () => setMode('idle'));
 function play(v){ if (!v) return; wireAudio(); env = v.envelope; envStep = v.step; audio.src = v.url + '?t=' + Date.now();
   audio.play().then(() => { setMode('speak'); api('/api/pulse', {id: v.id}); }).catch(() => setMode('idle')); }
 async function speakText(text){ const r = await api('/api/speak', {text}); play(r.voice); }
-let rec = null, chunks = [];
+let rec = null, chunks = [], micStarting = false, micStopWanted = false;
+function micError(e){   // 03.12 fresh: понятная причина вместо одной фразы на все случаи
+  const n = e && e.name;
+  if (!window.isSecureContext || !navigator.mediaDevices) return 'Браузер закрыл микрофон: откройте окно по адресу http://127.0.0.1:' + (location.port || 7777) + ' (не по IP).';
+  if (n === 'NotAllowedError' || n === 'SecurityError') return 'Микрофон запрещён для этой страницы: значок замка/камеры в адресной строке → Микрофон → Разрешить. На Mac ещё: Системные настройки → Конфиденциальность → Микрофон → ваш браузер.';
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'Микрофон не найден: подключите микрофон или выберите его в Системных настройках → Звук → Вход.';
+  if (n === 'NotReadableError' || n === 'AbortError') return 'Микрофон занят другой программой (созвон, запись). Закройте её и попробуйте снова.';
+  return 'Не получилось включить микрофон: ' + (e && e.message || e);
+}
 async function micStart(){
-  if (rec) return;
+  if (rec || micStarting) return;
+  micStarting = true; micStopWanted = false;
   try { const stream = await navigator.mediaDevices.getUserMedia({audio:true});
     rec = new MediaRecorder(stream); chunks = [];
     let ac = null; try { ac = new AudioContext(); const an = ac.createAnalyser(); an.fftSize = 512; ac.createMediaStreamSource(stream).connect(an);
@@ -558,15 +579,20 @@ async function micStart(){
     rec.onstop = async () => { stream.getTracks().forEach(t => t.stop()); micLvl = null; if (ac) ac.close();
       const fd = new FormData(); fd.append('file', new Blob(chunks, {type: rec.mimeType}), 'voice.webm');
       rec = null; $('#mic').classList.remove('rec'); setMode('think');
-      const r = await api('/api/transcribe', fd, true); setMode('idle');
-      if (r.text){ voiceOn = true; $('#voiceBtn').classList.add('on'); send(r.text); } };
+      let r = {};
+      try { r = await api('/api/transcribe', fd, true); }
+      catch (e){ $('#input').placeholder = 'Не расслышал — сервер распознавания не ответил. Попробуйте ещё раз или напишите.'; }
+      finally { setMode('idle'); }
+      if (r && r.text){ voiceOn = true; $('#voiceBtn').classList.add('on'); send(r.text); } };
     rec.start(); $('#mic').classList.add('rec'); setMode('listen'); audio.pause();
-  } catch(e){ alert('Нет доступа к микрофону. Откройте http://127.0.0.1:7777 в Safari или Chrome и разрешите микрофон.'); }
+    if (micStopWanted) setTimeout(micStop, 300);     // пробел отпустили, пока браузер включал микрофон
+  } catch(e){ rec = null; alert(micError(e)); }
+  finally { micStarting = false; }
 }
-const micStop = () => rec && rec.state === 'recording' && rec.stop();
+const micStop = () => { if (micStarting && !rec) { micStopWanted = true; return; } rec && rec.state === 'recording' && rec.stop(); };
 $('#mic').onclick = () => rec ? micStop() : micStart();
 addEventListener('keydown', e => { if (e.code === 'Space' && !['TEXTAREA','INPUT'].includes(document.activeElement.tagName) && !e.repeat){ e.preventDefault(); micStart(); } });
-addEventListener('keyup', e => { if (e.code === 'Space' && rec) micStop(); });
+addEventListener('keyup', e => { if (e.code === 'Space' && (rec || micStarting)) micStop(); });
 let projects = [], curProj = localStorage.getItem('altron_proj') || 'general';
 const openSet = new Set(JSON.parse(localStorage.getItem('altron_open') || '["general"]'));
 const saveOpen = () => localStorage.setItem('altron_open', JSON.stringify([...openSet]));
@@ -654,7 +680,7 @@ function growBrain(s){
 }
 async function status(){ const s = await api('/api/status').catch(() => null); if (!s) return; growBrain(s); if (s.owner && !window.OWNER){ window.OWNER = s.owner; $('#ownName').textContent = s.owner; $('#ownAva').textContent = s.owner[0].toUpperCase(); const h = new Date().getHours(); $('#hello').textContent = (h < 5 ? 'Доброй ночи' : h < 12 ? 'Доброе утро' : h < 18 ? 'Добрый день' : 'Добрый вечер') + ', ' + s.owner; }
   if ($('#plan')) $('#plan').textContent = (s.smart ? 'Умный режим' : 'Офлайн-режим');
-  $('#status').innerHTML = `<b>${s.model}</b> · ${s.smart ? 'умный' : 'офлайн'}<br>бат ${s.battery ?? '—'}%${s.charging ? '⚡' : ''} · цп ${Math.round(s.cpu)}% · озу ${Math.round(s.mem)}%<br>mac ${s.disk_free}Г · hdd ${s.ext_free ?? '—'}Г · знаний ${s.notes}`;
+  $('#status').innerHTML = `<b>${esc(s.model)}</b> · ${s.smart ? 'умный' : 'офлайн'}<br>бат ${s.battery ?? '—'}%${s.charging ? '⚡' : ''} · цп ${Math.round(s.cpu)}% · озу ${Math.round(s.mem)}%<br>mac ${s.disk_free}Г · hdd ${s.ext_free ?? '—'}Г · знаний ${s.notes}`;
   $('#modeBtn').textContent = s.smart ? 'Умный' : 'Офлайн'; $('#modeBtn').classList.toggle('on', s.smart); $('#setSmart').checked = s.smart; $('#setKbd').checked = s.keyboard; }
 $('#modeBtn').onclick = async () => { await api('/api/settings', {smart: !$('#modeBtn').classList.contains('on')}); status(); };
 $('#setSmart').onchange = e => api('/api/settings', {smart: e.target.checked}).then(status);
@@ -739,15 +765,21 @@ async function agentPoll(){
 
 // ---------- слух Альтрона (mic_off) ----------
 async function hear(set){ const r = set === undefined ? await api('/api/mic') : await api('/api/mic', {on: set});
-  $('#hearBtn').classList.toggle('on', r.on); $('#hearBtn span').textContent = r.on ? 'Слух вкл' : 'Слух выкл';
+  $('#hearBtn').classList.toggle('on', r.on); $('#hearBtn').classList.toggle('off', !r.on); $('#hearBtn span').textContent = r.on ? 'Микрофон вкл' : 'Микрофон выкл';
   $('#hearBtn').title = r.on ? 'Альтрон слушает микрофон Mac. Нажмите, чтобы выключить' : 'Слух выключен. Нажмите, чтобы Альтрон снова слушал'; return r.on; }
-$('#hearBtn').onclick = async () => hear(!$('#hearBtn').classList.contains('on'));
-hear().catch(() => {});
+let hearClickT = 0;
+$('#hearBtn').onclick = async () => { hearClickT = Date.now(); const want = !$('#hearBtn').classList.contains('on');
+  $('#hearBtn').classList.toggle('on', want); $('#hearBtn').classList.toggle('off', !want);   // сразу, без ожидания сервера
+  try { await hear(want); } catch(e){ hear().catch(() => {}); } hearClickT = Date.now(); };
+hear().catch(() => {}); setInterval(() => { if (Date.now() - hearClickT > 6000) hear().catch(() => {}); }, 5000);   // опрос не перебивает свежий клик
 if (localStorage.getItem('altron_term')) setTimeout(() => termShow(true), 300);
 status(); setInterval(status, 20000); loadChats();
 const h = new Date().getHours();
 $('#hello').textContent = (h < 5 ? 'Доброй ночи' : h < 12 ? 'Доброе утро' : h < 18 ? 'Добрый день' : 'Добрый вечер') + (window.OWNER ? ', ' + window.OWNER : '');
 if (innerWidth < 860) $('#side').classList.add('hide');
+// 03.12 fresh: на узком экране боковая панель закрывается после выбора чата и по нажатию мимо неё
+document.addEventListener('click', e => { if (innerWidth >= 860 || $('#side').classList.contains('hide') || e.target.closest('#toggle')) return;
+  const inSide = e.target.closest('#side'); if (!inSide || e.target.closest('[data-id], .newchat, .chat, .item')) setTimeout(() => $('#side').classList.add('hide'), 0); });
 
 // ---------- сцены: голос открывает отчёт во весь экран (ставит core/yt_dash.open_page) ----------
 { let sceneId = Date.now()/1000, sceneT = null;

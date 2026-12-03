@@ -478,6 +478,23 @@ OPENAI_KEY = A.ROOT / "config" / "openai.key"
 OPENAI_MODELS = ["gpt-6-luna", "gpt-5-mini"]   # платные, с баланса OpenAI
 ANTHROPIC_URL = "https://api.anthropic.com/v1"   # 01.12: Claude (OpenAI-совместимый вход), платно
 ANTHROPIC_KEY = A.ROOT / "config" / "anthropic.key"
+
+
+def _has(p: Path) -> bool:
+    """03.12 fresh: ключ есть = файл не пустой (пустой файл давал «Illegal header value b'Bearer '»)."""
+    try:
+        return p.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _anth() -> bool:
+    """03.12 fresh: ключ Anthropic — config/anthropic.key, папка ключей (api_dir) или ANTHROPIC_API_KEY (claude_fast.key)."""
+    try:
+        import claude_fast
+        return bool(claude_fast.key())
+    except Exception:  # noqa: BLE001
+        return _has(ANTHROPIC_KEY)
 ANTHROPIC_MODELS = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
 FREE_PICK = ["auto", "qwen3.5-397b", "nemotron-3-ultra-550b", "gpt-oss-120b", "qwen3.6-27b", "llama-3.3-70b",
              "mistral-small-3.2-24b", "nemotron-3.5-lightning", "gemma-4-31b-heretic"]
@@ -499,17 +516,17 @@ def _ollama_models() -> list[str]:
 def models():
     """Модели для выбора в чате: облако Groq, бесплатные облачные (FreeLLMAPI), локальные (Ollama)."""
     groups = [{"name": "Авто", "items": [{"id": "auto", "label": "Авто (самое быстрое)"}]}]
-    if (A.ROOT / (A.CFG.get("groq") or {}).get("key_file", "config/groq.key")).exists():
+    if _has(A.ROOT / (A.CFG.get("groq") or {}).get("key_file", "config/groq.key")):
         groups.append({"name": "Groq — самые быстрые", "items": [{"id": f"groq:{x}", "label": x.split("/")[-1]} for x in GROQ_MODELS]})
-    if GEMINI_KEY.exists():
+    if _has(GEMINI_KEY):
         groups.append({"name": "Google Gemini", "items": [{"id": f"gemini:{x}", "label": x} for x in GEMINI_MODELS]})
-    if ANTHROPIC_KEY.exists():
+    if _anth():
         groups.append({"name": "Claude (платно)", "items": [{"id": f"anthropic:{x}", "label": x} for x in ANTHROPIC_MODELS]})
-    if OPENAI_KEY.exists():
+    if _has(OPENAI_KEY):
         groups.append({"name": "OpenAI (платно)", "items": [{"id": f"openai:{x}", "label": x} for x in OPENAI_MODELS]})
-    if OPENROUTER_KEY.exists():
+    if _has(OPENROUTER_KEY):
         groups.append({"name": "OpenRouter (бесплатные)", "items": [{"id": f"openrouter:{x}", "label": x.split("/")[-1].replace(":free", "")} for x in OPENROUTER_MODELS]})
-    if (A.ROOT / A.CFG["smart"]["key_file"]).exists():
+    if _has(A.ROOT / A.CFG["smart"]["key_file"]):
         groups.append({"name": "Бесплатные облачные", "items": [{"id": f"free:{x}", "label": x} for x in FREE_PICK]})
     local = _ollama_models()
     if local:
@@ -539,20 +556,20 @@ def model_chain(choice: str, text: str = "") -> list[tuple[str, str]]:
         return [local]
     gq = A.CFG.get("groq") or {}
     auto = []
-    if A.STATE["smart"] and ANTHROPIC_KEY.exists():
+    if A.STATE["smart"] and _anth():
         # 03.12 (хозяин: «сразу на Anthropic»): Claude Haiku первым — родной API, первое слово ~1,2 с стабильно,
         # без минутного лимита Groq (Groq бесплатный часто 429 → +1–3 с). Groq — запасной.
         auto.append(("anthropic", ANTHROPIC_MODELS[0]))
-    if A.STATE["smart"] and gq and (A.ROOT / gq.get("key_file", "config/groq.key")).exists():
+    if A.STATE["smart"] and gq and _has(A.ROOT / gq.get("key_file", "config/groq.key")):
         fast, big = ("groq", "openai/gpt-oss-20b"), ("groq", gq["model"])
         auto += [fast, big] if text and is_simple(text) else [big, fast]   # у 20b свой лимит: при 429 на 120b — сюда
-    if A.STATE["smart"] and GEMINI_KEY.exists():   # 04.12 night: Gemini раньше OpenAI — первое слово ~1 с стабильно (замер)
+    if A.STATE["smart"] and _has(GEMINI_KEY):   # 04.12 night: Gemini раньше OpenAI — первое слово ~1 с стабильно (замер)
         auto.append(("gemini", GEMINI_MODELS[0]))   # свой большой дневной лимит
-    if A.STATE["smart"] and OPENAI_KEY.exists():
+    if A.STATE["smart"] and _has(OPENAI_KEY):
         auto.append(("openai", OPENAI_MODELS[0]))   # Luna: платный, но копеечный запас
-    if A.STATE["smart"] and (A.ROOT / A.CFG["smart"]["key_file"]).exists():
+    if A.STATE["smart"] and _has(A.ROOT / A.CFG["smart"]["key_file"]):
         auto.append(("free", A.CFG["smart"]["model"]))
-    if A.STATE["smart"] and OPENROUTER_KEY.exists():
+    if A.STATE["smart"] and _has(OPENROUTER_KEY):
         auto.append(("openrouter", OPENROUTER_MODELS[0]))   # ~50 запросов в день — последний облачный запасной
     import offline_gate
     if offline_gate.allowed():
@@ -663,6 +680,7 @@ def stream_from(kind: str, model: str, msgs: list[dict], budget: int = 1200):
     yield from gen
 
 
+DUP_AFTER = 5.0     # 03.12 brain: повтор того же Claude — только после 5 с без первого слова
 HEDGE_AFTER = 0.8   # 04.12 night: Claude молчит дольше — параллельно запасная (Gemini ~1–1,4 с) → первое слово ≤ ~2,2 с
 
 
@@ -700,10 +718,18 @@ def chat_stream(choice: str, text: str, msgs: list[dict], budget: int, info: dic
     # первый запасной — Gemini (стабильно ~1 с; бесплатный Groq ночью почти всегда 429 и занимал место запасного)
     hedge = hedge[:1] + sorted(hedge[1:], key=lambda x: x[0] != "gemini")
     chain = hedge + [x for x in chain if x not in hedge]
+    dup = len(hedge) == 1 and hedge[0][0] == "anthropic"
+    if dup:
+        # 03.12 fresh/brain: у новичка только ключ Anthropic — Claude иногда молчит 6–12 с. Повтор того же запроса
+        # только при настоящем зависании (DUP_AFTER с без слова) и с отменой первого — вход не оплачивается дважды зря.
+        chain.insert(1, hedge[0])
+        hedge = [hedge[0], hedge[0]]
 
     def race(mm: list[dict]):
-        return claude_fast.race([(f"{k}:{md}", (lambda k=k, md=md: _guard(k, md, mm, budget))) for k, md in chain],
-                                hedge_after=HEDGE_AFTER, hedge_max=len(hedge), info=info)
+        makers = [(f"{k}:{md}", (lambda k=k, md=md: _guard(k, md, mm, budget))) for k, md in chain]
+        if dup:
+            makers[1] = (*makers[1], {"after": DUP_AFTER, "cancel_prev": True})
+        return claude_fast.race(makers, hedge_after=HEDGE_AFTER, hedge_max=len(hedge), info=info)
     return live_tools.searching(race, msgs)
 
 
@@ -848,11 +874,36 @@ def send(m: Send):
                 pass
             yield finish(buf.strip(), info.get("won") or "auto")
             return
-        err = "Мозг недоступен: ни одна модель не ответила."
+        err = A.brain_down_text()
         yield ev({"delta": err})
         yield finish(err)
 
-    return StreamingResponse(stream(), media_type="text/event-stream")
+    def kept():
+        """03.12 fresh: «Стоп» или закрытая вкладка обрывают поток — вопрос и начатый ответ всё равно сохраняются в чате."""
+        part, done = "", False
+        try:
+            save_chat(c)      # вопрос — в чат сразу: обрыв (Стоп, закрытая вкладка, перезапуск) его не потеряет
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            for chunk in stream():
+                if '"done": true' in chunk:
+                    done = True
+                elif '"delta"' in chunk:
+                    try:
+                        part += json.loads(chunk[6:]).get("delta", "")
+                    except ValueError:
+                        pass
+                yield chunk
+        finally:
+            if not done:
+                try:
+                    c["messages"].append({"role": "assistant", "content": (part.strip() + "\n\n" if part.strip() else "")
+                                          + "_(остановлено)_", "t": time.time(), "model": "stopped"})
+                    save_chat(c)
+                except Exception:  # noqa: BLE001
+                    pass
+    return StreamingResponse(kept(), media_type="text/event-stream")
 
 
 class CleanReq(BaseModel):
@@ -1135,8 +1186,11 @@ def warm_brain() -> None:
     """Подгрузить модель в память заранее, чтобы первый ответ был быстрее."""
     import httpx
     gq = A.CFG.get("groq") or {}
-    if A.STATE["smart"] and (A.ROOT / gq.get("key_file", "config/groq.key")).exists():
+    if A.STATE["smart"] and _has(A.ROOT / gq.get("key_file", "config/groq.key")):
         return   # онлайн отвечает Groq: не держим 5,5 ГБ локальной модели в памяти (голосу нужна RAM)
+    import offline_gate   # 03.12 brain: днём при облаке (Claude и др.) qwen3:8b не грузим — на 8 ГБ это половина памяти
+    if not offline_gate.allowed() or (A.STATE["smart"] and offline_gate.has_cloud()):
+        return
     try:
         httpx.post("http://127.0.0.1:11434/api/generate",
                    json={"model": A.CFG["brain"]["model"], "keep_alive": "10m"}, timeout=1800)
@@ -1146,9 +1200,17 @@ def warm_brain() -> None:
 
 if __name__ == "__main__":
     A.log("ui_start")
+    try:   # 03.12 fresh: сторож шлёт SIGUSR1 перед перезапуском — стек всех потоков в лог (почему окно зависло)
+        import faulthandler
+        import signal
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
+    except Exception:  # noqa: BLE001
+        pass
     import netwatch
     netwatch.start(lambda m: A.log("netwatch", msg=m))
     threading.Thread(target=warm_brain, daemon=True).start()
+    if _anth():   # 03.12 fresh: TLS к Claude заранее — первое слово первого вопроса без +0,3–0,6 с
+        threading.Thread(target=lambda: __import__("claude_fast").prewarm(), daemon=True).start()
     __import__("yt_dash").start_bg()   # снимки YouTube раз в 30 мин для /dashboard
     __import__("live_tools").warm()    # 03.12 release: погода родного города и курс — тёплые, ответ без ожидания сети
     # По SIGTERM дождаться конца текущих ответов (до 20 с), не обрывать их.

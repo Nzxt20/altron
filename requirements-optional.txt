@@ -1,0 +1,5 @@
+# По желанию — Альтрон работает и без них (функция просто скажет, что пакета нет).
+# Поставить: venv/bin/python -m pip install -r requirements-optional.txt
+sentence-transformers   # точнее поиск по своим документам (docs_rag: переранжирование)
+pyarrow                 # выгрузка датасетов кода в parquet (core/code_data.py)
+discord.py[voice]       # озвучка ответов в голосовом канале Discord (нужен config/discord.token)

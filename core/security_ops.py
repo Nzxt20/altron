@@ -487,12 +487,37 @@ def permissions_text() -> str:
 LOCAL_HOST = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$", re.I)
 
 
+# Своё расширение Chrome: ID закреплён публичным ключом в extension/manifest.json ("key") — у всех один.
+# Другие свои (Firefox/Safari, своя сборка): extension_ids в config.yaml или ALTRON_EXTENSION_IDS (через запятую).
+EXT_ID = "mhpjadijijjmekfkcfdijmabenljimgi"
+EXT_ORIGIN = re.compile(r"^(chrome-extension|moz-extension|safari-web-extension)://([A-Za-z0-9._-]+)/?$")
+
+
+def extension_ids() -> set[str]:
+    ids = {EXT_ID} | {x.strip() for x in os.environ.get("ALTRON_EXTENSION_IDS", "").split(",") if x.strip()}
+    try:
+        import yaml
+        cfg = yaml.safe_load((Path(__file__).resolve().parent.parent / "config" / "config.yaml").read_text(encoding="utf-8")) or {}
+        ids |= {str(x).strip() for x in (cfg.get("extension_ids") or []) if str(x).strip()}
+    except Exception:  # noqa: BLE001
+        pass
+    return ids
+
+
 def origin_ok(origin: str | None, host: str | None = None) -> bool:
-    """Запрос к локальному серверу Альтрона: чужие сайты (CSRF) и DNS-rebinding не проходят."""
+    """Запрос к локальному серверу Альтрона: чужие сайты (CSRF), чужие расширения и DNS-rebinding не проходят."""
     if host and not LOCAL_HOST.match(host.strip()):
         return False
-    if not origin or origin in ("null",) or origin.startswith(("file://", "app://", "tauri://", "vscode-webview://")):
-        return True
+    if not origin:
+        return True           # curl, свои скрипты, Альтрон сам себе (браузер Origin на POST шлёт всегда)
+    o = origin.strip()
+    m = EXT_ORIGIN.match(o)
+    if m:                     # 04.12 fresh: только своё расширение — любое другое получило бы API и терминал
+        return m.group(2) in extension_ids()
+    if o == "null" or "://" in o and not o.startswith(("http://", "https://")):
+        return False          # «null» (sandbox-iframe), file://, app://, webview — не наше окно
+    if o.strip() == "null" or o.startswith("file://"):
+        return False          # 03.12 fresh: «null» шлют sandbox-iframe и чужие файлы — это не наше окно (CSRF)
     m = re.match(r"^https?://([^/]+)$", origin.strip())
     return bool(m and LOCAL_HOST.match(m.group(1)))
 
@@ -597,8 +622,15 @@ def vuln_text() -> str:
 # =====================================================================
 # Оповещения и ночной аудит
 # =====================================================================
+_QUIET = False      # True на время selftest(): без уведомлений macOS
+
+
 def alert(text: str) -> None:
     """Уведомление macOS (аргумент отдельно от скрипта) + журнал."""
+    if _QUIET or os.environ.get("ALTRON_SELFTEST") == "1":
+        # 04.12 00:49: selftest «ловушки паролей» слал хозяину настоящее уведомление — в тестах молчим
+        S._log("security_alert", text=text[:200], test=1)
+        return
     S._log("security_alert", text=text[:200])
     S.osa("display notification (item 1 of argv) with title \"Альтрон: безопасность\"", text[:200])
 
@@ -679,7 +711,8 @@ def handle(text: str, low: str | None = None, state: dict | None = None) -> str 
 
 
 def selftest() -> bool:
-    global AUDIT_LOG, STATE_FILE, POLICY_FILE
+    global AUDIT_LOG, STATE_FILE, POLICY_FILE, _QUIET
+    _QUIET = True
     import tempfile
     old = (AUDIT_LOG, STATE_FILE, POLICY_FILE)
     t = Path(tempfile.mkdtemp())
@@ -702,6 +735,12 @@ def selftest() -> bool:
         ok = ok and not safe_path("/etc/hosts", write=True)[0]
         ok = ok and origin_ok(None, "127.0.0.1:7777") and origin_ok("http://localhost:7777", "localhost:7777")
         ok = ok and not origin_ok("https://evil.com", "127.0.0.1:7777") and not origin_ok(None, "evil.com")
+        ok = ok and not origin_ok("null", "127.0.0.1:7777")
+        ok = ok and origin_ok(f"chrome-extension://{EXT_ID}", "127.0.0.1:7777")          # своё расширение
+        ok = ok and not origin_ok("chrome-extension://aaaabbbbccccddddeeeeffffgggghhhh", "127.0.0.1:7777")   # чужое
+        ok = ok and not origin_ok("moz-extension://1234-5678", "127.0.0.1:7777")
+        ok = ok and not any(origin_ok(x, "127.0.0.1:7777") for x in ("app://x", "tauri://localhost", "vscode-webview://abc",
+                                                                       "file://", "safari-web-extension://evil"))
         ok = ok and mail_authentic("Authentication-Results: mx; dkim=pass header.d=bank.uz; dmarc=pass", "a@bank.uz")[0]
         ok = ok and not mail_authentic("Authentication-Results: mx; dkim=fail", "a@bank.uz")[0]
         c = pair_new("telegram", "123")
@@ -713,4 +752,5 @@ def selftest() -> bool:
         return bool(ok)
     finally:
         AUDIT_LOG, STATE_FILE, POLICY_FILE = old
+        _QUIET = False
         S._TAINT["sources"] = saved

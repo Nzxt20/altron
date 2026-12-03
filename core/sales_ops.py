@@ -157,7 +157,7 @@ def invoice(name: str, item: str, amount: str) -> str:
         amt = int(re.sub(r"\D", "", amount) or 0) * (1_000_000 if "млн" in amount else 1000 if "тыс" in amount else 1) * 100
         link = "https://checkout.paycom.uz/" + base64.b64encode(
             f"m={mid.read_text().strip()};ac.order_id={n};a={amt}".encode()).decode()
-    txt = (f"Счёт №{n} от {time.strftime('%d.%m.%Y')}\nMy Shop, Ташкент, ТЦ «Малика», A15, +000 00 000 00 00\n"
+    txt = (f"Счёт №{n} от {time.strftime('%d.%m.%Y')}\n{OWN.shop_line() or 'Мой магазин'}\n"
            f"Клиент: {name}\nТовар: {item}\nСумма: {amount}\n" + (f"Оплата: {link}\n" if link else "Оплата: в магазине / перевод по реквизитам у продавца\n"))
     f = INVOICES / f"{time.strftime('%F')}-{n}-{re.sub(r'[^\w]+', '_', name)}.txt"
     f.write_text(txt, encoding="utf-8")

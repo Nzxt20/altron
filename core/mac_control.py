@@ -80,9 +80,9 @@ def undo_last() -> str:
 def why(err: str) -> str:
     """Понятная причина отказа macOS."""
     if "-1743" in err or "not authorized" in err.lower() or "не разрешено" in err.lower():
-        return "macOS не разрешила: Настройки → Конфиденциальность → Автоматизация → Altron → включите «System Events»"
+        return "macOS не разрешила: Системные настройки → Конфиденциальность и безопасность → Автоматизация → у Альтрона (или Терминала) включите «System Events»"
     if "-1719" in err or "-25211" in err or "assistive" in err.lower():
-        return "нужен «Универсальный доступ» для Altron.app (Настройки → Конфиденциальность)"
+        return "нужен «Универсальный доступ»: Системные настройки → Конфиденциальность и безопасность → Универсальный доступ → включите Альтрон (или Терминал)"
     return (err.strip().splitlines() or ["неизвестная ошибка"])[-1][:140]
 
 
@@ -93,7 +93,7 @@ DRY = os.environ.get("ALTRON_SELFTEST") == "1"
 # ---------- звук и яркость ----------
 def volume(delta: int | None = None, value: int | None = None) -> str:
     if DRY:
-        return "Громкость 50 (тест)."
+        return f"Громкость {max(0, min(100, value if value is not None else 50 + (delta or 0)))} (тест)."
     got = osa("output volume of (get volume settings)")
     cur = int(got) if got.isdigit() else 50
     v = max(0, min(100, value if value is not None else cur + (delta or 0)))
@@ -206,13 +206,15 @@ def screenshot(name: str = "") -> str:
     if name:   # 03.12: скриншот с именем
         import mac_hands
         return mac_hands.screenshot_named(name)
+    if DRY:   # 03.12 mac: самотест не снимает настоящий экран
+        return "Сделал скриншот (тест), он в папке Изображения → Скриншоты."
     folder = HOME / "Pictures" / "Скриншоты"
     folder.mkdir(parents=True, exist_ok=True)
     f = folder / f"Скриншот {time.strftime('%Y-%m-%d в %H.%M.%S')}.png"
     subprocess.run(["screencapture", "-x", str(f)], check=False)
     if f.exists() and f.stat().st_size > 1000:
         return "Сделал скриншот, он в папке Изображения → Скриншоты."
-    return "Не получилось: дайте Альтрону доступ «Запись экрана» в настройках конфиденциальности."
+    return "Не получилось: нет доступа «Запись экрана». Откройте Системные настройки → Конфиденциальность и безопасность → Запись экрана и включите Альтрон (или Терминал, если запускаете из него), потом перезапустите его."
 
 
 def lock() -> str:

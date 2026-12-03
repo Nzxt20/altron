@@ -1203,6 +1203,12 @@ def wake_check(audio: np.ndarray, r: dict, ack=None) -> tuple[str, str, str, dic
                 return "junk_foreign", text, lang, r, ""
             return "junk", text, lang, r, ""
     m2 = WAKE.search(text)
+    if m2 and CFG.get("wake_first", True):
+        pre = GREET.sub("", text[:m2.start()].strip(" ,.!?—-")).strip(" ,.!?—-")
+        if len(pre.split()) > 1:             # 03.12: имя только в начале фразы, как у Джарвиса
+            A.log("wake_ignored", heard=text[:200], why="name_not_first")
+            log(f"не отвечаю: имя не в начале: {text[:80]}")
+            return "name_not_first", text, r.get("lang"), r, ""
     if m2 and SALOM.match(text[m2.end():]):     # 04.12 night: «Altron, salom» → «Альтрон, Салон» — это привет
         text = text[:m2.end()] + ", салом"
     rest = (text[:m2.start()] + " " + text[m2.end():]) if m2 else text
@@ -1425,6 +1431,11 @@ def main() -> None:
                     A.log("wake_rescued", heard=text[:120], why="dtw", score=round(ws, 3))
                     wake_ack(True)
                     verdict, rest, lang = "wake", "", "ru"
+        if verdict == "junk" and CFG.get("junk_silent", True):
+            # 03.12 хозяин: «как Джарвис — включается только когда зову». Невнятное «…Альтрон…» — молчать,
+            # не переспрашивать (17:39: «Абисс, Санкто, Альтрон» → «Не расслышал, повтори»).
+            log(f"молчу (невнятно): {text[:60]}")
+            continue
         if verdict == "junk":                # бессмыслица после «Альтрон» — коротко переспросить
             if not VO.say_now(VC.pick("repeat_uz" if lang == "uz" else "repeat"), CFG):
                 speak("Не расслышал, повтори.")

@@ -194,6 +194,8 @@ class Send(BaseModel):
     speak: bool = False
     model: str = "auto"      # auto | groq:<id> | free:<id> | local:<id>
     project: str | None = None   # папка-проект нового чата (workspace.py)
+    mode: str | None = None      # 04.12 code-mode: chat | code
+    folder: str | None = None    # 04.12: папка в боковой панели для нового чата
 
 
 def load_chat(cid: str) -> dict:
@@ -201,8 +203,9 @@ def load_chat(cid: str) -> dict:
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {"id": cid, "title": "", "messages": []}
 
 
-def save_chat(c: dict) -> None:
-    c["updated"] = dt.datetime.now().isoformat(timespec="seconds")
+def save_chat(c: dict, touch: bool = True) -> None:
+    if touch or not c.get("updated"):
+        c["updated"] = dt.datetime.now().isoformat(timespec="seconds")
     (CHATS / f"{c['id']}.json").write_text(json.dumps(c, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
@@ -212,7 +215,9 @@ def chats():
     for p in A.real(CHATS.glob("*.json")):
         try:
             c = json.loads(p.read_text(encoding="utf-8"))
-            items.append({"id": c["id"], "title": c.get("title") or "Новый чат", "updated": c.get("updated", "")})
+            items.append({"id": c["id"], "title": c.get("title") or "Новый чат", "updated": c.get("updated", ""),
+                          "parent": c.get("parent"), "pinned": bool(c.get("pinned")), "archived": bool(c.get("archived")),
+                          "mode": c.get("mode") or "chat"})
         except (json.JSONDecodeError, KeyError):
             pass
     return {"chats": sorted(items, key=lambda x: x["updated"], reverse=True)}
@@ -225,8 +230,223 @@ def chat_get(cid: str):
 
 @app.delete("/api/chats/{cid}")
 def chat_delete(cid: str):
-    (CHATS / f"{Path(cid).name}.json").unlink(missing_ok=True)
+    p = CHATS / f"{Path(cid).name}.json"
+    if p.exists():   # 04.12: дочерний чат убираем из списка детей родителя
+        par_id = load_chat(cid).get("parent")
+        if par_id and (CHATS / f"{Path(par_id).name}.json").exists():
+            par = load_chat(par_id)
+            par["children"] = [k for k in par.get("children", []) if k.get("id") != cid]
+            save_chat(par, touch=False)
+    p.unlink(missing_ok=True)
     return {"ok": True}
+
+
+# ---------- 04.12 режим «Код»: закрепить/переименовать/архив, дочерние чаты ----------
+class ChatMeta(BaseModel):
+    title: str | None = None
+    pinned: bool | None = None
+    archived: bool | None = None
+    mode: str | None = None
+    folder: str | None = None   # "" — убрать из папки
+    project: str | None = None  # перенести чат в другой проект-папку
+
+
+def chat_exists(cid: str) -> bool:
+    return (CHATS / f"{Path(cid).name}.json").exists()
+
+
+@app.post("/api/chats/{cid}/meta")
+def chat_meta(cid: str, m: ChatMeta):
+    if not chat_exists(cid):
+        return JSONResponse({"error": "нет такого чата"}, 404)
+    c = load_chat(cid)
+    if m.title is not None and m.title.strip():
+        c["title"] = m.title.strip()[:80]
+    if m.pinned is not None:
+        c["pinned"] = m.pinned
+    if m.mode in ("chat", "code"):
+        c["mode"] = m.mode
+    if m.project:
+        c["project"] = m.project
+    if m.folder is not None:
+        if m.folder:
+            c["folder"] = m.folder
+        else:
+            c.pop("folder", None)
+    if m.archived is not None:
+        c["archived"] = m.archived
+        for k in c.get("children", []):   # архив ветки целиком
+            if chat_exists(k["id"]):
+                kid = load_chat(k["id"])
+                kid["archived"] = m.archived
+                save_chat(kid, touch=False)
+    save_chat(c, touch=False)
+    if c.get("parent") and chat_exists(c["parent"]):
+        par = load_chat(c["parent"])
+        for k in par.get("children", []):
+            if k.get("id") == cid:
+                k["title"] = c["title"]
+        save_chat(par, touch=False)
+    return {"ok": True, "chat": {k: c.get(k) for k in ("id", "title", "pinned", "archived", "mode", "parent")}}
+
+
+def parent_summary(par: dict, limit: int = 1500) -> str:
+    """Короткая сводка родителя для дочернего чата: тема + последние реплики (без вызова модели — мгновенно)."""
+    lines = [f"Тема: {par.get('title') or 'без названия'}"]
+    if par.get("project") and par["project"] != "general":
+        lines.append(f"Папка проекта: {workspace.project_path(par['project'])}")
+    for x in par.get("messages", [])[-6:]:
+        who = "хозяин" if x["role"] == "user" else "Альтрон"
+        t = re.sub(r"\s+", " ", x.get("content", ""))[:260]
+        lines.append(f"{who}: {t}")
+    out = "\n".join(lines)
+    return out[:limit]
+
+
+def child_result(answer: str) -> str:
+    m = re.search(r"(?im)^\s*\**итог\**\s*[:：]\s*(.+)$", answer)
+    return (m.group(1) if m else re.sub(r"\s+", " ", answer))[:400].strip()
+
+
+class ChildReq(BaseModel):
+    task: str = ""
+
+
+@app.post("/api/chats/{cid}/child")
+def chat_child(cid: str, r: ChildReq):
+    """Дочерний чат: видит сводку родителя, работает сам, итог возвращается родителю."""
+    if not chat_exists(cid):
+        return JSONResponse({"error": "нет такого чата"}, 404)
+    par = load_chat(cid)
+    kid_id = f"{int(time.time() * 1000)}"
+    kid = {"id": kid_id, "title": (r.task.strip()[:48] or f"Из «{(par.get('title') or 'чата')[:34]}»"), "messages": [],
+           "parent": cid, "project": par.get("project"), "mode": par.get("mode") or "code",
+           "parent_summary": parent_summary(par)}
+    save_chat(kid)
+    par.setdefault("children", []).append({"id": kid_id, "title": kid["title"], "status": "new", "result": "",
+                                           "t": time.time()})
+    save_chat(par, touch=False)
+    return {"ok": True, "chat": {k: kid[k] for k in ("id", "title", "parent", "project", "mode")}}
+
+
+# ---------- 04.12 папки боковой панели (любая вложенность): папка → подпапки → проекты и чаты ----------
+FOLDERS = A.MEM / "chat_folders.json"
+
+
+def folders_load() -> dict:
+    try:
+        d = json.loads(FOLDERS.read_text(encoding="utf-8"))
+        return {"folders": d.get("folders", []), "projects": d.get("projects", {})}
+    except (OSError, json.JSONDecodeError):
+        return {"folders": [], "projects": {}}
+
+
+def folders_save(d: dict) -> None:
+    FOLDERS.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+@app.get("/api/folders")
+def folders_get():
+    return folders_load()
+
+
+class FolderReq(BaseModel):
+    name: str | None = None
+    parent: str | None = None   # "" — в корень
+
+
+@app.post("/api/folders")
+def folder_new(r: FolderReq):
+    d = folders_load()
+    f = {"id": f"f{int(time.time() * 1000)}", "name": (r.name or "Новая папка").strip()[:60] or "Новая папка",
+         "parent": r.parent or None}
+    d["folders"].append(f)
+    folders_save(d)
+    return {"ok": True, "folder": f}
+
+
+@app.post("/api/folders/{fid}")
+def folder_edit(fid: str, r: FolderReq):
+    d = folders_load()
+    f = next((x for x in d["folders"] if x["id"] == fid), None)
+    if not f:
+        return JSONResponse({"error": "нет такой папки"}, 404)
+    if r.name is not None and r.name.strip():
+        f["name"] = r.name.strip()[:60]
+    if r.parent is not None:
+        par, up = r.parent or None, {x["id"]: x.get("parent") for x in d["folders"]}
+        cur = par
+        while cur:   # нельзя положить папку саму в себя или в свою подпапку
+            if cur == fid:
+                return JSONResponse({"error": "нельзя положить папку внутрь самой себя"}, 400)
+            cur = up.get(cur)
+        f["parent"] = par
+    folders_save(d)
+    return {"ok": True, "folder": f}
+
+
+@app.delete("/api/folders/{fid}")
+def folder_delete(fid: str):
+    """Удалить папку: её подпапки, проекты и чаты переезжают на уровень выше (ничего не теряется)."""
+    d = folders_load()
+    f = next((x for x in d["folders"] if x["id"] == fid), None)
+    if not f:
+        return {"ok": True}
+    up = f.get("parent")
+    d["folders"] = [x for x in d["folders"] if x["id"] != fid]
+    for x in d["folders"]:
+        if x.get("parent") == fid:
+            x["parent"] = up
+    d["projects"] = {k: (up if v == fid else v) for k, v in d["projects"].items() if (up if v == fid else v)}
+    folders_save(d)
+    for p in A.real(CHATS.glob("*.json")):
+        try:
+            c = json.loads(p.read_text(encoding="utf-8"))
+            if c.get("folder") == fid:
+                if up:
+                    c["folder"] = up
+                else:
+                    c.pop("folder", None)
+                save_chat(c, touch=False)
+        except (OSError, json.JSONDecodeError, KeyError):
+            pass
+    return {"ok": True}
+
+
+class PlaceReq(BaseModel):
+    project: str
+    folder: str = ""
+
+
+@app.post("/api/folder-place")
+def folder_place_project(r: PlaceReq):
+    d = folders_load()
+    if r.folder:
+        d["projects"][r.project] = r.folder
+    else:
+        d["projects"].pop(r.project, None)
+    folders_save(d)
+    return {"ok": True}
+
+
+@app.post("/api/chats/{cid}/report")
+def chat_report(cid: str):
+    """Отдать итог дочернего чата родителю: сообщение в ленте родителя (его увидит и мозг)."""
+    kid = load_chat(cid)
+    par_id = kid.get("parent")
+    if not par_id or not chat_exists(par_id):
+        return JSONResponse({"error": "у чата нет родителя"}, 400)
+    last = next((x["content"] for x in reversed(kid["messages"]) if x["role"] == "assistant"), "")
+    if not last:
+        return JSONResponse({"error": "дочерний чат ещё ничего не сделал"}, 400)
+    par = load_chat(par_id)
+    par["messages"].append({"role": "assistant", "kind": "child", "child": cid, "t": time.time(),
+                            "content": f"**Итог дочернего чата «{kid['title']}»:** {child_result(last)}"})
+    for k in par.get("children", []):
+        if k.get("id") == cid:
+            k.update(status="reported", result=child_result(last))
+    save_chat(par)
+    return {"ok": True, "parent": par_id}
 
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout  # noqa: E402
@@ -319,15 +539,17 @@ def model_chain(choice: str, text: str = "") -> list[tuple[str, str]]:
         return [local]
     gq = A.CFG.get("groq") or {}
     auto = []
+    if A.STATE["smart"] and ANTHROPIC_KEY.exists():
+        # 03.12 (хозяин: «сразу на Anthropic»): Claude Haiku первым — родной API, первое слово ~1,2 с стабильно,
+        # без минутного лимита Groq (Groq бесплатный часто 429 → +1–3 с). Groq — запасной.
+        auto.append(("anthropic", ANTHROPIC_MODELS[0]))
     if A.STATE["smart"] and gq and (A.ROOT / gq.get("key_file", "config/groq.key")).exists():
         fast, big = ("groq", "openai/gpt-oss-20b"), ("groq", gq["model"])
         auto += [fast, big] if text and is_simple(text) else [big, fast]   # у 20b свой лимит: при 429 на 120b — сюда
-    if A.STATE["smart"] and ANTHROPIC_KEY.exists():
-        auto.append(("anthropic", ANTHROPIC_MODELS[0]))   # Haiku: быстрый и умный запас после Groq (~0,7 с)
+    if A.STATE["smart"] and GEMINI_KEY.exists():   # 04.12 night: Gemini раньше OpenAI — первое слово ~1 с стабильно (замер)
+        auto.append(("gemini", GEMINI_MODELS[0]))   # свой большой дневной лимит
     if A.STATE["smart"] and OPENAI_KEY.exists():
-        auto.append(("openai", OPENAI_MODELS[0]))   # Luna: платный, но копеечный запас сразу после Groq
-    if A.STATE["smart"] and GEMINI_KEY.exists():
-        auto.append(("gemini", GEMINI_MODELS[0]))   # свой большой дневной лимит, ~2 с
+        auto.append(("openai", OPENAI_MODELS[0]))   # Luna: платный, но копеечный запас
     if A.STATE["smart"] and (A.ROOT / A.CFG["smart"]["key_file"]).exists():
         auto.append(("free", A.CFG["smart"]["model"]))
     if A.STATE["smart"] and OPENROUTER_KEY.exists():
@@ -374,13 +596,20 @@ def _stream_raw(kind: str, model: str, msgs: list[dict], budget: int = 1200):
         body = {"model": model, "messages": msgs, "stream": True, "max_completion_tokens": budget + 300,
                 "reasoning_effort": "low"}
         timeout = 30
-    elif kind == "anthropic":
+    elif kind == "anthropic":   # 03.12: родной API (/v1/messages) — первое слово ~1,2 с против 1,2–3,6 с у совместимого входа
+        import claude_fast
+        try:
+            yield from claude_fast.stream(msgs, model, budget + 300)
+        except claude_fast.Busy as e:
+            GROQ_BUSY[model] = time.time() + (60 if e.status in (429, 529) else 1800)
+            raise
+        return
         url, key = ANTHROPIC_URL, ANTHROPIC_KEY.read_text().strip()
         body = {"model": model, "messages": msgs, "stream": True, "max_tokens": budget + 300}   # без temperature (400)
         timeout = 60
     elif kind == "gemini":
         url, key = GEMINI_URL, GEMINI_KEY.read_text().strip()
-        body = {"model": model, "messages": msgs, "stream": True, "max_tokens": budget, "temperature": 0.4}
+        body = {"model": model, "messages": __import__("claude_fast").gemini_fold(msgs), "stream": True, "max_tokens": budget, "temperature": 0.4}
         timeout = 30
     else:
         sc = A.CFG["smart"]
@@ -413,10 +642,15 @@ def stream_from(kind: str, model: str, msgs: list[dict], budget: int = 1200):
     начало придерживаем; если это черновик — берём итог из него, а без итога — ошибка, и цепочка
     переходит к следующей модели (хозяин черновик не видит, в обучающие данные он не попадает)."""
     gen = _stream_raw(kind, model, msgs, budget)
+    if kind == "anthropic":   # 04.12 night: Claude черновиков не шлёт — не держать первые 160 знаков (+0,4–0,6 с)
+        yield from gen
+        return
     head = ""
     for d in gen:
         head += d
-        if len(head) >= 160 or "\n\n" in head:
+        # 04.12 night: было «ждём 160 знаков» (+0,3–2 с к первому слову). Черновик узнаётся по первым словам:
+        # 40 знаков без признаков черновика — отдаём сразу.
+        if len(head) >= 160 or "\n\n" in head or (len(head.strip()) >= 40 and not A.DRAFT_RE.match(head)):
             break
     if A.DRAFT_RE.match(head):
         clean = A.undraft(head + "".join(gen))
@@ -427,6 +661,50 @@ def stream_from(kind: str, model: str, msgs: list[dict], budget: int = 1200):
     if head:
         yield head
     yield from gen
+
+
+HEDGE_AFTER = 0.8   # 04.12 night: Claude молчит дольше — параллельно запасная (Gemini ~1–1,4 с) → первое слово ≤ ~2,2 с
+
+
+def _guard(kind: str, model: str, mm: list[dict], budget: int):
+    """Поток одной модели; ошибка — в лог, лимит Groq/FreeLLMAPI — пауза, и дальше (гонка возьмёт следующую)."""
+    try:
+        yield from stream_from(kind, model, mm, budget)
+    except Exception as e:  # noqa: BLE001
+        A.log("model_fallback", model=f"{kind}:{model}", reason=str(e)[:200])
+        resp = getattr(e, "response", None)
+        if kind == "groq" and resp is not None and resp.status_code == 429:
+            try:
+                wait = float(resp.headers.get("retry-after") or 30)
+            except ValueError:
+                wait = 30
+            GROQ_BUSY[model] = time.time() + min(max(wait, 60), 3600)   # 03.12 release: было ≥10 с
+        elif kind == "free":   # 03.12 release: FreeLLMAPI 429/502 «All models exhausted» — 5 мин не спрашивать
+            GROQ_BUSY[model] = time.time() + 300
+        elif kind == "gemini" and resp is not None and resp.status_code in (429, 503):   # 04.12 night: лимит в минуту
+            GROQ_BUSY[model] = time.time() + 60
+        raise
+
+
+def chat_stream(choice: str, text: str, msgs: list[dict], budget: int, info: dict | None = None):
+    """04.12 night (хозяин: «думает 3–5 с — сразу на Anthropic/следующую»): гонка за первое слово.
+    Claude первым; молчит HEDGE_AFTER с — параллельно следующая (Groq, если не на лимите, иначе Gemini);
+    429/529/ошибка — следующая сразу. Кто первым дал слово, тот и отвечает (claude_fast.race).
+    info["won"] — «kind:model» победителя. Все упали — исключение."""
+    import claude_fast
+    import live_tools
+    info = info if info is not None else {}
+    now = time.time()
+    chain = [(k, md) for k, md in model_chain(choice, text) if GROQ_BUSY.get(md, 0) <= now]
+    hedge = [x for x in chain if x[0] not in ("local", "free")]   # по таймеру — только быстрые облачные
+    # первый запасной — Gemini (стабильно ~1 с; бесплатный Groq ночью почти всегда 429 и занимал место запасного)
+    hedge = hedge[:1] + sorted(hedge[1:], key=lambda x: x[0] != "gemini")
+    chain = hedge + [x for x in chain if x not in hedge]
+
+    def race(mm: list[dict]):
+        return claude_fast.race([(f"{k}:{md}", (lambda k=k, md=md: _guard(k, md, mm, budget))) for k, md in chain],
+                                hedge_after=HEDGE_AFTER, hedge_max=len(hedge), info=info)
+    return live_tools.searching(race, msgs)
 
 
 def learn_sample(user: str, answer: str, model: str) -> None:
@@ -450,6 +728,10 @@ def send(m: Send):
     c = load_chat(cid)
     if m.project and not c.get("project"):
         c["project"] = m.project
+    if m.folder and not c.get("folder") and not c["messages"]:
+        c["folder"] = m.folder
+    if m.mode in ("chat", "code"):
+        c["mode"] = m.mode
     text = m.text.strip()
     history = [{"role": x["role"], "content": x["content"]} for x in c["messages"]]
     c["messages"].append({"role": "user", "content": text, "t": time.time()})
@@ -465,6 +747,15 @@ def send(m: Send):
         if moved:   # repo_cmd: «работай в этой папке» / клон — чат переезжает в проект
             c["project"] = moved
         save_chat(c)
+        if c.get("parent") and chat_exists(c["parent"]):   # 04.12: родитель видит свежий итог дочернего чата
+            try:
+                par = load_chat(c["parent"])
+                for k in par.get("children", []):
+                    if k.get("id") == cid:
+                        k.update(status="done", result=child_result(answer), t=time.time())
+                save_chat(par, touch=False)
+            except Exception:  # noqa: BLE001
+                pass
         A.record(A.CFG["owner"], text)
         A.record(A.CFG["name"], answer)
         learn_sample(text, answer, model)
@@ -487,7 +778,8 @@ def send(m: Send):
         label = status_label(text)
         import installer
         A.STATE["chat_ctx"] = {"id": cid, "title": c["title"], "history": history[-12:],
-                             "cwd": workspace.project_path(c.get("project"))}   # установщик привязывает инструменты к агенту чата
+                             "cwd": workspace.project_path(c.get("project")),
+                             "parent_summary": c.get("parent_summary", "")}   # установщик привязывает инструменты к агенту чата
         installer.drain()
         job = POOL.submit(A.handle, text, lambda t: CHAT_MARK)
         t0 = time.time()
@@ -521,6 +813,13 @@ def send(m: Send):
         if c.get("project") and c["project"] != "general":   # чат в папке-проекте: модель знает, где работает
             msgs.insert(1, {"role": "system", "content": f"Этот чат открыт в папке проекта {workspace.project_path(c['project'])}. "
                             "Терминал и терминал-агент работают в ней."})
+        if c.get("parent_summary"):   # 04.12: дочерний чат знает, откуда он
+            msgs.insert(1, {"role": "system", "content": "Это дочерний чат: его открыли из другого чата для отдельной задачи. "
+                            "Сводка родительского чата:\n" + c["parent_summary"]})
+        if c.get("mode") == "code":
+            msgs.insert(1, {"role": "system", "content": "Режим «Код». Отвечай как инженер-агент: если задача из нескольких шагов — "
+                            "начни с плана чек-листом (`- [ ] шаг`, сделанное `- [x] шаг`); команды — в блоках ```terminal; "
+                            "в конце одна строка `Итог: …`. Коротко, по-русски."})
         simple = is_simple(text)
         import netwatch
         if simple or netwatch.is_offline():   # лёгкий запрос или офлайн (локальная модель считает каждый токен сама): память короче, запас на ответ меньше — у Groq лимит 8000 ток/мин считает и их
@@ -529,39 +828,26 @@ def send(m: Send):
                     for x in msgs]
         budget = 400 if simple else 1200
         buf = ""
-        for kind, model in model_chain(m.model, text):
-            if GROQ_BUSY.get(model, 0) > time.time():   # лимит Groq в минуту кончился — не ждать «429» каждый раз
-                continue
-            try:
-                yield ev({"model": f"{kind}:{model}"})
-                for d in live_tools.searching(lambda mm, k=kind, md=model: stream_from(k, md, mm, budget), msgs):
-                    buf += d
-                    yield ev({"delta": d})
-                if buf.strip():
-                    try:   # 01.12: чат-мозг заявил «открыл/запустил», а инструментов у него нет — честная пометка
-                        import task_agent
-                        if task_agent.lie(buf):
-                            A.log("chat_lie", phrase=text[:120], answer=buf[:200], model=model)
-                            buf += task_agent.HONEST
-                            yield ev({"delta": task_agent.HONEST})
-                    except Exception:  # noqa: BLE001
-                        pass
-                    yield finish(buf.strip(), f"{kind}:{model}")
-                    return
-            except Exception as e:  # noqa: BLE001 — следующая модель цепочки
-                A.log("model_fallback", model=f"{kind}:{model}", reason=str(e)[:200])
-                resp = getattr(e, "response", None)
-                if kind == "groq" and resp is not None and resp.status_code == 429:
-                    try:
-                        wait = float(resp.headers.get("retry-after") or 30)
-                    except ValueError:
-                        wait = 30
-                    GROQ_BUSY[model] = time.time() + min(max(wait, 60), 3600)   # 03.12 release: было ≥10 с — каждый 3-й ответ снова ловил 429 (+1–2 с)
-                elif kind == "free":   # 03.12 release: FreeLLMAPI 429/502 «All models exhausted» — 5 мин не спрашивать
-                    GROQ_BUSY[model] = time.time() + 300
-                if buf:
-                    yield finish(buf.strip(), f"{kind}:{model}")
-                    return
+        info: dict = {}
+        try:
+            for d in chat_stream(m.model, text, msgs, budget, info):
+                if not buf:
+                    yield ev({"model": info.get("won", "")})
+                buf += d
+                yield ev({"delta": d})
+        except Exception as e:  # noqa: BLE001 — все модели упали
+            A.log("model_chain_fail", reason=str(e)[:200])
+        if buf.strip():
+            try:   # 01.12: чат-мозг заявил «открыл/запустил», а инструментов у него нет — честная пометка
+                import task_agent
+                if task_agent.lie(buf):
+                    A.log("chat_lie", phrase=text[:120], answer=buf[:200], model=info.get("won", ""))
+                    buf += task_agent.HONEST
+                    yield ev({"delta": task_agent.HONEST})
+            except Exception:  # noqa: BLE001
+                pass
+            yield finish(buf.strip(), info.get("won") or "auto")
+            return
         err = "Мозг недоступен: ни одна модель не ответила."
         yield ev({"delta": err})
         yield finish(err)
@@ -628,7 +914,7 @@ def status():
         ext_free = None
     return {
         "name": A.CFG["name"], "owner": A.CFG["owner"], "smart": A.STATE["smart"],
-        "keyboard": SETTINGS["keyboard"], "owner": A.CFG.get("owner", ""), "model": (A.CFG["smart"] if A.STATE["smart"] else A.CFG["brain"])["model"],
+        "keyboard": SETTINGS["keyboard"], "model": (A.CFG["smart"] if A.STATE["smart"] else A.CFG["brain"])["model"],
         "battery": round(bat.percent) if bat else None, "charging": bool(bat and bat.power_plugged),
         "cpu": psutil.cpu_percent(interval=0.2), "mem": vm.percent,
         "disk_free": round(psutil.disk_usage("/").free / 2**30), "ext_free": ext_free,

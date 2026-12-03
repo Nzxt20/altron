@@ -533,12 +533,78 @@ def _expire(items: list[dict], idx: list[int], by: str, valid_to: str | None = N
     return gone
 
 
+# ---------- 04.12 night: тестовый трафик не учит память; факт — только из слов хозяина о себе ----------
+_REAL_FACTS = FACTS   # selftest подменяет FACTS на временный — туда писать можно
+NO_LEARN = ROOT / "cache" / "no_learn"   # стенды/проверки: brain.no_learn() перед прогоном (флаг живёт N часов)
+TEST_TEXT = re.compile(r"^\s*(\[(тест|test)\]|#test\b|тест[:,]\s|selftest\b|самопроверк)", re.I)
+_TL = threading.local()
+
+
+def mark_test(on: bool = True) -> None:
+    """Сервер/стенд: запрос в этом потоке — проверочный (например, /api/send с "test":1)."""
+    _TL.test = bool(on)
+
+
+def no_learn(hours: float = 6.0) -> None:
+    """Включить «не учиться» на hours часов (стенд перед прогоном по живому серверу)."""
+    import time
+    NO_LEARN.parent.mkdir(parents=True, exist_ok=True)
+    NO_LEARN.write_text(str(time.time() + hours * 3600), encoding="utf-8")
+
+
+def learning_off(text: str = "") -> bool:
+    """Правда — сейчас идёт проверка (selftest, стенд, тестовый запрос): факты, уроки и навыки не пишем."""
+    import os
+    import time
+    if os.environ.get("ALTRON_SELFTEST") or os.environ.get("ALTRON_NO_LEARN") or getattr(_TL, "test", False):
+        return True
+    if text and TEST_TEXT.search(text):
+        return True
+    try:
+        return NO_LEARN.exists() and time.time() < float(NO_LEARN.read_text(encoding="utf-8").strip() or 0)
+    except (OSError, ValueError):
+        return False
+
+
+_FP = re.compile(r"(?<!\w)(я|мне|меня|мной|мой|моя|моё|мое|мои|моих|моим|моей|моему|нам|нас|наш|наша|наше|наши|нашей|"
+                 r"men|mening|menga|meni|mendan|bizning|biz|ya|mne|menya|moy|moya|moi|i|i'm|im|me|my)(?!\w)", re.I)
+_MONTHS = ("январ", "феврал", "март", "апрел", "мая", "май", "июн", "июл", "август", "сентябр", "октябр", "ноябр", "декабр")
+_SKIP = {"хозяин", "хозяина", "хозяину", "хозяином", "хозяине", "который", "которая", "которые", "которого", "очень",
+         "этого", "этот", "этом", "также", "сейчас", "часто", "обычно", "всегда", "время", "сегодня", "завтра", "вчера"}
+
+
+def _fact_words(text: str) -> set[str]:
+    own = OWNER.lower()[:5]
+    out = set()
+    for w in re.findall(r"[^\W\d_]{4,}", text.lower(), flags=re.U):
+        if w in _SKIP or w.startswith(_MONTHS) or (own and w.startswith(own)):
+            continue
+        out.add(stem(w)[:6])
+    return out
+
+
+def grounded(fact: str, owner_text: str, bot_text: str = "") -> bool:
+    """Факт годится, только если хозяин сам сказал это о себе: есть «я/мне/мой…», и слова факта взяты из его реплик,
+    а не из ответа помощника (идеи, советы, варианты модели фактами не становятся)."""
+    if not _FP.search(owner_text or ""):
+        return False
+    fw = _fact_words(fact)
+    if not fw:
+        return False
+    ow, bw = _fact_words(owner_text), _fact_words(bot_text)
+    hit = {w for w in fw if any(w[:5] == o[:5] for o in ow)}
+    from_bot = {w for w in fw - hit if any(w[:5] == b[:5] for b in bw)}
+    return len(hit) >= 1 and len(hit) / len(fw) >= 0.3 and len(from_bot) <= len(hit)
+
+
 def add_fact(text: str, source: str = "auto", llm=None, until: str | None = None, episode: str | None = None,
              _confirmed: bool = False) -> bool:
     """Записать факт: даты → абсолютные, забытое не возвращается, дубль пропускается,
     однозначный факт (имя, город, работа…) сразу заменяет старый, спорные — одна сверка мозгом (если дан llm)."""
     text = text.strip().strip("-• ").strip()
     if len(text) < 6 or len(text) > 240 or not safe_fact(text):
+        return False
+    if FACTS == _REAL_FACTS and source != "pin" and learning_off():   # 04.12 night: проверки не пишут в настоящую память
         return False
     text, auto_until = absolute_dates(text)
     until = until or auto_until
@@ -637,7 +703,8 @@ EXTRACT_PROMPT = (
     "Имя хозяина — " + OWNER + ", никогда не записывай другое имя. Не выдумывай: только то, что хозяин прямо сказал о себе. "
     "Шутки, проверки, отдельные слова, ругань и вопросы — не факты. Даты пиши абсолютно (не «завтра», а число), "
     "у временного факта (план на неделю, поездка, дедлайн) в конце допиши «(до ГГГГ-ММ-ДД)». "
-    "Уже известное не повторяй; если хозяин сказал новое вместо старого — выпиши новое.\n"
+    "Уже известное не повторяй; если хозяин сказал новое вместо старого — выпиши новое. "
+    "Идеи, советы, планы и варианты, которые предложил помощник, — НЕ факты, даже если хозяин ответил «да/давай/ок».\n"
     "Ответь ТОЛЬКО JSON-списком строк. Если запоминать нечего — ответь []."
 )
 
@@ -647,6 +714,8 @@ def extract_facts(llm, user_text: str, assistant_text: str, context: list[str] |
     """Спросить мозг, что из обмена стоит помнить (как mem0: прошлые реплики, похожие старые факты, дата).
     Любая ошибка = нет фактов."""
     if len(re.findall(r"\w+", user_text, flags=re.U)) < 5:  # короткие реплики («ahhaha», «seks») — не факты
+        return []
+    if learning_off(user_text):   # 04.12 night: selftest/стенд/тестовый запрос — не учимся
         return []
     if not budget_ok():   # лимит фоновой памяти на сегодня исчерпан или пул остывает — пропускаем
         return []
@@ -662,7 +731,10 @@ def extract_facts(llm, user_text: str, assistant_text: str, context: list[str] |
                   max_tokens=300, temperature=0.1)
         m = re.search(r"\[.*\]", raw, flags=re.S)
         items = json.loads(m.group(0)) if m else []
-        return [x for x in items if isinstance(x, str) and add_fact(x, llm=llm, episode=episode)]
+        # 04.12 night: только то, что хозяин сам сказал о себе (слова факта — из его реплик, не из ответа модели)
+        own = " ".join([user_text] + [c.split(":", 1)[1] for c in (context or []) if c.startswith("Хозяин:")])
+        bot = " ".join([assistant_text] + [c.split(":", 1)[1] for c in (context or []) if not c.startswith("Хозяин:")])
+        return [x for x in items if isinstance(x, str) and grounded(x, own, bot) and add_fact(x, llm=llm, episode=episode)]
     except Exception:  # noqa: BLE001
         return []
 
@@ -712,6 +784,11 @@ def selftest() -> bool:
         ok &= all("отпуск" not in f["text"] for f in facts())
         ok &= any("Ташкент" in f["text"] for f in core_facts())
         ok &= stem("машину") == stem("машины") and _fts_query("работает").startswith('"работ')
+        # 04.12 night: факт — только из слов хозяина о себе; проверки не пишут в настоящую память
+        ok &= grounded("Хозяин работает в магазине телефонов", "у меня магазин телефонов", "Понял")
+        ok &= not grounded("Хозяин хочет снять видео про танки Т-34", "дай идею для видео", "Снимите видео про танки Т-34")
+        ok &= not grounded("Хозяин любит плов", "расскажи про плов", "Плов — блюдо")
+        ok &= learning_off("[тест] как дела")
         return bool(ok)
     finally:
         FACTS, SUPPRESSED, DB = old

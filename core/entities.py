@@ -158,8 +158,8 @@ def mentioned(text: str) -> list[dict]:
 
 
 def card(e: dict, short: bool = False) -> str:
-    kind = {"person": "человек", "project": "проект", "entity": "сущность"}.get(e["kind"], e["kind"])
-    lines = [f"{e['name']} ({kind})"]
+    kind = {"person": "человек", "project": "проект"}.get(e["kind"], "")   # 04.12 night: слово «сущность» не говорим
+    lines = [f"{e['name']} ({kind})" if kind else e["name"]]
     if e.get("summary"):
         lines.append(e["summary"])
     facts = e["facts"][-(3 if short else 10):]
@@ -397,7 +397,8 @@ def wiki(folder: Path) -> int:
     return n
 
 
-ASK_WHO = re.compile(r"^(?:кто так(?:ой|ая|ие)|что ты знаешь (?:про|о|об)|что знаешь (?:про|о|об)|расскажи (?:про|о|об)|карточка)\s+(?P<x>.{2,60})$", re.I)
+# 04.12 night: «расскажи про X» — это беседа, не карточка памяти (на показе вслух читались личные факты)
+ASK_WHO = re.compile(r"^(?:кто так(?:ой|ая|ие)|что ты знаешь (?:про|о|об)|что знаешь (?:про|о|об)|карточка)\s+(?P<x>.{2,60})$", re.I)
 NOTE = re.compile(r"^(?:запомни|запиши|заметка)\s+(?:про|о|об|по|для)\s+(?:проект\w*\s+)?(?P<x>[^:,—-]{2,40})\s*[:—–-]\s*(?P<y>.{3,400})$", re.I)
 PROMISE = re.compile(r"^я\s+(?:обещал\w*|пообещал\w*|должен|должна)\s+(?P<x>[А-ЯЁA-Z][\wё-]+)\w*\s+(?P<y>.{3,200})$")
 PROMISE_DONE = re.compile(r"^(?:выполнил\w*|сделал\w*|закрыл\w*)\s+обещани\w+\s+(?P<x>.+)$", re.I)
@@ -490,7 +491,10 @@ def command(text: str) -> str | None:
     m = ASK_WHO.match(t.rstrip("?"))
     if m:
         e = find(m.group("x"))
-        return card(e) if e else None
+        # 04.12 night: карточку — только про людей/проекты хозяина или по слову «карточка»; город, история — в беседу
+        if e and (e.get("kind") in ("person", "project") or t.lower().startswith("карточка")):
+            return card(e)
+        return None
     return None
 
 

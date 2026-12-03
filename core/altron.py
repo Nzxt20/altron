@@ -67,9 +67,16 @@ def record(who: str, text: str) -> None:
         topics.record(who, text)
     except Exception:  # noqa: BLE001
         pass
+    try:   # 04.12 night (fix-memory): проверки (selftest, стенд, тестовый запрос) не учат память
+        import brain
+        _quiet = brain.learning_off(text if who != CFG["name"] else _LAST_USER.get("text", ""))
+    except Exception:  # noqa: BLE001
+        _quiet = False
     if who != CFG["name"]:
         _LAST_USER["text"] = text
         _LAST_USER["at"] = f"dialogs/{dt.date.today()}.md#{dt.datetime.now():%H:%M:%S}"
+        if _quiet:
+            return
         try:   # 03.12: учёт неотрефлексированного — рефлексия каждые N реплик, а не только ночью
             rs = ROOT / "cache" / "reflect_state.json"
             st = json.loads(rs.read_text(encoding="utf-8")) if rs.exists() else {"n": 0}
@@ -102,7 +109,7 @@ def record(who: str, text: str) -> None:
             threading.Thread(target=reflect_now, args=(text,), daemon=True).start()
         return
     user = _LAST_USER["text"]
-    if not user or text.startswith(BRAIN_ERRORS) or "```terminal" in text or text.startswith(("Выполню сам", "Сделаю сам в терминале", "⚠️ Следующая команда", "✅ ")):
+    if _quiet or not user or text.startswith(BRAIN_ERRORS) or "```terminal" in text or text.startswith(("Выполню сам", "Сделаю сам в терминале", "⚠️ Следующая команда", "✅ ")):
         return
 
     def learn() -> None:
@@ -144,7 +151,10 @@ def new_session(text: str) -> str:
             import brain
             for line in fx.splitlines():
                 line = line.strip(" -•")
-                if line.lower().startswith("хозяин") and brain.add_fact(line, source="сброс сессии", llm=bg_llm):
+                own = " ".join(m["content"] for m in old if m["role"] == "user")   # 04.12 night: только сказанное хозяином
+                bot = " ".join(m["content"] for m in old if m["role"] != "user")
+                if line.lower().startswith("хозяин") and brain.grounded(line, own, bot) and \
+                        brain.add_fact(line, source="сброс сессии", llm=bg_llm):
                     log("learned_facts", facts=[line], where="reset")
         if out.strip():
             HANDOVER.write_text(json.dumps({"at": time.time(), "text": out.strip()[:1500]}, ensure_ascii=False), encoding="utf-8")
@@ -155,15 +165,21 @@ def new_session(text: str) -> str:
 def reflect_now(text: str) -> None:
     """Раздражение хозяина → сразу один урок в chat_lessons (видно в следующем же ответе)."""
     try:
-        hist = "\n".join(f"{'Хозяин' if m['role'] == 'user' else 'Альтрон'}: {m['content'][:400]}" for m in recent_dialog(10))
+        rd = recent_dialog(10)
+        import self_grow   # 04.12 night (fix-memory): урок только при настоящем повторе одной просьбы
+        if not self_grow.real_repeat([m["content"] for m in rd if m["role"] == "user"] + [text]):
+            log("reflect_skip", why="нет повтора", text=text[:80])
+            return
+        hist = "\n".join(f"{'Хозяин' if m['role'] == 'user' else 'Альтрон'}: {m['content'][:400]}" for m in rd)
         out = bg_llm([{"role": "system", "content": "Хозяин раздражён: ему пришлось повторять. По разговору сформулируй ОДИН урок для "
                        "помощника на будущее — конкретно, что делать иначе (до 160 символов, по-русски, повелительно). Без вступлений."},
                       {"role": "user", "content": f"{hist}\n\nПоследняя реплика: {text}\n/no_think"}], max_tokens=120, temperature=0.2)
         lesson = re.sub(r"\s+", " ", out or "").strip(" -•\"«»")
         if 10 < len(lesson) < 240:
-            import self_grow
-            self_grow.add_chat_lesson(lesson)
-            log("lesson_from_annoyance", lesson=lesson)
+            if self_grow.add_chat_lesson(lesson):
+                log("lesson_from_annoyance", lesson=lesson)
+            else:
+                log("lesson_rejected", lesson=lesson)
     except Exception as e:  # noqa: BLE001
         log("reflect_error", error=str(e)[:200])
 
@@ -427,7 +443,8 @@ def llm(messages: list[dict], max_tokens: int = 1200, temperature: float = 0.4) 
                         prompt=messages[-1]["content"][:200])
                     return out
             except Exception as e:  # noqa: BLE001 — лимит/нет сети: дальше FreeLLMAPI или офлайн
-                log("groq_fallback", model=model, reason=str(e)[:200])
+                if not (isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 429):   # 04.12 night: 429 уже
+                    log("groq_fallback", model=model, reason=str(e)[:200])   # в _groq_busy, в лог не шуметь (832 строки за 3 дня)
                 if not isinstance(e, httpx.HTTPStatusError):
                     break   # нет сети — другие модели Groq тоже не ответят
     key_path = ROOT / CFG["smart"]["key_file"]
@@ -1319,6 +1336,12 @@ def build_messages(text: str, history: list[dict] | None = None, agent: dict | N
             msgs.append({"role": "system", "content": tools_note})
     if context:
         msgs.append({"role": "system", "content": f"Из твоей памяти по теме (используй, если относится к вопросу):\n{context}"})
+    try:   # 04.12 md-skills: список своих навыков + текст подходящего (без вызова мозга)
+        import md_skills
+        for part in md_skills.prompt_parts(text):
+            msgs.append({"role": "system", "content": part})
+    except Exception as e:  # noqa: BLE001
+        log("md_skills_error", error=str(e)[:200])
     try:   # 02.12 jarvis-memory: карточки людей/проектов из реплики (буст сущностей) + итог прошлой сессии
         import entities
         cards = [entities.card(e, short=True) for e in entities.mentioned(text)]
@@ -1504,6 +1527,10 @@ def _handle(text: str, fallback=None) -> str | None:
         r = topics.command(t)
         if r:
             return r
+        import md_skills   # 04.12: MD-навыки — «запомни, как делать X», «мои навыки», «исправь/удали/откати навык»
+        r = md_skills.command(t, STATE)
+        if r:
+            return r
         if SESSION_NEW.match(t):
             return new_session(t)
         import standing, goals, vault, docs_rag, skill_recipes, entities, lists, memory_io, meeting, life_log, doctor, memory_eval
@@ -1548,7 +1575,8 @@ def _handle(text: str, fallback=None) -> str | None:
         import history_channel
         # 03.12 release: «да» на другой вопрос (Wi-Fi, удаление…) не должен запускать рендер+выкладку историй
         # (стенд: «придумай название…» → темы → «да» на Wi-Fi → ролики). Новый вопрос важнее старого.
-        yesno = re.fullmatch(r"(да|da|ha|yes|давай|делай|сделай|запускай|да,? делай|да,? давай|нет|не надо|отмена|yoq|no)",
+        yesno = re.fullmatch(r"(да|da|ha|yes|давай|делай|сделай|запускай|да,? делай|да,? давай|ага|угу|ок|окей|конечно|mayli|"
+                             r"нет|не надо|отмена|yoq|no)",   # 04.12 night: + ага/угу/ок/конечно (стенд)
                              low.strip(" .!?,"))
         if yesno and (STATE.get("pending") or STATE.get("install_pending")):
             history_channel.state_pending.pop("batch", None)
@@ -1562,6 +1590,14 @@ def _handle(text: str, fallback=None) -> str | None:
     r = webdev.command(t)
     if r:
         return r
+    try:   # 04.12 night (fix-memory): цифры канала — только из навыка; разбор смысла отдавал «сколько подписчиков» в беседу
+        import yt_dash
+        if yt_dash.wants(low):
+            r = yt_dash.command(t)
+            if r:
+                return r
+    except Exception as e:  # noqa: BLE001
+        log("yt_dash_error", error=str(e)[:200])
     tried = False
     if not STATE.get("_routing") and not STATE.get("_agent"):
         # 01.12: переводилка смысла (core/meaning.py) — одна на всё: транслит, опечатки, кривой голос, узбекский →
@@ -1646,7 +1682,9 @@ def _handle(text: str, fallback=None) -> str | None:
         return "Хорошо, молчу."
     if low in ("помощь", "help", "?"):
         return HELP
-    if re.search(r"(очисти|почисти|очистка|освободи место|что можно удалить|мусор).{0,20}(мак|macbook|макбук|компьютер|диск|место)?", low) \
+    # 04.12 night (стенд): было «(мак|…)?» — любое «очисти историю браузера/чат» запускало скан диска на 15 с
+    if re.search(r"(очисти|почисти|очистка|освободи|удали мусор|убери мусор).{0,20}(мак|macbook|макбук|компьютер|ноутбук|диск|мест|памят|систем|мусор)"
+                 r"|что можно удалить|освободи место|^(очисти|почисти|очистка)[.!]*$", low) \
             and not re.search(r"корзин", low):
         import cleanup
         return cleanup.summary(cleanup.scan())

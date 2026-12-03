@@ -389,33 +389,57 @@ def resume_hint() -> str | None:
 
 
 # ---------- 7. честный статус (Mark-LVII outcome.py) ----------
-VERIFY = re.compile(r"\bcurl\b|--version|\b-V\b|\bls\b|\bcat\b|\bhead\b|\btest\b|pytest|npm (run )?test|\bgrep\b|"
-                    r"\bstat\b|\bwhich\b|python3?\S* -c|node -e|\bopen_url\b|http://127", re.I)
-WRITE = re.compile(r"(>|\btee\b|\bmv\b|\bcp\b|\bmkdir\b|\btouch\b|pip install|npm (i|install)|git clone|write_file|"
-                   r"\bsed -i\b|brew install|uv (add|pip)|background)", re.I)
-FAILY = re.compile(r"не (вышло|получилось|удалось|смог)|ошибк|не сделан|не закончен|не работает", re.I)
+# 04.12 night (chk-agent: настоящий ✅ получили 0 из 14 успешных задач): проверка в той же команде после `&&` считается;
+# `2>/dev/null` — не запись; «исправил ошибку» — не признание провала; ls/test/grep с ненулевым кодом — тоже проверка
+# (мозг видел вывод: для «переименуй/удали» отсутствие файла и есть успех).
+VERIFY = re.compile(r"\bcurl\b|--version|\b-V\b|\bls\b|\bcat\b|\bhead\b|\btail\b|\btest\b|^\s*\[|pytest|npm (run )?test|\bgrep\b|"
+                    r"\bstat\b|\bwhich\b|python[\d.]*\s+(-c|-m\s+(pytest|py_compile|json\.tool)|\S+\.py)|node (-e|\S+\.js)|\bopen_url\b|"
+                    r"http://127|\bwc\b|\bfind\b|ffprobe|git (log|status|show|diff)|\bjq\b|\bdu\b|\bfile\b|pip3? (show|list)|"
+                    r"\bdiff\b|\btree\b|^read\s|\bimport\b|--help", re.I)
+WRITE = re.compile(r"(>|\btee\b|\bmv\b|\bcp\b|\bmkdir\b|\btouch\b|\brm\b|pip install|npm (i|install)|git (clone|commit|init|add)|"
+                   r"write_file|^write\s|\bsed -i\b|brew install|uv (add|pip)|^bg\s|background|ffmpeg)", re.I)
+READ_ONLY = re.compile(r"^\s*(ls|cat|head|tail|test|\[|grep|stat|which|wc|find|ffprobe|file|du|tree|diff|jq|git (log|status|show|diff))\b", re.I)
+FAILY = re.compile(r"не (вышло|получилось|удалось|смог|сделан|закончен|работает|запустил|запускается|прош)|"
+                   r"\bупал[аио]?\b|провалил|задача не (выполнена|сделана)", re.I)
+DEVNULL = re.compile(r"\d?>&\d|&?\d?>\s*/dev/null")
+
+
+def _segs(cmd: str) -> list[str]:
+    return [x.strip() for x in re.split(r"&&|\|\||;|\n|\|", DEVNULL.sub(" ", str(cmd))) if x.strip()]
+
+
+def read_only(cmd: str) -> bool:
+    """Команда кончается проверкой (ls/test/grep…): её ненулевой код — ответ «нет такого», а не сбой действия."""
+    segs = _segs(cmd)
+    return bool(segs) and bool(READ_ONLY.match(segs[-1])) and not WRITE.search(segs[-1])
 
 
 def outcome(sess: dict, text: str) -> str:
-    """done — последнее изменение проверено и проверка прошла; unsure — проверки не было; failed — ошибки/признание."""
+    """done — последнее изменение проверено; unsure — проверки не было; failed — упало или мозг сам признал провал."""
     if (text or "").startswith("⚠️"):
         return "failed"
     log = sess.get("log", [])
-    if not log:
-        return "failed" if FAILY.search(text or "") else "unsure" if sess.get("dispatch") else "done"
-    last_write = max((i for i, (c, _) in enumerate(log) if WRITE.search(str(c))), default=-1)
-    checks = [(c, code) for c, code in log[last_write + 1:] if VERIFY.search(str(c))]
-    if FAILY.search((text or "")[:400]) or (log and log[-1][1] not in (0, None) and not checks):
+    if FAILY.search((text or "")[:500]):
         return "failed"
-    if checks and all(code == 0 for _, code in checks[-2:]):
+    if not log:
+        return "unsure" if sess.get("dispatch") else "done"
+    wrote = verified = False
+    for c, code in log:
+        for x in _segs(c):
+            if WRITE.search(x):
+                wrote, verified = True, False
+            elif VERIFY.search(x) and (code == 0 or (read_only(c) and x == _segs(c)[-1])):
+                verified = True
+    last_c, last_code = log[-1]
+    if last_code not in (0, None) and not read_only(last_c):
+        return "failed"   # последнее действие упало, и это не проверка «файла больше нет»
+    if verified or not wrote:
         return "done"
-    if last_write < 0 and log[-1][1] == 0:
-        return "done"   # только чтение (ls/grep) и всё прошло
     return "unsure"
 
 
 MARK = {"done": "✅", "unsure": "🤔", "failed": "❌"}
-SAY = {"done": "", "unsure": "\n\n_Не уверен до конца: результат не проверен командой. Скажите «проверь» — проверю._",
+SAY = {"done": "", "unsure": "\n\n_Не проверил командой — скажите «проверь»._",
        "failed": ""}
 
 

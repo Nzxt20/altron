@@ -31,6 +31,7 @@ DROP = re.compile(r"^(удали|убери)\s+(навык|рецепт)\s+(?P<x
 TEACH = re.compile(r"^(?:запомни|запиши)\s+(?:как\s+)?навык\s+(?P<name>[^:]{3,60}):\s*(?P<steps>.{10,})$", re.I | re.S)
 OBSERVE = re.compile(r"^(?:запиши|сделай|собери)\s+навык\s+(?:из\s+)?(?:моих\s+)?(?:последних\s+)?(?:(?P<n>\d+)\s+)?команд\w*(?:\s+терминала)?(?:\s*[:—-]\s*(?P<name>.+))?$", re.I)
 LESSONS = ROOT / "memory" / "agent_lessons.jsonl"
+_REAL_PENDING = ROOT / "cache" / "skill_pending.json"
 
 
 def _slug(s: str) -> str:
@@ -288,7 +289,35 @@ def on_user(text: str) -> str | None:
     PENDING.unlink(missing_ok=True)
     if time.time() - p.get("at", 0) < WAIT and COMPLAINT.search(text or ""):
         return None
+    try:   # 04.12 night (fix-memory): проверки не создают навыков
+        import brain
+        if PENDING == _REAL_PENDING and brain.learning_off(p.get("task", "")):
+            return None
+    except Exception:  # noqa: BLE001
+        pass
+    if not _repeated(p.get("task", ""), p.get("at", time.time())):   # разовая задача — только черновик на «одобри»
+        _save_draft(p["slug"], p["body"], "разовая задача: навык — только если одобрите", p.get("desc", ""))
+        return None
     return commit(p)
+
+
+def _repeated(task: str, at: float) -> bool:
+    """04.12 night: навык — только из повторяющейся задачи: такая же удачная задача уже была раньше (≥1 раз до этой)."""
+    w = _words(task)
+    if len(w) < 2:
+        return False
+    try:
+        rows = [json.loads(x) for x in LESSONS.read_text(encoding="utf-8").splitlines() if x.strip()][-400:]
+    except (OSError, ValueError):
+        return False
+    n = 0
+    for r in rows:
+        if not r.get("ok") or r.get("t", 0) > at - 120:
+            continue
+        o = _words(r.get("ru") or r.get("phrase", ""))
+        if o and len(w & o) / len(w | o) >= 0.6:
+            n += 1
+    return n >= 1
 
 
 def _llm_recipe(task: str, material: str) -> dict | None:
@@ -445,16 +474,19 @@ def command(text: str) -> str | None:
 
 
 def selftest() -> bool:
-    global DIR, PENDING
+    global DIR, PENDING, LESSONS
     import tempfile
-    old = DIR, PENDING
+    old = DIR, PENDING, LESSONS
     tmp = Path(tempfile.mkdtemp())
-    DIR, PENDING = tmp / "skills", tmp / "p.json"
+    DIR, PENDING, LESSONS = tmp / "skills", tmp / "p.json", tmp / "l.jsonl"
     try:
         p = {"slug": "deploy-site", "desc": "выложить сайт портфолио на github pages", "body": "1. git push\nПроверка: открыть", "task": "выложи сайт"}
         PENDING.write_text(json.dumps({**p, "at": time.time()}), encoding="utf-8")
         ok = on_user("не то, переделай") is None and not skills()
-        PENDING.write_text(json.dumps({**p, "at": time.time()}), encoding="utf-8")
+        PENDING.write_text(json.dumps({**p, "at": time.time()}), encoding="utf-8")   # 04.12 night: разовая → черновик
+        ok &= on_user("спасибо") is None and not skills() and (DIR / "deploy-site" / "draft.md").exists()
+        LESSONS.write_text(json.dumps({"t": time.time() - 86400, "phrase": "выложи сайт", "ok": True}) + "\n", encoding="utf-8")
+        PENDING.write_text(json.dumps({**p, "at": time.time()}), encoding="utf-8")   # повтор → навык
         ok &= on_user("спасибо") == "deploy-site"
         commit({**p, "body": "1. git push origin main\nПроверка: curl"})
         ok &= skills()[0]["version"] == 2 and "deploy-site" in hint("выложи сайт портфолио на pages")
@@ -462,7 +494,7 @@ def selftest() -> bool:
         ok &= not _clean({"step": 6, "log": [("ls", 0), ("x", 1)]}, "ok") and _clean({"step": 5, "log": [("ls", 0)]}, "ok")
         return ok
     finally:
-        DIR, PENDING = old
+        DIR, PENDING, LESSONS = old
 
 
 if __name__ == "__main__":

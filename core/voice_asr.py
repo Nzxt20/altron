@@ -38,7 +38,7 @@ PROMPT = {
     "stop": "Стоп. Хватит. Альтрон, стоп. Тихо.",   # пока Альтрон говорит — ждём именно это
     # большой модели слово «Альтрон» в подсказке не даём: на шуме она его «слышит»
     "big-ru": f"{OWNER}, " + VOCAB,
-    "big-uz": f"Salom, {OWNER}. Bugun qanday? " + VOCAB,
+    "big-uz": f"Salom, {OWNER}. Bugun qanday? Ob-havo. " + VOCAB,   # 04.12 night: «obhava/opxal» → «ob-havo»
 }
 def prompt_echo(text: str) -> bool:
     """Распознанное — просто кусок подсказки (2+ слова подряд из неё): это шум, а не речь."""

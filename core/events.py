@@ -141,7 +141,8 @@ def emit(event: str, **data) -> int:
     if not os.environ.get("ALTRON_SELFTEST"):
         try:   # триггеры воркфлоу по событию (email/payment/…): в отдельном потоке
             import workflows
-            n += workflows.trigger(event, data)
+            # 04.12 night: была несуществующая workflows.trigger → 84 event_wf_error
+            n += workflows.fire_event(event, data)
         except Exception as e:  # noqa: BLE001
             _log("event_wf_error", event=event, error=str(e)[:200])
     return n
@@ -692,6 +693,8 @@ def selftest() -> bool:
     with tempfile.TemporaryDirectory() as td:
         d = Path(td)
         QUEUE, DEAD, HOOKS, BOOT_MD, BROKEN = d / "q.jsonl", d / "dead.jsonl", d / "phrase_hooks.yaml", d / "BOOT.md", d / "broken"
+        subs_saved = {k: list(v) for k, v in _subs.items()}   # 04.12 night: тест не трогает боевых подписчиков
+        _subs.clear()
         try:
             got = []
             on("phrase", lambda text="": got.append(text))
@@ -744,7 +747,8 @@ def selftest() -> bool:
             _run_hooks.allow = False
             QUEUE, DEAD, HOOKS, BOOT_MD, BROKEN = saved[:5]
             _hooks_cache.update(saved[5])
-            _subs.clear()
+            _subs.clear()   # 04.12 night: тестовые (в т.ч. «1/0») — убрать, боевые — вернуть (было: «division by zero» ×69 в логе)
+            _subs.update(subs_saved)
 
 
 def _selftest_r3(d: Path) -> bool:

@@ -250,6 +250,8 @@ def add_reminder(text: str) -> str:
     if not rep and at < time.time() - 30:
         return f"Это время уже прошло ({time.strftime('%d.%m %H:%M', time.localtime(at))}). Скажите, когда напомнить: например «через 10 минут» или «завтра в 9»."
     item = {"at": at, "text": what or "напоминание без текста"}
+    if re.search(r"таймер|taymer|timer", low):   # 04.12 night: метка — «отмени таймер», «сколько осталось» находят его
+        item["timer"] = 1
     if rep:
         item.update(every=rep[0], weekdays=rep[1])
         item["at"] = _next(at, rep[0], True) if rep[1] else at
@@ -258,7 +260,53 @@ def add_reminder(text: str) -> str:
     if rep:
         how = "по будням" if rep[1] else EVERY_NAME.get(rep[0], "регулярно")
         return f"Хорошо, буду напоминать {how}, первый раз {when_text(item['at'])}: {item['text']}.{tail}"
+    if re.search(r"будильник|budilnik", low):   # 04.12 night: честно — это напоминание, не будильник в «Часах»
+        return f"Поставил напоминание-будильник: {when_text(at)} — {item['text']}.{tail}"
     return f"Поставил: {when_text(at)} напомню — {item['text']}.{tail}"
+
+
+def _plural(n: int, one: str, few: str, many: str) -> str:
+    return one if n % 10 == 1 and n % 100 != 11 else few if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else many
+
+
+def _left(sec: float) -> str:
+    sec = max(0, int(sec))
+    h, m, s_ = sec // 3600, sec % 3600 // 60, sec % 60
+    parts = ([f"{h} {_plural(h, 'час', 'часа', 'часов')}"] if h else []) + ([f"{m} {_plural(m, 'минута', 'минуты', 'минут')}"] if m else [])
+    if not h and (s_ or not m):
+        parts.append(f"{s_} {_plural(s_, 'секунда', 'секунды', 'секунд')}")
+    return " ".join(parts)
+
+
+TIMER_CANCEL = re.compile(r"^(отмени|удали|выключи|останови|сбрось|убери|стоп|otmeni|ochir|o'chir)\w*\s+(все\s+|мой\s+|мои\s+)?(таймер|taymer|timer)\w*|"
+                          r"^(таймер|taymer)\w*\s+(отмени|выключи|стоп|не нужен|ochir|o'chir)", re.I)
+TIMER_LEFT = re.compile(r"сколько\s+(ещё\s+|еще\s+)?(осталось|времени)\s*(на|до|у)?\s*(таймер|taymer)\w*|"
+                        r"(таймер|taymer)\w*\s*,?\s*сколько(\s+ещё|\s+еще)?\s+(осталось|времени)|skolko\s+ostalos\w*\s+(na\s+)?taymer", re.I)
+
+
+def _timers() -> list[dict]:
+    return sorted([r for r in _load() if r.get("timer") or r.get("text") == "таймер"], key=lambda r: r["at"])
+
+
+def timer_command(low: str) -> str | None:
+    """04.12 night: «отмени таймер», «сколько осталось на таймере» (раньше уходили в беседу)."""
+    if TIMER_CANCEL.search(low):
+        with _locked():
+            items = _load()
+            gone = [r for r in items if r.get("timer") or r.get("text") == "таймер"]
+            if gone:
+                _save([r for r in items if r not in gone])
+        for r in gone:
+            journal("deleted", r)
+        return ("Таймер отменил." if len(gone) == 1 else f"Отменил таймеров: {len(gone)}.") if gone else "Таймеров нет."
+    if TIMER_LEFT.search(low):
+        t = [r for r in _timers() if r["at"] > time.time()]
+        if not t:
+            return "Таймеров нет."
+        r = t[0]
+        what = "" if r.get("text") in ("таймер", "") else f" ({r['text']})"
+        return f"Осталось {_left(r['at'] - time.time())}{what}."
+    return None
 
 
 def delete_reminder(text: str) -> str:
@@ -489,7 +537,8 @@ DANGER = [
      ["osascript", "-e", 'tell application "System Events" to log out']),
 ]
 NO = re.compile(r"^(нет|не надо|не нужно|отмена|отмени|стоп|не|no|net|ne nado|otmena|otmeni|stop|yo'q|yoq)\b", re.I)
-YES = re.compile(r"^(да|da|davay|да,? давай|давай|подтверждаю|выполняй|делай|ха|xa|ha)\b", re.I)
+NEG = re.compile(r"(?<!\w)(нет|не надо|не нужно|не делай|отмен\w*|yo.?q|net|no|stop|стоп)(?!\w)", re.I)   # 04.12 night
+YES = re.compile(r"^(?!.*(?<!\w)(нет|не надо|не нужно|не делай|отмен\w*|yo.?q|net|no|stop|стоп)(?!\w))(да|da|davay|да,? давай|давай|подтверждаю|выполняй|делай|ха|xa|ha|ага|угу|ок|окей|ok|okay|конечно|mayli|xo.?p|xop|ha mayli)\b", re.I)   # 04.12 night: ага/угу/ок
 
 
 def computer(low: str, state: dict) -> str | None:
@@ -541,7 +590,7 @@ def confirm(low: str, state: dict) -> str | None:
     if guard.ALWAYS_YES.match(low):
         note = " " + guard.remember(key, what, risk, yes=True)
     elif not YES.match(low):
-        if not NO.match(low):          # не «да» и не «нет» (например «каждые 5 минут») — пусть разберут другие команды
+        if not NO.match(low) and not NEG.search(low):   # не «да» и не «нет» («конечно нет» — это нет, 04.12 night) (например «каждые 5 минут») — пусть разберут другие команды
             state["pending"] = pending
             return None
         return "Хорошо, отменил."
@@ -648,6 +697,9 @@ def handle(text: str, state: dict) -> str | None:
         low = text.lower().strip(" .!?")
     import when as _when
     lat = _when.latin(low) if re.search(r"[a-z]", low) else low   # транслит / узбекский: «napomni…», «… eslat»
+    r = timer_command(lat)   # 04.12 night: отмена таймера и «сколько осталось» — раньше, чем «таймер …» → новый
+    if r:
+        return r
     if re.search(r"^(напомни|напоминай|поставь таймер|таймер|будильник)", lat) or (
             re.search(r"напомина|напомни", lat) and (_every(lat) or parse_when(lat))):
         return add_reminder(text)

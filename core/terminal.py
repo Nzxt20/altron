@@ -80,8 +80,20 @@ def block(cmd: str, code: int | None, out: str, secs: float, timeout: int = TIME
     return f"```terminal\n$ {cmd}\n{out}\n[{status} · {secs:.1f} с]\n```"
 
 
+def unhome(cmd: str) -> str:
+    """04.12 night: в песочнице HOME=~/Altron-code, и «~/Altron-code/x» превращался в …/Altron-code/Altron-code/x."""
+    return re.sub(r"(?:~|\$HOME|\$\{HOME\})/Altron-code(?=/|\b|$)", str(CODE_DIR), cmd)
+
+
+def simple(cmd: str) -> bool:
+    """04.12 night: «в терминале: <команда>» без русских слов вне кавычек — одна команда, сразу в песочницу (0,1 с),
+    а не терминал-агенту (18 с и ответ про «репозитории»)."""
+    bare = re.sub(r"'[^']*'|\"[^\"]*\"", "", cmd)
+    return len(cmd) < 600 and not re.search(r"[а-яё]", bare, re.I) and not RUNIT.search(cmd)
+
+
 def shell(cmd: str) -> str:
-    cmd = cmd.strip().strip("`")
+    cmd = unhome(cmd.strip().strip("`"))
     if BAD.search(cmd):
         return "Эту команду не выполняю: sudo и удаление папок — только вы сами в обычном Терминале."
     chk = _sec_check(cmd)   # 02.12 jarvis-security: разбор по частям, белый список, опасное — блок
@@ -346,6 +358,10 @@ def agent(text: str) -> str | None:
 
 def command(text: str) -> str | None:
     t = (text or "").strip()
+    m = CMD.match(t)
+    if m and simple(m.group(1)):
+        CODE_DIR.mkdir(exist_ok=True)
+        return shell(m.group(1))
     r = agent(t)
     if r:
         return r

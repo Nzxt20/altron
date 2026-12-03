@@ -32,9 +32,17 @@ SITE = r"(сайт|са[йи]т|страниц|лендинг|портфол\w*|
 MAKE = r"(напиши|сделай|создай|сверстай|набросай|napi[sw]h?i|napishi|sdelay|sdelai|sozday|yarat|qil|make|create|build)"
 LOCAL = r"(localhost|лок[ао]льн\w*\s*хост|local\s*host|loc?aln\w*\s*host\w*|лок[ао]лхост|127\.0\.0\.1|запусти|zapusti|открой|otkroy|otkroi)"
 CREATE = re.compile(rf"{MAKE}.{{0,60}}{SITE}|{SITE}.{{0,60}}{LOCAL}", re.I | re.S)
-OPEN_LOCAL = re.compile(r"^(?:(?:открой|запусти|покажи|otkroy|otkroi|zapusti|pokaji)\s+(?:мне\s+|mne\s+)?)"
-                        r"(?:(?:мой\s+|moy\s+)?(?:лок[ао]льн\w*\s*хост|local\s*host|loc?aln\w*\s*host\w*|localhost)|"
-                        r"это|eto|сайт|sayt|его|ego)\s*[.!]*$", re.I)
+# 04.12 night: «сделай мне сайт для барбершопа» без слова localhost уходило агенту (35 с, выдуманные контакты).
+# Теперь «сделай/напиши/создай (мне) (до 3 слов) сайт|лендинг|визитку|портфолио|интернет-магазин» — сразу сюда.
+SITE_OBJ = (r"(сайт\w*|лендинг\w*|визитк\w*|портфолио|интернет[- ]?магазин\w*|веб[- ]?страниц\w*|страничк\w*"
+            r"|sa+y?t\w*|site|website|landing|vizitk\w*|portfolio)")
+CREATE_DIRECT = re.compile(rf"^(?:\w+[,\s]+){{0,2}}?{MAKE}\s+(?:мне\s+|mne\s+|нам\s+)?(?:[\w-]+\s+){{0,3}}?{SITE_OBJ}", re.I)
+NOT_SITE = re.compile(r"скрин|скриншот|код\s+для|скрипт|парс|функци|\bбот|аудит|анализ|обзор|отзыв|ссылк|закладк|"
+                      r"бэкап|резерв|копи[юя]|пост|видео|ролик|шортс|skript|pars|screenshot|youtube|ютуб", re.I)
+OPEN_LOCAL = re.compile(r"^(?:(?:ну\s+|тогда\s+|а\s+|давай\s+|пожалуйста\s+|альтрон,?\s+)*(?:открой|запусти|покажи|otkroy|otkroi|zapusti|pokaji)\s+(?:мне\s+|mne\s+)?)"
+                        r"(?:(?:мой\s+|моё\s+|мою\s+|наш\s+|moy\s+|последн\w+\s+)?(?:лок[ао]льн\w*\s*хост|local\s*host|loc?aln\w*\s*host\w*|localhost)|"
+                        r"это|eto|его|ego|(?:мой\s+|наш\s+|moy\s+|последн\w+\s+|этот\s+)?(?:сайт|sayt|страниц\w*))"
+                        r"(?:\s+(?:ещё\s+раз|снова|пожалуйста))?\s*[.!]*$", re.I)
 URL = re.compile(r"(?:localhost|127\.0\.0\.1):(\d{2,5})", re.I)
 STOP = re.compile(r"(останови|выключи|заверши|убей|ostanovi|vyklyuchi|stop)\w*\s+(?:все\s+|vse\s+)?"
                   r"(сайт|сервер|localhost|лок[ао]льн|sayt|server|local)", re.I)
@@ -93,9 +101,12 @@ def _emit(line: str) -> None:
 
 
 # ---------- сеть ----------
+_NOPROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # 04.12 night: localhost — мимо системного прокси
+
+
 def probe(port: int, timeout: float = 1.5) -> bool:
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=timeout) as r:
+        with _NOPROXY.open(f"http://127.0.0.1:{port}/", timeout=timeout) as r:
             return r.status == 200
     except Exception:  # noqa: BLE001
         return False
@@ -152,10 +163,20 @@ def owner_facts(n: int = 25) -> str:
     return "\n".join(f"- {l}" for l in out[:n])
 
 
+_TR = dict(zip("абвгдеёзийклмнопрстуфхцыэ", "abvgdeeziyklmnoprstufhcye")) | {
+    "ж": "zh", "ч": "ch", "ш": "sh", "щ": "sch", "ю": "yu", "я": "ya", "ъ": "", "ь": ""}
+_STOPW = {"сделай", "напиши", "создай", "сверстай", "набросай", "мне", "нам", "сайт", "сайта", "сайт-визитку", "визитку",
+          "для", "про", "и", "на", "запусти", "открой", "localhost", "моей", "моего", "мой", "мою", "красивый", "простой",
+          "небольшой", "одностраничный", "лендинг", "страницу", "пожалуйста", "о", "об", "по", "в", "с"}
+
+
 def slugify(text: str, about_me: bool) -> str:
     if about_me:
         return str(OWN.cfg().get("portfolio_slug") or "my-portfolio")
-    words = re.findall(r"[a-zA-Z0-9]+", text.lower())
+    # 04.12 night: кириллица → латиница («сайт для кофейни» → site-kofeyni, а не site-1203-0354)
+    low = " ".join(w for w in re.findall(r"[\w-]+", text.lower()) if w not in _STOPW and not w.startswith("сайт"))
+    low = "".join(_TR.get(ch, ch) for ch in low)
+    words = re.findall(r"[a-zA-Z0-9]+", low)
     words = [w for w in words if w not in {"napiwi", "napishi", "sdelay", "sayt", "sayta", "site", "i", "na", "zapusti",
                                             "localhost", "local", "host", "lokalnom", "localnom", "hoste", "dlya", "kod", "pro"}]
     return ("site-" + "-".join(words[:3])) if words else f"site-{time.strftime('%m%d-%H%M')}"
@@ -181,6 +202,9 @@ def generate(text: str, about_me: bool) -> tuple[str, str]:
         prompt += (f"Это сайт-портфолио о хозяине по имени {OWN.name()}. Используй только эти факты (выбери главное, "
                    f"сгруппируй: кто он, проекты/каналы, чем занимается, контакты-заглушки «скоро»):\n{facts}\n")
     why = ""
+    page = _fast_html(prompt, 8000)   # 04.12 night: Claude Haiku стримом — ~20 с, 15–20 КБ; Groq-цепочка — запасная
+    if page:
+        return page
     for attempt in range(2):
         try:
             out, model = open_brain.chat("coder", [{"role": "user", "content": prompt}], max_tokens=8000,
@@ -196,6 +220,37 @@ def generate(text: str, about_me: bool) -> tuple[str, str]:
     if why:
         _emit(f"_Мозг не справился ({why[:120]}) — делаю по своему шаблону._")
     return template(facts if about_me else text), "шаблон"
+
+
+STAGES = [("<style", "_Пишу оформление…_"), ("</style>", "_Стили готовы — пишу шапку…_"), ("<section", "_Шапка готова — пишу разделы…_"),
+          ("<footer", "_Разделы готовы — пишу подвал…_")]
+
+
+def _fast_html(prompt: str, max_tokens: int) -> tuple[str, str] | None:
+    """Claude Haiku через claude_fast, стримом; по ходу — строки прогресса в чат. None — не вышло (тогда Groq)."""
+    try:
+        import claude_fast
+        buf, said, t0 = "", set(), time.time()
+        for d in claude_fast.stream([{"role": "user", "content": prompt}], model="claude-haiku-5-5",
+                                    max_tokens=max_tokens, timeout=60):
+            buf += d
+            low = buf[-400:].lower()
+            for tag, line in STAGES:
+                if tag not in said and tag in low:
+                    said.add(tag)
+                    _emit(line)
+            if time.time() - t0 > 75:
+                break
+    except Exception as e:  # noqa: BLE001
+        _emit(f"_Claude не ответил ({type(e).__name__}) — пишу через запасной мозг…_")
+        return None
+    m = re.search(r"```html?\s*\n(.*?)(?:```|\Z)", buf, re.S | re.I) or re.search(r"(<!DOCTYPE html.*)", buf, re.S | re.I)
+    if not m or "<body" not in m.group(1).lower():
+        return None
+    page = m.group(1).strip()
+    if "</html>" not in page.lower():       # оборвался по лимиту — браузер простит, но закроем теги
+        page += "\n</body></html>"
+    return page, "claude-haiku-5-5"
 
 
 def template(body: str) -> str:
@@ -232,12 +287,17 @@ def serve(name: str, folder: Path) -> tuple[int | None, str]:
         if p.poll() is not None:
             break
         time.sleep(0.25)
+    if p.poll() is None and probe(port, 3):   # 04.12 night: медленный первый ответ — ещё одна проверка, а не «не смог»
+        st[name] = {"pid": p.pid, "port": port, "dir": str(folder), "at": time.strftime("%Y-%m-%d %H:%M")}
+        st["_last"] = st[name] | {"name": name, "t": time.time()}
+        _save(st)
+        return port, ""
     try:
         p.terminate()
     except OSError:
         pass
-    tail = (folder / ".server.log").read_text(errors="ignore")[-300:]
-    return None, f"сервер не ответил ({tail.strip() or 'без вывода'})"
+    # 04.12 night: раньше сюда шёл хвост лога http.server («GET / HTTP/1.1 200 …») — он попадал в ответ и голос
+    return None, f"сервер на порту {port} не ответил за 10 секунд (лог: ~/Altron-code/{folder.name}/.server.log)"
 
 
 def open_url(url: str) -> bool:
@@ -250,23 +310,34 @@ def create(text: str) -> str:
     name = slugify(text, about)
     folder = CODE_DIR / name
     folder.mkdir(parents=True, exist_ok=True)
+    _say_first("Пишу сайт, секунд через двадцать открою.")
     _emit(f"_Пишу сайт в ~/Altron-code/{name}…_")
-    _say_first("Пишу сайт, через минуту открою его в браузере.")
     html_code, model = generate(text, about)
+    if (folder / "index.html").exists():
+        _backup(folder)
     (folder / "index.html").write_text(html_code, encoding="utf-8")
-    _emit("_Запускаю сервер и проверяю, что страница открывается…_")
-    return launch(name, folder, f"Сделал сайт ({model}): ~/Altron-code/{name}/index.html.")
+    _emit(f"_Страница готова ({len(html_code) // 1024} КБ, {model}) — запускаю и проверяю…_")
+    return launch(name, folder, "Сайт готов:")
 
 
 def launch(name: str, folder: Path, head: str = "") -> str:
+    """04.12 night: итог одной строкой — адрес; «останови сайт» знают и так."""
     port, err = serve(name, folder)
     if not port:
         return f"{head} Запустить не смог: {err}. Ничего не открыл.".strip()
     url = f"http://localhost:{port}/"
-    opened = open_url(url)
-    tail = f"Проверил — отвечает 200, открыл в Chrome: {url}" if opened else \
-        f"Сервер работает (ответ 200): {url}, но Chrome открыть не смог — откройте ссылку сами."
-    return f"{head} {tail}\nОстановить: «останови сайт».".strip()
+    tail = f"открыл {url} — страница отвечает." if open_url(url) else \
+        f"работает на {url}, но Chrome не открылся — откройте ссылку сами."
+    return f"{head or 'Сайт ' + name + ':'} {tail}".strip()
+
+
+def _backup(folder: Path, keep: int = 3) -> None:
+    """Старую версию — в .old/ рядом, хранить последние 3 (раньше index.bak-*.html копились без счёта)."""
+    old = folder / ".old"
+    old.mkdir(exist_ok=True)
+    (old / f"index-{time.strftime('%m%d-%H%M%S')}.html").write_bytes((folder / "index.html").read_bytes())
+    for f in sorted(old.glob("index-*.html"))[:-keep]:
+        f.unlink(missing_ok=True)
 
 
 def stop(text: str) -> str:
@@ -302,7 +373,7 @@ def listing() -> str:
 
 def improve(text: str) -> str:
     """«ещё лучше сделай», «переделай портфолио», «добавь раздел …» — правит последний сайт и открывает заново."""
-    _say_first("Переделываю сайт, через минуту покажу.")
+    _say_first("Переделываю сайт, примерно полминуты.")
     import open_brain
     last = _load().get("_last") or {}
     folder = Path(last.get("dir", ""))
@@ -318,7 +389,10 @@ def improve(text: str) -> str:
               "карточки, адаптив под телефон.\n"
               f"Просьба: {text}\n" + (f"Факты о хозяине:\n{facts}\n" if facts else "") + f"```html\n{cur[:30000]}\n```")
     new, model = "", ""
-    for _ in range(2):
+    got = _fast_html(prompt, 10000)   # 04.12 night: Haiku стримом с прогрессом (было: Groq 64 с молча)
+    if got and "</html>" in got[0].lower():
+        new, model = got
+    for _ in range(0 if new else 2):
         try:
             out, model = open_brain.chat("coder", [{"role": "user", "content": prompt}], max_tokens=12000,
                                          temperature=0.4, timeout=180)
@@ -332,9 +406,9 @@ def improve(text: str) -> str:
             break
     if not new:
         return f"Улучшить не смог ({model or 'мозг вернул не HTML'}). Старый сайт не тронул: http://localhost:{last.get('port')}/"
-    (folder / f"index.bak-{time.strftime('%H%M%S')}.html").write_text(cur, encoding="utf-8")
+    _backup(folder)
     page.write_text(new, encoding="utf-8")
-    return launch(last["name"], folder, f"Переделал сайт ({model}), старую версию сохранил рядом.")
+    return launch(last["name"], folder, "Переделал сайт (старая версия — в папке .old):")
 
 
 def open_last(text: str) -> str:
@@ -345,13 +419,28 @@ def open_last(text: str) -> str:
             return f"Открыл http://localhost:{port}/ — страница отвечает." if open_url(f"http://localhost:{port}/") \
                 else f"http://localhost:{port}/ работает, но Chrome не открылся."
         return f"На localhost:{port} сейчас ничего не отвечает, поэтому не открываю. Скажите «напиши сайт … и запусти»."
-    last = _load().get("_last")
+    st = _load()
+    last = st.get("_last")
+    # 04.12 night: сначала — уже работающий сайт (последний, потом любой мой), открыть за доли секунды
+    live = [(k, v) for k, v in st.items() if k != "_last" and _alive(v.get("pid", 0))]
+    live.sort(key=lambda kv: kv[0] != (last or {}).get("name"))
+    for k, v in live:
+        if probe(v["port"], 0.7):
+            url = f"http://localhost:{v['port']}/"
+            return f"Открыл {url} ({k})." if open_url(url) else f"Сайт {k} работает на {url}, но Chrome не открылся."
     if not last:
-        return "Я ещё не запускал ни одного сайта. Скажите, например: «напиши сайт-портфолио обо мне и запусти на localhost»."
+        port = next((p for p in DEV_PORTS if probe(p, 0.2)), None)   # чужой дев-сервер (npm run dev и т.п.)
+        if port:
+            url = f"http://localhost:{port}/"
+            return f"Открыл {url}." if open_url(url) else f"На {url} что-то работает, но Chrome не открылся."
+        return "Я ещё не запускал ни одного сайта. Скажите, например: «сделай сайт-визитку и запусти»."
     folder = Path(last["dir"])
     if not (folder / "index.html").exists():
         return f"Папки {folder} больше нет — нечего запускать."
     return launch(last["name"], folder)
+
+
+DEV_PORTS = (3000, 5173, 4200, 8000, 8080)
 
 
 # ---------- вход из Альтрона ----------
@@ -372,19 +461,23 @@ def command(text: str) -> str | None:
         return listing()
     last = _load().get("_last") or {}
     recent = time.time() - last.get("t", 0) < 3600
-    if OPEN_LOCAL.match(t) and (re.search(r"host|хост", t, re.I) or recent):
+    if OPEN_LOCAL.match(t) and (re.search(r"host|хост|мой|наш|moy|последн", t, re.I) or recent
+                                or (last and re.search(r"сайт|sayt|страниц", t, re.I))):
         return open_last(t)
     if URL.search(t) and re.match(r"^(открой|otkroy|otkroi|zapusti|запусти)", t, re.I):
         return open_last(t)
     if IMPROVE.search(t) and last and (recent or re.search(SITE, t, re.I)) and not re.search(r"код|скрипт|kod|skript", t, re.I):
         return improve(t)
-    if CREATE.search(t) and re.search(LOCAL, t, re.I):
+    if (CREATE.search(t) and re.search(LOCAL, t, re.I)) or (CREATE_DIRECT.search(t) and not NOT_SITE.search(t)):
         return create(t)
-    if HOSTWORD.search(t) and re.search(r"запусти|zapusti|открой|otkroy|otkroi|сделай|sdelay|sdelai", t, re.I):
-        if recent:
-            return open_last(t)
-        prev = earlier_request()
-        return create(prev) if prev else open_last(t)
+    if HOSTWORD.search(t) and re.search(r"запусти|zapusti|открой|otkroy|otkroi|покажи|pokaji|сделай|sdelay|sdelai", t, re.I):
+        # 04.12 night: «открой локальный хост» больше не строит новый сайт (было 19–30 с) — открывает готовый.
+        # Строим только по «сделай … на localhost» без описания — по прошлой просьбе из разговора.
+        if re.search(r"сделай|sdelay|sdelai", t, re.I) and not recent:
+            prev = earlier_request()
+            if prev:
+                return create(prev)
+        return open_last(t)
     return None
 
 
@@ -410,6 +503,13 @@ def selftest() -> bool:
            "открой youtube": False, "напиши скрипт для переименования файлов": False, "открой сайт kun.uz": False}
     if any(bool(CREATE.search(t) and re.search(LOCAL, t, re.I)) != v for t, v in phr.items()):
         return False
+    direct = {"сделай мне сайт для барбершопа": True, "напиши сайт про мою компанию": True, "сделай интернет-магазин": True,
+              "сделай сайт-визитку кофейни": True, "сделай скриншот сайта": False, "напиши скрипт для парсинга сайта": False,
+              "открой сайт kun.uz": False, "как сделать сайт": False}
+    if any(bool(CREATE_DIRECT.search(t) and not NOT_SITE.search(t)) != v for t, v in direct.items()):
+        return False
+    if not all(OPEN_LOCAL.match(t) for t in ("открой мой сайт", "тогда открой локальный хост", "открой localhost")):
+        return False
     if not (STOP.search("останови сайт") and LIST.search("какие сайты запущены")):
         return False
     real_state, real_open = STATE_FILE, open_url
@@ -420,7 +520,7 @@ def selftest() -> bool:
         (tmp / "index.html").write_text("<html><body>ok</body></html>", encoding="utf-8")
         r = launch("selftest", tmp)
         port = _load().get("selftest", {}).get("port")
-        good = bool(port) and port not in RESERVED and probe(port) and opened and "200" in r
+        good = bool(port) and port not in RESERVED and probe(port) and opened and "localhost" in r
         good = good and "selftest" in listing() and "Остановил" in stop("останови сайт")
         time.sleep(0.5)
         import webdev_ext

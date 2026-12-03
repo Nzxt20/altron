@@ -107,6 +107,15 @@ def _secs(v: str | None, default: float) -> float:
         return default
 
 
+def _fold(msgs: list[dict]) -> list[dict]:
+    """04.12 night: Gemini-lite не видит свежие данные отдельным system — см. claude_fast.gemini_fold."""
+    try:
+        import claude_fast
+        return claude_fast.gemini_fold(msgs)
+    except Exception:  # noqa: BLE001
+        return msgs
+
+
 def _ready(model: str, need: int) -> bool:
     """Можно ли сейчас звать модель: не в «429» и лимита хватит на этот запрос."""
     import time
@@ -186,6 +195,61 @@ def stream(msgs: list[dict], max_tokens: int = 450, temperature: float = 0.5):
         # примерно токенов на запрос: русский ≈ 3 символа/токен + ответ; меньше 3000 в остатке — не ждём «429»
         need = max(3000, sum(len(m["content"]) for m in clean) // 3 + max_tokens)
         net_failed: list[str] = []
+        # 04.12 night (хозяин: «думает 3–5 с — сразу следующая»): Claude первым, но гонкой — молчит 0,8 с или 429/529 →
+        # параллельно следующая готовая модель (Gemini ~1 с / Groq), кто первым дал слово — тот и говорит.
+        if models and models[0][0] == "anthropic" and _ready(models[0][1], need) and _endpoint("anthropic"):
+            import claude_fast
+            backups = [m for m in models[1:] if m[0] in ("gemini", "groq") and _endpoint(m[0]) and _ready(m[1], need)]
+            backups.sort(key=lambda m: m[0] != "gemini")   # Gemini стабильнее Groq (у бесплатного Groq частые 429)
+            tmo = httpx.Timeout(30, connect=2.5, read=6)
+
+            def _claude():
+                try:
+                    yield from claude_fast.stream(clean, models[0][1], max_tokens, tmo)
+                except claude_fast.Busy as e:
+                    _busy_until[models[0][1]] = time.time() + (60 if e.status in (429, 529) else 1800)
+                    A.log("voice_llm_busy", model=models[0][1], status=e.status)
+                    raise
+
+            def _compat(provider: str, model: str, extra: dict):
+                url, key = _endpoint(provider)
+                with A.STATE["voice_http"].stream(
+                        "POST", f"{url}/chat/completions", headers={"Authorization": f"Bearer {key}"}, timeout=tmo,
+                        json={"model": model, "messages": _fold(clean) if provider == "gemini" else clean, "stream": True,
+                              "max_tokens": max_tokens,
+                              "temperature": temperature, **extra}) as r:
+                    if r.status_code in (429, 503):
+                        _busy_until[model] = time.time() + max(60.0, min(1800.0, _secs(r.headers.get("retry-after"), 60)))
+                        A.log("voice_llm_busy", model=model, status=r.status_code, wait=r.headers.get("retry-after"))
+                    r.raise_for_status()
+                    for line in r.iter_lines():
+                        if not line.startswith("data: ") or line.strip() == "data: [DONE]":
+                            continue
+                        d = (json.loads(line[6:]).get("choices") or [{}])[0].get("delta", {}).get("content")
+                        if d:
+                            yield d
+            makers = [(f"anthropic:{models[0][1]}", _claude)] + \
+                [(f"{p}:{md}", (lambda p=p, md=md, ex=ex: _compat(p, md, ex))) for p, md, ex in backups[:3]]
+            info: dict = {}
+            t0, got = time.time(), False
+            try:
+                for d in claude_fast.race(makers, hedge_after=0.8, hedge_max=4, info=info):
+                    if not got:
+                        prov, _, mdl = info.get("won", ":").partition(":")
+                        LAST.update(provider=prov, model=mdl)
+                    got = True
+                    yield d
+            except Exception as e:  # noqa: BLE001 — все в гонке упали: дальше обычная цепочка
+                A.log("voice_llm_error", model="race", error=str(e)[:200])
+            for name, e in info.get("errors", []):
+                if not isinstance(e, claude_fast.Busy):
+                    A.log("voice_llm_error", model=name, error=str(e)[:200])
+                    k = name.split(":", 1)[1]
+                    _busy_until[k] = max(_busy_until.get(k, 0), time.time() + 60)
+            if got:
+                A.log("llm", smart=True, model=info.get("won"), stream=True, voice=True, race=True,
+                      secs=round(time.time() - t0, 1), prompt=msgs[-1]["content"][:200])
+                return
         for attempt in (0, 1):
             dead: set[str] = set()
             if attempt:
@@ -205,33 +269,46 @@ def stream(msgs: list[dict], max_tokens: int = 450, temperature: float = 0.5):
                     # ждать первый кусок не дольше 3 с (Gemini) / 6 с (Groq): иначе — следующая модель
                     tmo = httpx.Timeout(30, connect=6, read=12) if attempt else \
                         httpx.Timeout(30, connect=2.5, read=3 if provider == "gemini" else 6)
-                    with A.STATE["voice_http"].stream(
-                            "POST", f"{url}/chat/completions", headers={"Authorization": f"Bearer {key}"}, timeout=tmo,
-                            json={"model": model, "messages": clean, "stream": True,
-                                  ("max_completion_tokens" if provider == "openai" else "max_tokens"): max_tokens,
-                                  **({} if provider in ("openai", "anthropic") else {"temperature": temperature}), **extra}) as r:
-                        if provider == "openai" and r.status_code in (401, 402, 403, 429):   # лимит/нет денег/ключа
-                            _busy_until[model] = time.time() + 1800   # 01.12: баланс OpenAI пуст — не стучаться каждые 10 мин
-                            A.log("voice_llm_busy", model=model, status=r.status_code, wait="1800")
-                            continue
-                        if r.status_code in (429, 503):   # лимит / «high demand»: пропустить минуту (до 2 мин)
-                            wait = max(60.0, min(1800.0, _secs(r.headers.get("retry-after"), 60)))   # как велит Groq, до 30 мин
-                            _busy_until[model] = time.time() + wait
-                            A.log("voice_llm_busy", model=model, status=r.status_code, wait=r.headers.get("retry-after"))
-                            continue
-                        left = r.headers.get("x-ratelimit-remaining-tokens")
-                        if left and left.isdigit():
-                            _left[model] = (int(left), time.time() + _secs(r.headers.get("x-ratelimit-reset-tokens"), 60))
-                        r.raise_for_status()
-                        for line in r.iter_lines():
-                            if not line.startswith("data: ") or line.strip() == "data: [DONE]":
-                                continue
-                            d = (json.loads(line[6:]).get("choices") or [{}])[0].get("delta", {}).get("content")
-                            if d:
+                    if provider == "anthropic":   # 03.12: родной API Anthropic — первое слово ~1,2 с (см. claude_fast.py)
+                        import claude_fast
+                        try:
+                            for d in claude_fast.stream(clean, model, max_tokens, tmo):
                                 if not got:
                                     LAST.update(provider=provider, model=model)
                                 got = True
                                 yield d
+                        except claude_fast.Busy as e:
+                            _busy_until[model] = time.time() + (60 if e.status in (429, 529) else 1800)
+                            A.log("voice_llm_busy", model=model, status=e.status)
+                            continue
+                    else:
+                        with A.STATE["voice_http"].stream(
+                                "POST", f"{url}/chat/completions", headers={"Authorization": f"Bearer {key}"}, timeout=tmo,
+                                json={"model": model, "messages": clean, "stream": True,
+                                      ("max_completion_tokens" if provider == "openai" else "max_tokens"): max_tokens,
+                                      **({} if provider in ("openai", "anthropic") else {"temperature": temperature}), **extra}) as r:
+                            if provider == "openai" and r.status_code in (401, 402, 403, 429):   # лимит/нет денег/ключа
+                                _busy_until[model] = time.time() + 1800   # 01.12: баланс OpenAI пуст — не стучаться каждые 10 мин
+                                A.log("voice_llm_busy", model=model, status=r.status_code, wait="1800")
+                                continue
+                            if r.status_code in (429, 503):   # лимит / «high demand»: пропустить минуту (до 2 мин)
+                                wait = max(60.0, min(1800.0, _secs(r.headers.get("retry-after"), 60)))   # как велит Groq, до 30 мин
+                                _busy_until[model] = time.time() + wait
+                                A.log("voice_llm_busy", model=model, status=r.status_code, wait=r.headers.get("retry-after"))
+                                continue
+                            left = r.headers.get("x-ratelimit-remaining-tokens")
+                            if left and left.isdigit():
+                                _left[model] = (int(left), time.time() + _secs(r.headers.get("x-ratelimit-reset-tokens"), 60))
+                            r.raise_for_status()
+                            for line in r.iter_lines():
+                                if not line.startswith("data: ") or line.strip() == "data: [DONE]":
+                                    continue
+                                d = (json.loads(line[6:]).get("choices") or [{}])[0].get("delta", {}).get("content")
+                                if d:
+                                    if not got:
+                                        LAST.update(provider=provider, model=model)
+                                    got = True
+                                    yield d
                     if got:
                         A.log("llm", smart=True, model=f"{provider}:{model}", stream=True, voice=True,
                               secs=round(time.time() - t0, 1), prompt=msgs[-1]["content"][:200])

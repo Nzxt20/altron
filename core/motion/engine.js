@@ -848,7 +848,7 @@ function callouts(t, i) {
     const p = project(model.anchors[c.part]);
     if (p.z > 1 || p.x < 40 || p.x > W - 40 || p.y < 380 || p.y > 1280) return;   // деталь за кадром — без выноски
     const dir = p.x < W * 0.55 ? 1 : -1;
-    const ex = clamp(p.x + dir * (150 + 30 * k), 140, W - 140), ey = clamp(p.y - 170 - 90 * k, 520, 1240);
+    const ex = clamp(p.x + dir * (150 + 30 * k), 140, W - 140), ey = clamp(p.y - 170 - 90 * k, 610, 1240);
     const lx = ex + dir * 230;
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; alpha(0.9 * out);
     const k1 = eout(a);

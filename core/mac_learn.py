@@ -163,6 +163,12 @@ def handle(t: str, low: str, state: dict) -> str | None:
         last = state.get("last_mac_action")
         if not last or time.time() - last["t"] > 600:
             return None   # не про навык — пусть обработает обычное «запомни»
+        try:   # 04.12 night (fix-memory): проверки (selftest/стенд) не сохраняют навыков Мака
+            import brain
+            if brain.learning_off():
+                return "Проверочный режим: навык не сохраняю."
+        except Exception:  # noqa: BLE001
+            pass
         SKILLS.parent.mkdir(parents=True, exist_ok=True)
         items = [x for x in load() if x["phrase"] != last["phrase"]]   # та же фраза — заменить, не дублировать
         items.append({"phrase": last["phrase"], "kind": last["kind"], "script": last["script"],

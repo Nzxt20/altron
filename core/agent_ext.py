@@ -458,12 +458,31 @@ def wrote_files(sess: dict) -> bool:
     return any(WROTE.search(str(c)) for c, _ in sess.get("log", []))
 
 
+GONE_WORDS = re.compile(r"удал|переимен|перенес|перемест|убрал|стёр|стер\b|deleted|removed|renamed", re.I)
+
+
+def removed_names(sess: dict) -> set[str]:
+    """04.12 night: имена файлов/папок, которые агент удалил или перенёс (rm/mv/trash) — им можно не существовать."""
+    out: set[str] = set()
+    for c, _ in sess.get("log", []) or []:
+        for part in re.split(r"&&|\|\||;|\n", str(c)):
+            m = re.match(r"\s*(rm|rmdir|mv|trash|unlink)\s+(.+)$", part.strip())
+            if not m:
+                continue
+            args = [a.strip("'\"") for a in m.group(2).split() if not a.startswith("-")]
+            if m.group(1) == "mv":
+                args = args[:-1]   # куда перенесли — должно существовать
+            out |= {Path(a).name for a in args if a}
+    return out
+
+
 def verify_goal(text: str, sess: dict, d, tests: bool = True) -> dict:
     """887: проверки итога: упомянутые пути существуют, локальные адреса отвечают, тесты проекта проходят.
     → {"ok": bool, "checks": [(что, ок, деталь)], "failed": [..]}"""
     checks: list[tuple[str, bool, str]] = []
     base = Path(d)
     seen = set()
+    gone = removed_names(sess)
     for m in re.finditer(r"`((?:/|~/)[^`\s]+)`|(?<![\w/])((?:/Users|/Volumes|~)/[\w./~-]+)", text or ""):
         raw = (m.group(1) or m.group(2)).rstrip(".,:;)")
         if raw in seen or len(seen) >= 6 or raw.startswith(tuple(OWN.protected())):
@@ -472,17 +491,20 @@ def verify_goal(text: str, sess: dict, d, tests: bool = True) -> dict:
         p = Path(os.path.expanduser(raw))
         if not p.is_absolute():
             p = base / p
+        if not p.exists() and (p.name in gone or GONE_WORDS.search(text or "")):
+            continue   # 04.12 night: удалённый/переименованный путь и не должен существовать (раньше — ложный ❌)
         checks.append((f"путь {raw}", p.exists(), "" if p.exists() else "не найден"))
-    for m in list(re.finditer(r"https?://(?:127\.0\.0\.1|localhost):(\d{2,5})[^\s)>\]`]*", text or ""))[:2]:
+    for m in list(re.finditer(r"https?://(?:127\.0\.0\.1|localhost):(\d{2,5})[^\s)>\]`»\"']*", text or ""))[:2]:
         if os.environ.get("ALTRON_SELFTEST"):
             break
         import urllib.request
+        url = m.group(0).rstrip(".,:;!?")   # 04.12 night: «…:8110.» — точка конца фразы не часть адреса
         try:
-            code = urllib.request.urlopen(m.group(0), timeout=2).status
-            checks.append((f"адрес {m.group(0)}", code < 500, f"код {code}"))
+            code = urllib.request.urlopen(url, timeout=2).status
+            checks.append((f"адрес {url}", code < 500, f"код {code}"))
         except Exception as e:  # noqa: BLE001
             code = getattr(e, "code", None)
-            checks.append((f"адрес {m.group(0)}", bool(code and code < 500), f"не отвечает ({str(e)[:50]})"))
+            checks.append((f"адрес {url}", bool(code and code < 500), f"не отвечает ({str(e)[:50]})"))
     if tests and wrote_files(sess):
         ok, tail = run_tests(base)
         if ok is not None:
@@ -823,13 +845,23 @@ def from_anthropic(data: dict) -> dict:
     return msg
 
 
+_NO_THINK_BAD: set[str] = set()
+
+
 def anthropic_chat(msgs: list[dict], tools, model: str, keyfile: str, max_tokens: int) -> dict:
     import httpx
     body = to_anthropic(msgs, tools, max_tokens, model)
     if isinstance(tools, list) and tools:
         body["tool_choice"] = {"type": "auto"}
-    r = httpx.post("https://api.anthropic.com/v1/messages", json=body, timeout=240,
+    if "haiku" in model and model not in _NO_THINK_BAD:   # 04.12 night: Haiku скрыто «думал» — +1–3 с на каждый шаг агента
+        body["thinking"] = {"type": "disabled"}
+    # 04.12 night: вызов API иногда «висит» 77–87 с (замер) — Haiku ждём до 45 с, потом ask() берёт запасную модель
+    tmo = httpx.Timeout(240, connect=8, read=45) if "haiku" in model else 240
+    r = httpx.post("https://api.anthropic.com/v1/messages", json=body, timeout=tmo,
                    headers={"x-api-key": Path(keyfile).read_text().strip(), "anthropic-version": "2023-06-01"})
+    if r.status_code == 400 and "thinking" in body and "thinking" in r.text:
+        _NO_THINK_BAD.add(model)
+        return anthropic_chat(msgs, tools, model, keyfile, max_tokens)
     if r.status_code >= 400:
         raise HTTPFail(r.status_code, r.text, r.headers)
     msg = from_anthropic(r.json())

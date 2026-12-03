@@ -66,7 +66,9 @@ def _chats() -> list[dict]:
         try:
             c = json.loads(f.read_text(encoding="utf-8"))
             out.append({"id": c["id"], "title": c.get("title") or "Новый чат", "updated": c.get("updated", ""),
-                        "project": c.get("project") or "general"})
+                        "project": c.get("project") or "general", "parent": c.get("parent"),   # 04.12 code-mode
+                        "pinned": bool(c.get("pinned")), "archived": bool(c.get("archived")), "mode": c.get("mode") or "chat", "folder": c.get("folder"),
+                        "kids": len(c.get("children", []))})
         except (json.JSONDecodeError, KeyError, OSError):
             pass
     return sorted(out, key=lambda x: x["updated"], reverse=True)

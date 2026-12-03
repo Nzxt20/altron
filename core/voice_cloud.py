@@ -28,8 +28,20 @@ _state = {"busy_until": 0.0, "c": None}
 def _client():
     import httpx
     if _state["c"] is None:
-        _state["c"] = httpx.Client(timeout=httpx.Timeout(10, connect=3))
+        # 04.12 night: keep-alive 5 с (по умолчанию) — почти каждая фраза платила +0,25–0,5 с за новое TLS
+        _state["c"] = httpx.Client(timeout=httpx.Timeout(10, connect=3), limits=httpx.Limits(keepalive_expiry=300))
     return _state["c"]
+
+
+def warm() -> None:
+    """Открыть TLS-соединение с Groq заранее (вызывается в начале речи, в фоне): без ключа, без лимита."""
+    if time.time() - _state.get("warm_t", 0) < 30:
+        return
+    _state["warm_t"] = time.time()
+    try:
+        _client().get("https://api.groq.com/openai/v1/models", timeout=3)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _wav(audio: np.ndarray) -> bytes:

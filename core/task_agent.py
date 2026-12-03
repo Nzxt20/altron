@@ -107,6 +107,28 @@ def heuristic(text: str, ru: str | None = None) -> str:
     return "maybe" if maybe else "chat"
 
 
+KIND_SYS = ("Голосовой помощник Альтрон на Mac хозяина. task — надо ДЕЙСТВОВАТЬ на компьютере: создать/изменить/запустить/"
+            "исправить/улучшить/удалить/переименовать файлы, код, сайт, программу, установить, открыть, посчитать по файлам. chat — хватит "
+            "ответа текстом (вопрос, совет, объяснение, шутка, стих, перевод). Транслит с опечатками: «ywe lute sdelay» = «ещё лучше сделай»; "
+            "«это/его/ещё лучше» — про предыдущие реплики. Ответь ОДНИМ словом: task или chat.")
+
+
+def _fast_kind(user: str) -> str | None:
+    """04.12 night: task/chat за ~0,6–1 с: Claude Haiku через claude_fast (поток, без мышления), жёсткий таймаут 1,6 с."""
+    try:
+        import httpx
+        import claude_fast
+        got = ""
+        for d in claude_fast.stream([{"role": "system", "content": KIND_SYS}, {"role": "user", "content": user}], max_tokens=5,
+                                    timeout=httpx.Timeout(2.0, connect=0.8, read=1.6)):
+            got += d.lower()
+            if "task" in got or "chat" in got:
+                break
+        return "task" if "task" in got else "chat" if "chat" in got else None
+    except Exception:  # noqa: BLE001 — нет ключа/лимит/сеть: старый путь
+        return None
+
+
 def is_task(text: str, use_llm: bool = True) -> bool:
     ru = _ru(text) if use_llm else None
     h = heuristic(text, ru)
@@ -117,13 +139,17 @@ def is_task(text: str, use_llm: bool = True) -> bool:
     import intents
     ctx = "\n".join(("Хозяин: " if m.get("role") == "user" else "Альтрон: ") + re.sub(r"\s+", " ", m.get("content", ""))[:300]
                     for m in _hist(4))
+    user = (f"Разговор:\n{ctx}\n\n" if ctx else "") + f"Сейчас: {text}" + (f" (= {ru})" if ru and ru != text else "")
+    k = _fast_kind(user)   # 04.12 night: было 1–2,5 с до первого слова «Берусь…» — теперь Haiku без мышления, ≤1,5 с
+    if k:
+        return k == "task"
     data = intents._ask_json(
         "Ты решаешь, что нужно голосовому помощнику Альтрон на Mac хозяина. task — надо ДЕЙСТВОВАТЬ на компьютере: "
         "создать/изменить/запустить/исправить/улучшить файлы, код, сайт, программу, установить, открыть, проверить, "
         "найти и сделать. chat — достаточно ответить текстом (вопрос, совет, объяснение, шутка, стих, перевод). "
         "Хозяин пишет транслитом с опечатками («ywe lute sdelay» = «ещё лучше сделай»). «это/его/ещё лучше» — смотри "
         "предыдущие реплики. JSON: {\"kind\": \"task\"|\"chat\"}",
-        (f"Разговор:\n{ctx}\n\n" if ctx else "") + f"Сейчас: {text}" + (f" (= {ru})" if ru and ru != text else ""), 4.0)
+        user, 2.5)
     if isinstance(data, dict) and data.get("kind") in ("task", "chat"):
         return data["kind"] == "task"
     return h == "task"
@@ -266,17 +292,23 @@ SYSTEM = ("Ты Альтрон — самостоятельный агент н�
           "open_url (Chrome), skill (готовые умения Альтрона русской фразой), think (блокнот для рассуждений), python (постоянный REPL), "
           "analyze_long (очень длинный файл порциями), subtasks (подзадачи с зависимостями).\n"
           "Порядок: 1) пойми задачу (учти разговор: «это», «ещё лучше», «исправь» — про последнее, о чём шла речь); "
-          "2) посмотри, что уже есть (ls, read_file); 3) сделай; 4) ОБЯЗАТЕЛЬНО проверь результат: сайт/сервер — curl -sI "
-          "http://127.0.0.1:порт, код — запусти или тест, файл — ls/cat, установка — --version; 5) итог.\n"
+          "2) существующий проект или файл — сначала посмотри (read_file, ls); новую простую вещь делай сразу, без разведки; "
+          "3) сделай и 4) ОБЯЗАТЕЛЬНО проверь — лучше в той же команде через &&: `mkdir -p X && printf … > X/f && cat X/f`, "
+          "`mv a b && ls`; сайт/сервер — curl -sI http://127.0.0.1:порт, код — запусти или тест, установка — --version; 5) итог.\n"
+          "Задача на одну команду (посчитать, показать, вывести) — выполни её и назови результат в итоге. "
+          "Исправляй только то, о чём просили, не меняя остальное поведение; другое замеченное — предложи одной строкой, не меняй сам. "
+          "git commit/push, git init — только если об этом просили. "
+          "Не выдумывай контакты, адреса, телефоны, цены и отзывы — ставь заметные заглушки [адрес], [телефон] и скажи об этом.\n"
           "Новые проекты — в ~/Altron-code/<имя>. Пиши абсолютные пути (/Users/…); ~ никогда не бери в кавычки — "
           "\"~/x\" не раскрывается, пиши \"$HOME/x\". Если чат открыт в папке проекта — работай в ней. Python-зависимости только в venv. Есть Homebrew, "
           "git, gh, node, npm, uv, python3.11/3.13, ffmpeg, yt-dlp. Сервер запускай только через background, порт 8100–8199, "
           "привязка 127.0.0.1, потом curl-проверка, потом open_url. Не трогай папку Альтрона, ~/.ssh и ключи без "
           "прямой просьбы; ключи не печатай. Одна ошибка дважды — смени подход.\n"
-          "Итог (текстом, БЕЗ вызова инструмента): 2–5 строк по-русски, просто: что сделал, где лежит, как открыть. "
+          "Итог (текстом, БЕЗ вызова инструмента) — его прочтут вслух: 1–3 коротких строки по-русски, просто: что сделал и главный "
+          "результат (число, ответ, адрес сайта). Без команд, без блоков кода, без полных путей (имя папки или файла можно). "
           "Пиши «сделал/запустил/открыл» ТОЛЬКО если это подтвердил инструмент. Не вышло — честно скажи, что и почему.")
-CHECK = ("Проверь себя: каждый пункт задачи сделан и ПРОВЕРЕН инструментом (curl/запуск/ls)? Если нет — продолжай "
-         "вызовами инструментов, без текста. Если да — итог 2–5 строк: только проверенное; что не вышло — честно.")
+CHECK = ("Сверь с задачей: каждый пункт сделан и ПРОВЕРЕН инструментом? Если нет — продолжай вызовами инструментов, без текста. "
+         "Если да — итог 1–3 строки для голоса: только проверенное; что не вышло — честно.")
 
 
 def _extra_context() -> str:
@@ -306,6 +338,9 @@ def _project_dir() -> str | None:
     if cwd and Path(cwd).is_dir() and Path(cwd).resolve() not in (CODE / "work", CODE, HOME):
         return str(Path(cwd).resolve())
     return None
+
+
+FIXCODE = re.compile(r"исправ|почин|ошибк|баг\b|\bbug|отлад|рефактор|isprav|pochin|oshibk|tuzat", re.I)
 
 
 def run(text: str) -> str:
@@ -374,7 +409,7 @@ def run(text: str) -> str:
         pass
     sess = {"sh": S.new_shell(str(d)), "root": str(d.resolve()), "step": 0, "secrets": S._secrets(), "log": [],
             "tools": TOOLS, "dispatch": dispatch, "pseudo": pseudo, "check": K.prompt("task_check", CHECK), "max_tokens": model["max_tokens"],
-            "smart": model["smart"],
+            "smart": model["smart"], "strong": bool(FIXCODE.search(ru or text)),   # 04.12 night: правка кода — Sonnet первым
             "msgs": [{"role": "system", "content": K.prompt("task_agent", SYSTEM) + lessons()},
                      {"role": "user", "content": goal + (f"\n\n{extra}" if extra else "") +
                       f"\n\nТекущая папка: {d}. Сделай задачу до конца и проверь."}]}
@@ -383,12 +418,16 @@ def run(text: str) -> str:
         out = agent_ext.autotest_round(sess, out, d, S, K)
     except Exception:  # noqa: BLE001
         pass
-    learn(text, ru, out, sess)
-    try:   # 02.12 jarvis-memory: чистый успех (5+ шагов без ошибок) → черновик навыка SKILL.md
-        import skill_recipes
-        skill_recipes.after_task(text, ru, out, sess)
-    except Exception:  # noqa: BLE001
-        pass
+    import threading   # 04.12 night: урок (+1 вызов мозга) и черновик навыка — после ответа, в фоне, а не до него
+
+    def _after():
+        learn(text, ru, out, sess)
+        try:   # 02.12 jarvis-memory: чистый успех (5+ шагов без ошибок) → черновик навыка SKILL.md
+            import skill_recipes
+            skill_recipes.after_task(text, ru, out, sess)
+        except Exception:  # noqa: BLE001
+            pass
+    threading.Thread(target=_after, daemon=True, name="agent-learn").start()
     return out
 
 

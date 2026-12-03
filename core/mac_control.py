@@ -372,6 +372,15 @@ def handle(t: str, low: str, state: dict) -> str | None:  # noqa: C901 — пр�
         return dark_mode(not m.group(3).startswith("свет"))
     if re.search(r"(т[её]мн\w*|ночн\w*)\s+(тем[уыае]\w*|режим\w*)|(тем[уыае]|режим\w*)\s+(\S+\s+)?(т[её]мн\w*|потемн\w*|ночн\w*)|dark\s*mode", low):
         return dark_mode(not re.search(r"\b(выключи|отключи|убери)\b", low))
+    # 04.12 night (стенд): «громкость максимум/на полную/ноль/минимум», «ovozni pasaytir/baland qil»
+    if re.search(r"(громкост\w*|звук\w*).{0,12}(максим|на полн|до упора|100)|максимальн\w* громкост", low):
+        return volume(value=100)
+    if re.search(r"(громкост\w*|звук\w*).{0,12}(минимум|минимальн|на ноль|ноль|до нуля)|минимальн\w* громкост", low):
+        return volume(value=0)
+    if re.search(r"ovoz\w*\s+(pasayt|kamayt|past)", low):
+        return volume(-10)
+    if re.search(r"ovoz\w*\s+(baland|oshir|ko'?tar)", low):
+        return volume(+10)
     if re.search(r"\b(громче|погромче)\b", low):
         return volume(+10)
     if re.search(r"\b(тише|потише)\b", low) and "музык" not in low:

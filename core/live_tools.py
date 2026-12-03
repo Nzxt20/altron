@@ -48,7 +48,8 @@ TTL = 600
 RULE = ("Если для ответа нужны свежие данные из интернета (погода, курс, новости, цены, события), а их нет "
         "в разделе «Свежие данные» выше, ответь РОВНО одной строкой «[[поиск: короткий запрос]]» и больше "
         "ничего — я найду и спрошу тебя снова. Никогда не проси хозяина сказать «найди» и не говори, "
-        "что не имеешь доступа к интернету.")
+        "что не имеешь доступа к интернету. Отвечай на языке вопроса хозяина (вопрос по-узбекски — ответ по-узбекски), "
+        "даже если данные выше по-русски.")   # 04.12 night: без мышления Haiku отвечал на узб. погоду по-русски
 
 
 def _city(text: str) -> str:
@@ -266,7 +267,7 @@ def claude_search_full(query: str) -> tuple[str, list[str]]:
         urls = list(dict.fromkeys(urls))
         return "".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip(), urls
     except Exception as e:  # noqa: BLE001
-        _log("live_error", source="claude_search", error=str(e)[:150])
+        _log("live_error", source="claude_search", error=(str(e) or repr(e))[:150])
         return "", []
 
 
@@ -303,7 +304,7 @@ def lookup(query: str, timeout: float = SEARCH_CAP, cap: float | None = None) ->
                 try:
                     got[name] = f.result() or ""
                 except Exception as e:  # noqa: BLE001
-                    _log("live_error", source=name, error=str(e)[:150])
+                    _log("live_error", source=name, error=(str(e) or repr(e))[:150])
             if got.get("news") or got.get("web"):   # главное есть — остальное ждём не дольше 0,3 с
                 end = min(end, time.time() + 0.3)
         ex2.shutdown(wait=False)
@@ -333,7 +334,7 @@ def lookup(query: str, timeout: float = SEARCH_CAP, cap: float | None = None) ->
     try:
         txt = ex.submit(work).result(timeout=cap if cap else timeout + 8)
     except Exception as e:  # noqa: BLE001
-        _log("live_error", query=query[:100], error=str(e)[:200])
+        _log("live_error", query=query[:100], error=(str(e) or repr(e))[:200])   # 04.12 night: пустой текст ошибки
         txt = ""
     finally:
         ex.shutdown(wait=False)

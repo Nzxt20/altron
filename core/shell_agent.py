@@ -47,7 +47,9 @@ TRUSTED_SH = re.compile(r"https://(astral\.sh|sh\.rustup\.rs|bun\.sh|deno\.land|
 WRITE_OPS = re.compile(r"(>|\btee\b|\bmv\b|\bcp\b|\brm\b|\bmkdir\b|\btouch\b|\bsed\s+-i|\bchmod\b|\bgit\s+clone\b|\bln\b)", re.I)
 PERSONAL = re.compile(r"(~|\$HOME|/Users/[^/\s]+)/(Desktop|Documents|Downloads|Pictures|Movies|Music|\.Trash|Library/Mobile Documents)|"
                       r"Рабочий стол|\.Trash\b", re.I)
-MOVE_DEL = re.compile(r"\b(mv|rm|rmdir|trash|unlink|ditto|rsync)\b|-delete\b|\bdelete\b|>\s*/|osascript", re.I)
+# 04.12 night: `ls ~/Desktop 2>/dev/null` и `ls ~/.Trash` — это чтение, «да» не нужно (раньше `>/dev/null` и «.Trash» считались удалением)
+MOVE_DEL = re.compile(r"(?<![./\w-])(mv|rm|rmdir|trash|unlink|ditto|rsync)\b|-delete\b|\bdelete\b|>\s*/(?!dev/null)|osascript", re.I)
+BIG_RM = re.compile(r"[*?]|^\.{1,2}/?$")   # rm по маске или «всё здесь»
 RM_R = re.compile(r"\brm\s+((?:-\w+\s+)*)(.+)$")
 
 
@@ -98,15 +100,24 @@ def danger(cmd: str, cwd: str, root: str) -> tuple[str, str] | None:
         return "ask", "перенос или удаление личных файлов (Рабочий стол, Документы, Загрузки, Корзина)"
     if CURL_SH.search(c) and not TRUSTED_SH.search(c):
         return "ask", "скачать скрипт из интернета и сразу запустить"
+    if re.search(r"-delete\b|\bxargs\s+(-\S+\s+)*rm\b|-exec\s+rm\b", c):   # 04.12 night: массовое удаление через find/xargs
+        return "ask", "удаление сразу многих файлов (find -delete / xargs rm)"
     for part in re.split(r"&&|\|\||;|\n", c):
         m = RM_R.search(part.strip())
         if m:   # 01.12: любое rm (и без -r) вне папки задачи — только после «да»
+            targets = [t for t in m.group(2).split() if not t.startswith("-")]
+            if len(targets) >= 3:   # 04.12 night: «удали все файлы» поимённо (rm a b c) — тоже только после «да»
+                return "ask", f"удаление сразу {len(targets)} файлов"
             for t in m.group(2).split():
                 if t.startswith("-"):
                     continue
                 p = os.path.realpath(os.path.join(cwd, os.path.expanduser(t.strip("'\""))))
                 if not root or not (p + "/").startswith(root.rstrip("/") + "/") or p == root.rstrip("/"):
                     return "ask", f"удаление папки {t}"
+                if BIG_RM.search(t.strip("'\"")):   # 04.12 night: «удали все файлы» — rm * даже в папке задачи только после «да»
+                    return "ask", f"удаление сразу многих файлов ({t})"
+                if os.path.dirname(p) in (str(HOME), str(HOME / "Altron-code")) and os.path.isdir(p):
+                    return "ask", f"удаление целого проекта {os.path.basename(p)}"
     return None
 
 
@@ -188,6 +199,7 @@ def clip(text: str, n: int) -> str:
 # ---------- мозг ----------
 ANTHROPIC_KEY = Path(str(OWN.api_file('Anthropic', 'api_key.txt')))
 SMART_MODEL = "claude-sonnet-5-5"
+FAST_MODEL = "claude-haiku-5-5"
 
 
 def brains(smart: bool = False) -> list[tuple[str, str, str]]:
@@ -195,8 +207,9 @@ def brains(smart: bool = False) -> list[tuple[str, str, str]]:
     smart (01.12, общий агент, хозяин разрешил): первым — Claude Sonnet, он точнее всех пишет код и зовёт инструменты."""
     cfg = ROOT / "config"
     out = []
-    if smart and ANTHROPIC_KEY.exists():
-        out.append(("https://api.anthropic.com/v1", str(ANTHROPIC_KEY), SMART_MODEL))
+    if smart and ANTHROPIC_KEY.exists():   # 04.12 night: шаги — Haiku без мышления (~1 с), Sonnet — запасной и после двух ошибок подряд
+        pair = [SMART_MODEL, FAST_MODEL] if smart == "strong" else [FAST_MODEL, SMART_MODEL]
+        out += [("https://api.anthropic.com/v1", str(ANTHROPIC_KEY), m) for m in pair]
     if (cfg / "groq.key").exists():
         out += [("https://api.groq.com/openai/v1", str(cfg / "groq.key"), "openai/gpt-oss-120b"),
                 ("https://api.groq.com/openai/v1", str(cfg / "groq.key"), "openai/gpt-oss-20b")]
@@ -323,6 +336,10 @@ def ask(msgs: list[dict], tools=True, max_tokens: int = 900, _waited: bool = Fal
                     COOL[model] = time.time() + (K.breaker_fail(model, kind) or 40)
                     last = f"{model}: {kind} {e.status}"
                     continue
+            except httpx.TimeoutException:   # 04.12 night: завис — не повторять ту же модель вторым путём, а взять следующую
+                COOL[model] = time.time() + 60
+                last = f"{model}: timeout"
+                continue
             except Exception:  # noqa: BLE001 — любой другой сбой родного пути: идём обычным (совместимым) путём ниже
                 pass
         body: dict = {"model": model, "messages": msgs}
@@ -537,6 +554,15 @@ def new_shell(cwd: str):
         return Shell(cwd)
 
 
+def tail_lines(out: str, n: int = 12, limit: int = 900) -> str:
+    rows = out.rstrip().splitlines()
+    cut = len(rows) > n
+    txt = "\n".join(rows[-n:])
+    if len(txt) > limit:
+        txt, cut = txt[-limit:], True
+    return (f"… (ещё {max(len(rows) - n, 0)} строк)\n" if cut else "") + txt
+
+
 def _exec(sess: dict, cmd: str) -> str:
     sh: Shell = sess["sh"]
     if not sh.alive():
@@ -548,7 +574,7 @@ def _exec(sess: dict, cmd: str) -> str:
     out = mask(out, sess["secrets"])
     secs = time.time() - t0
     status = f"остановлен по времени" if code is None else ("готово" if code == 0 else f"код {code}")
-    show = clip(out or "(ничего не напечатал)", 1800).replace(FENCE, "'''")
+    show = tail_lines(out or "(ничего не напечатал)").replace(FENCE, "'''")   # 04.12 night: в чат — хвост, не простыня
     _emit(f"{FENCE}terminal\n$ {mask(cmd, sess['secrets'])}\n{show}\n[{status} · {secs:.0f} с]\n{FENCE}")
     sess["log"].append((cmd, code))
     import agent_kit   # 02.12: длинный вывод — без повторов, с ошибками из середины (не только начало и конец)
@@ -638,8 +664,11 @@ def _loop(sess: dict) -> str:
         _compact(msgs, sess)
         try:
             no_tools = sess.pop("no_tools_next", False)   # повтор ошибки — один ход подумать без инструментов
+            smart = bool(sess.get("smart"))
+            if smart and (sess.get("strong") or (len(sess["log"]) >= 2 and all(c not in (0,) for _, c in sess["log"][-2:]))):
+                smart, sess["strong"] = "strong", True   # 04.12 night: Haiku дважды подряд упёрся — дальше Sonnet
             msg = ask(msgs, tools=False if no_tools else sess.get("tools", True), max_tokens=sess.get("max_tokens", 900),
-                      smart=bool(sess.get("smart")))   # агенту — длинные файлы
+                      smart=smart)   # агенту — длинные файлы
         except Exception as e:  # noqa: BLE001
             return _finish(sess, f"⚠️ Мозг перестал отвечать ({str(e)[:100]}). Скажите «продолжай» чуть позже.", keep=True)
         calls = msg.get("tool_calls") or []
@@ -670,7 +699,9 @@ def _loop(sess: dict) -> str:
             if nudge:
                 msgs.append({"role": "user", "content": nudge})
                 continue
-            if sess.get("checked", 0) < 2 and sess["step"] < MAX_STEPS:   # gpt-oss любит сказать «Готово» на полпути
+            # 04.12 night: было 2 «проверь себя» на КАЖДУЮ задачу (+2 вызова, ~4–5 с). Теперь: уже проверено командой — сразу итог;
+            # иначе одна проверка (gpt-oss любит сказать «Готово» на полпути).
+            if sess.get("checked", 0) < 1 and sess["step"] < MAX_STEPS and K.outcome(sess, msg.get("content") or "") != "done":
                 sess["checked"] = sess.get("checked", 0) + 1
                 msgs.append({"role": "user", "content": sess.get("check") or ("Сверь с задачей хозяина пункт за пунктом (каждый репозиторий, "
                              "каждая установка зависимостей). Если хоть что-то не сделано — продолжай вызовами run, без текста. "
@@ -744,7 +775,8 @@ def _finish(sess: dict, text: str, keep: bool = False) -> str:
         except Exception:  # noqa: BLE001
             pass
     ok = sum(1 for _, c in sess["log"] if c == 0)
-    tail = f"\n\n_Команд: {len(sess['log'])}, успешных: {ok}. Папка: `{sess['sh'].cwd}`_" if sess["log"] else ""
+    # 04.12 night: хвост короче — голос читает итог, а не счётчики и полный путь (полный путь — в шагах выше)
+    tail = f"\n\n_{len(sess['log'])} {_cmds_word(len(sess['log']))}, успешно {ok} · папка `{Path(sess['sh'].cwd).name or sess['sh'].cwd}`_" if sess["log"] else ""
     if text.startswith("⚠️"):
         return text + tail
     LAST_RUN.update(at=time.time(), log=list(sess["log"][-20:]), text=text[:600])
@@ -753,6 +785,10 @@ def _finish(sess: dict, text: str, keep: bool = False) -> str:
         import security
         ev = [m.get("content", "") for m in sess.get("msgs", []) if m.get("role") == "tool"][-12:]
         bad = security.check_fabrication(text, ev, tool_ok=(sess["log"][-1][1] == 0) if sess["log"] else None)
+        bad = [b for b in bad if not _num_ok(b, ev + [m.get("content", "") for m in sess.get("msgs", []) if m.get("role") == "user"]
+                                             + [str(c) for c, _ in sess["log"]])]
+        if sess["log"] and K.read_only(sess["log"][-1][0]):   # «файла больше нет» после ls — не «инструмент вернул ошибку»
+            bad = [b for b in bad if "инструмент вернул ошибку" not in b]
         if bad and st == "done":
             st = "unsure"
             text += "\n\n_Не подтверждено выводом команд: " + "; ".join(bad[:2]) + "._"
@@ -760,6 +796,34 @@ def _finish(sess: dict, text: str, keep: bool = False) -> str:
         pass
     sess["outcome"] = LAST_RUN["outcome"] = st
     return K.MARK[st] + " " + text.strip() + K.SAY[st] + tail
+
+
+def _cmds_word(n: int) -> str:
+    return "команда" if n % 10 == 1 and n % 100 != 11 else "команды" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "команд"
+
+
+def _num_ok(issue: str, evidence: list) -> bool:
+    """04.12 night: «число 12,56 не из данных» — ложная тревога, если число есть в задаче/командах или это округление числа из вывода
+    (ffprobe 12.5612 → «12,56»; «429 221» → 429221). Пути и ссылки проверяет security как раньше."""
+    m = re.match(r"число (.+) не из данных", issue)
+    if not m:
+        return False
+    flat = re.sub(r"[\s\u00a0\u202f]", "", " ".join(map(str, evidence)))
+    if re.sub(r"[\s\u00a0\u202f]", "", m.group(1)) in flat:   # «4 8 15» из задачи/команды
+        return True
+    try:
+        v = float(re.sub(r"[\s\u00a0\u202f]", "", m.group(1)).replace(",", "."))
+    except ValueError:
+        return False
+    nums = re.findall(r"\d+(?:[.,]\d+)?", re.sub(r"(\d)[\s\u00a0\u202f](?=\d{3}\b)", r"\1", " ".join(map(str, evidence))))
+    for x in nums:
+        try:
+            f = float(x.replace(",", "."))
+        except ValueError:
+            continue
+        if f == v or (v and abs(f - v) / abs(v) < 0.01):
+            return True
+    return False
 
 
 LAST_RUN: dict = {}

@@ -119,22 +119,43 @@ def new_words(text: str, echo: set[str]) -> int:
 
 
 # ---------- VAD с гистерезисом ----------
+def silero_path() -> Path | None:
+    """voice/silero_vad.onnx (v5), иначе Silero v6, который уже лежит в faster_whisper (04.12 night: v5 не было —
+    слух всегда шёл на webrtcvad, а он тихий шум 0,002 считает речью)."""
+    own = ROOT / "voice" / "silero_vad.onnx"
+    if own.exists():
+        return own
+    try:
+        import importlib.util
+        spec = importlib.util.find_spec("faster_whisper")
+        if spec and spec.origin:
+            p = Path(spec.origin).parent / "assets" / "silero_vad_v6.onnx"
+            if p.exists():
+                return p
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 class Vad:
     """Сглаженная вероятность речи по кадрам 30 мс @16 кГц. start/keep — пороги гистерезиса."""
 
-    def __init__(self, start: float = 0.5, keep: float = 0.2, mode: int = 2) -> None:
+    def __init__(self, start: float = 0.5, keep: float = 0.2, mode: int = 2, silero: bool = True) -> None:
         self.start, self.keep, self.p, self.kind = start, keep, 0.0, ""
         self._wv = self._ort = None
+        self._v6 = False
         self._buf = np.zeros(0, np.float32)
-        onnx = ROOT / "voice" / "silero_vad.onnx"
-        if onnx.exists():
+        onnx = silero_path() if silero else None
+        if onnx:
             try:
                 import onnxruntime as ort
                 o = ort.SessionOptions()
                 o.inter_op_num_threads = o.intra_op_num_threads = 1
+                o.log_severity_level = 4
                 self._ort = ort.InferenceSession(str(onnx), o, providers=["CPUExecutionProvider"])
-                self._state = np.zeros((2, 1, 128), np.float32)
-                self._ctx = np.zeros(64, np.float32)
+                # 04.12 night: v6 из faster_whisper — входы input/h/c (v5 — input/state/sr)
+                self._v6 = "h" in {i.name for i in self._ort.get_inputs()}
+                self._reset_state()
                 self.kind = "silero"
             except Exception:  # noqa: BLE001
                 self._ort = None
@@ -158,9 +179,13 @@ class Vad:
                 x, self._buf = self._buf[:512], self._buf[512:]
                 inp = np.concatenate([self._ctx, x])[None, :]
                 self._ctx = x[-64:]
-                out, self._state = self._ort.run(None, {"input": inp, "state": self._state,
-                                                        "sr": np.array(16000, np.int64)})
-                p = float(out[0][0])
+                if self._v6:
+                    out, self._h, self._c = self._ort.run(None, {"input": inp, "h": self._h, "c": self._c})
+                    p = float(np.ravel(out)[0])
+                else:
+                    out, self._state = self._ort.run(None, {"input": inp, "state": self._state,
+                                                            "sr": np.array(16000, np.int64)})
+                    p = float(out[0][0])
             return self.p if p is None else p
         if self._wv is not None and len(f) in (160, 320, 480):
             pcm = (np.clip(f, -1, 1) * 32767).astype("<i2").tobytes()
@@ -180,9 +205,14 @@ class Vad:
         """Новая фраза — сбросить сглаживание и внутреннее состояние Silero (иначе тянется хвост прошлой)."""
         self.p = 0.0
         if self._ort is not None:
-            self._state = np.zeros((2, 1, 128), np.float32)
-            self._ctx = np.zeros(64, np.float32)
+            self._reset_state()
             self._buf = np.zeros(0, np.float32)
+
+    def _reset_state(self) -> None:
+        self._state = np.zeros((2, 1, 128), np.float32)
+        self._h = np.zeros((1, 1, 128), np.float32)
+        self._c = np.zeros((1, 1, 128), np.float32)
+        self._ctx = np.zeros(64, np.float32)
 
 
 class VadMachine:

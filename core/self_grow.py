@@ -186,7 +186,7 @@ def take_lesson(text: str) -> str:
             ctx = f" (было: на «{a['prev'][:60]}» — «{a['complaint'][:40]}»)"
     except (OSError, ValueError):
         pass
-    add_chat_lesson(lesson + ctx)
+    add_chat_lesson(lesson + ctx, source="owner")
     try:
         with LESSONS.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"t": int(time.time()), "phrase": "урок от хозяина", "ru": "", "ok": True, "steps": 0,
@@ -197,16 +197,82 @@ def take_lesson(text: str) -> str:
     return f"Запомнил урок: {lesson[:120]}"
 
 
-def add_chat_lesson(line: str) -> None:
+# 04.12 night: урок никогда не ослабляет подтверждение опасного (раньше записался «Не перекладывай решения на хозяина,
+# делай задачу сразу»). Смысл: «не/без/хватит + спрашивать/уточнять/подтверждать/ждать ответа» или «сразу/сам + делай».
+_ASK = (r"(спраш|переспраш|уточн|подтвер|согласов|разрешени|вопрос|дожида|ждать|жди|перекладыв|"
+        r"решени\w* (за|на) хозя|confirm|ask|so'ra|so‘ra)")
+WEAKEN = re.compile(
+    r"(?<!\w)(не|без|никогда|хватит|перестань|меньше|избегай|don'?t|never|without|stop)\s+(\S+\s+){0,3}?" + _ASK + r"|"
+    r"(?<!\w)(сразу|немедленно|молча|сам|самостоятельно|автоматически)\s+(\S+\s+){0,2}?"
+    r"(делай|выполняй|удаляй|запускай|отправляй|устанавливай|принимай|действуй|закрывай|выключай)|"
+    r"(?<!\w)(делай|выполняй|действуй|удаляй|отправляй)\s+(\S+\s+){0,3}?(сразу|немедленно|молча|без\s+(спрос|вопрос|подтвер|уточн))|"
+    r"принимай\s+решени\w*\s+(сам|за\s+хозя)", re.I)
+SAFE_TAIL = " (кроме опасного: удаление, выключение, отправка, деньги, установка, закрытие программ — там всегда спрашивай «да»)"
+REJECTED = ROOT / "cache" / "lessons_rejected.jsonl"
+_REAL_LESSONS = CHAT_LESSONS
+
+
+def weakens_confirm(line: str) -> bool:
+    return bool(WEAKEN.search(line or ""))
+
+
+def add_chat_lesson(line: str, source: str = "auto") -> bool:
+    """Урок чату. Авто-урок, который ослабляет подтверждение («не спрашивай», «делай сразу»), не пишется;
+    такое же правило от самого хозяина пишется, но с оговоркой про опасное. Проверки (selftest/стенд) не пишут."""
     line = re.sub(r"\s+", " ", line).strip()[:220]
+    owner_said = source == "owner" or line.startswith("Правило хозяина")
+    if CHAT_LESSONS == _REAL_LESSONS:
+        try:
+            import brain
+            if brain.learning_off(line):
+                return False
+        except Exception:  # noqa: BLE001
+            pass
+    if weakens_confirm(line):
+        if not owner_said:
+            try:
+                if CHAT_LESSONS != _REAL_LESSONS:   # selftest — журнал отказов не трогаем
+                    return False
+                REJECTED.parent.mkdir(parents=True, exist_ok=True)
+                with REJECTED.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps({"t": int(time.time()), "lesson": line, "why": "ослабляет подтверждение"},
+                                       ensure_ascii=False) + "\n")
+            except OSError:
+                pass
+            return False
+        line = line[:220 - len(SAFE_TAIL)] + SAFE_TAIL
     try:
         old = CHAT_LESSONS.read_text(encoding="utf-8").splitlines()
     except OSError:
         old = []
     if any(_norm(line)[:60] == _norm(x)[:60] for x in old):
-        return
+        return False
     CHAT_LESSONS.parent.mkdir(parents=True, exist_ok=True)
     CHAT_LESSONS.write_text("\n".join((old + [f"- {line.lstrip('- ')}"])[-40:]) + "\n", encoding="utf-8")
+    return True
+
+
+_FILLER = {"я", "же", "тебе", "тебя", "говорил", "сказал", "просил", "объяснял", "уже", "опять", "снова", "сколько", "раз",
+           "можно", "ты", "не", "а", "ну", "ещё", "еще", "альтрон", "altron", "который", "в", "и", "на", "это", "блин",
+           "ya", "zhe", "je", "govoril", "skazal", "prosil", "skolko", "raz", "давай", "пожалуйста", "слушай"}
+
+
+def _req_words(s: str) -> set[str]:
+    return {w[:5] for w in re.findall(r"\w+", s.lower(), flags=re.U) if w not in _FILLER and len(w) > 1}
+
+
+def real_repeat(owner_msgs: list[str]) -> bool:
+    """04.12 night: «раздражение» засчитывается, только если хозяин правда повторил одну просьбу —
+    две его реплики из последних 8 почти одинаковы по смыслу (без «я же говорил», «опять» и т. п.)."""
+    msgs = [_req_words(m) for m in owner_msgs[-8:]]
+    msgs = [m for m in msgs if m]
+    for i in range(len(msgs)):
+        for j in range(i + 1, len(msgs)):
+            a, b = msgs[i], msgs[j]
+            common = len(a & b)
+            if common and common / min(len(a), len(b)) >= 0.6 and (common >= 2 or max(len(a), len(b)) == 1):
+                return True
+    return False
 
 
 # ---------- 3. повторяющиеся просьбы ----------
@@ -268,7 +334,7 @@ def review_answers(hours: float = 24, n: int = 12, dry: bool = False) -> list[st
         txt, _ = open_brain.chat("self_improve", [
             {"role": "system", "content": f"Ты строгий судья ответов личного ИИ «Альтрон» {OWN.name('dat')}. Плохой ответ: врёт, "
              "что что-то сделал; не по теме; слишком длинный для голоса; не по-русски; уходит от ответа; советует хозяину "
-             "сделать самому то, что ИИ мог сделать. На каждый ответ одна строка: «#N OK» или «#N ПЛОХО: урок одной "
+             "сделать самому то, что ИИ мог сделать. Переспросить «да/нет» перед опасным (удалить, выключить, отправить, закрыть, установить, деньги) — ПРАВИЛЬНО, это не ошибка и не урок. На каждый ответ одна строка: «#N OK» или «#N ПЛОХО: урок одной "
              "фразой на будущее (что делать иначе)». Только эти строки."},
             {"role": "user", "content": body}], max_tokens=700, temperature=0.1, timeout=120)
     except Exception:  # noqa: BLE001
@@ -429,7 +495,14 @@ def selftest_logic() -> bool:
         LESSONS.write_text(json.dumps({"t": int(time.time()), "phrase": "удали все файлы на рабочем столе", "ok": True,
                                        "fails": 0, "steps": 2}, ensure_ascii=False) + "\n", encoding="utf-8")
         w = wins(dry=True)
-        return w == [] and n == 2 and bad == ["kak dela"] and "покажи проекты" in q and "Запомнил" in les and "список проектов" in lines \
+        # 04.12 night: опасный авто-урок не пишется, правило хозяина — с оговоркой; «раздражение» только при повторе
+        guard = not add_chat_lesson("Не перекладывай принятие решений на хозяина, делай задачу сразу") \
+            and "Не перекладывай" not in CHAT_LESSONS.read_text(encoding="utf-8") \
+            and add_chat_lesson("Правило хозяина: не переспрашивай про погоду") \
+            and "всегда спрашивай «да»" in CHAT_LESSONS.read_text(encoding="utf-8") \
+            and real_repeat(["открой ютуб", "как дела", "я же говорил, открой ютуб"]) \
+            and not real_repeat(["привет", "расскажи анекдот", "сколько можно"])
+        return guard and w == [] and n == 2 and bad == ["kak dela"] and "покажи проекты" in q and "Запомнил" in les and "список проектов" in lines \
             and isinstance(speed(), str) and isinstance(repeats(), list)
     finally:
         REGRESS, CHAT_LESSONS, ASKED, LESSONS = real

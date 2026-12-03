@@ -51,7 +51,8 @@ LATCMD = re.compile(r"\b(otk|okr|okra|zakr|vkl|vikl|vykl|otkl|sdel|zdel|sdelay|z
                     r"papk|fayl|fail|kod\b|terminal|github|gith|repo|portfol|eto\b|ego\b|teto|ywe|awe|"
                     r"och\b|ochib|yop|qil|ber\b|ko'?rsat|qo'?y|top\b|yoz|eslat|o'?chir|yoq\b|baland|past\b|"
                     r"open|close|turn (on|off)|find|search|install|remind|volume|"
-                    r"brightness|screenshot|mac\b|mak\b|macbook|makbuk)", re.I)
+                    r"brightness|screenshot|mac\b|mak\b|macbook|makbuk|"
+                    r"pasayt|kamayt|oshir|ovoz|zaryad|batar|pamyat)", re.I)   # 04.12 night (стенд): «ovozni pasaytir», «zaryad batarei»
 OPEN = re.compile(r"^(открой|зайди в|зайди на)\s+(.+?)[.!]*$", re.I)
 
 
@@ -108,6 +109,32 @@ def _exact() -> set:
         import intents
         _EX.update(intents.norm(c) for c, _ in intents.CATALOG if "{" not in c)
     return _EX
+
+
+OPEN_APP = re.compile(r"^(?:открой|запусти|open|otkroy|otkroi|zapusti)\s+(?:приложение\s+|программу\s+)?([\w .+-]{2,30}?)[.!]*$", re.I)
+_APP_RU = {"терминал": "Terminal", "terminal": "Terminal", "спотифай": "Spotify", "спотифи": "Spotify", "хром": "Google Chrome",
+           "сафари": "Safari", "телеграм": "Telegram", "калькулятор": "Calculator", "заметки": "Notes", "финдер": "Finder"}
+
+
+def open_app(text: str) -> str | None:
+    """04.12 night (стенд): «открой Spotify», «запусти терминал», «otkroy spotify» уходили тяжёлому агенту.
+    Если такая программа установлена — готовая команда «открой <Имя>» (навык делает open -a), без мозга."""
+    m = OPEN_APP.match(text.strip())
+    if not m:
+        return None
+    name = m.group(1).strip()
+    app = _APP_RU.get(name.lower(), name)
+    if app == name and not re.fullmatch(r"[A-Za-z][\w .+-]*", name):
+        return None   # кириллица без словаря — пусть решают обычные правила
+    import os
+    for d in ("/Applications", "/System/Applications", "/System/Applications/Utilities", os.path.expanduser("~/Applications")):
+        try:
+            for f in os.listdir(d):
+                if f.lower() == app.lower() + ".app":
+                    return f"открой {f[:-4]}"
+        except OSError:
+            pass
+    return None
 
 
 def fast(text: str, state: dict | None = None) -> str | None:
@@ -315,6 +342,10 @@ def understand(text: str, state: dict | None = None, timeout: float = 4.0, force
     t0 = time.time()
     t = text.strip()
     res = {"kind": "chain", "ru": t, "cmd": "", "via": "fast"}
+    app = None if force or (state and state.get("pending")) else open_app(t)
+    if app:
+        res.update(kind="skill", ru=app, cmd=app, how="app", ms=int((time.time() - t0) * 1000))
+        return res
     f = None if force else fast(t, state)
     if f in ("chain", "chat") and not (state and (state.get("pending") or state.get("install_pending"))) \
             and not t.startswith(("$", "/", "~", "http")):

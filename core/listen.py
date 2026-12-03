@@ -54,6 +54,11 @@ GREET = re.compile(r"^(привет\w*|здравствуй\w*|добрый (д�
 SLEEP = re.compile(r"^((да|давай|ну|ладно|всё|все|можешь|иди|окей|ок)[,\s]+){0,2}(спи|спать|поспи|засыпай|усни|отдыхай|"
                    r"выключи\s+(микрофон|слух)|uxla|spi)\b(\s+(пока( что)?|давай|уже|сейчас))?$", re.I)
 ENROLL = re.compile(r"(запомни|запиши|выучи|узнавай)\w* (мой |моего )?голос", re.I)
+# 04.12 night: быстрое «Альтрон» → «А там» (стенд wake_bench) и «salom» → «Салон»
+ATAM = re.compile(r"^\W*(а[,\s]+там|атам|отам)\b[,.!?…\s]*", re.I)
+ATAM_CMD = re.compile(r"^(поставь|открой|включи|выключи|найди|напомни|покажи|скажи|сделай|запусти|позвони|"
+                      r"напиши|расскажи|убавь|прибавь|останови|продолжи|переведи|посчитай)\b", re.I)
+SALOM = re.compile(r"^[\s,.!—-]*(салон|salon|салам|salam|салям|салом|salom)[\s,.!?]*$", re.I)
 TAIL = 16                       # 16 × 30 мс ≈ 0,5 с тишины = конец фразы (дольше — если фраза не закончена)
 LIVE_TXT = A.ROOT / "cache" / "live_transcript.txt"
 PRE_TAIL = 8                    # на 0,25 с тишины фраза уже распознаётся заранее (voice_turn, упреждение)
@@ -104,6 +109,18 @@ def _first_sound() -> None:
         A.log("latency", **{k: v for k, v in LAT.items() if k not in ("t_end", "cmd")})
         log("задержка: " + ", ".join(f"{k} {v}" for k, v in LAT.items() if k not in ("t_end", "cmd")))
         LAT.clear()
+
+
+def prewarm() -> None:
+    """04.12 night: пока человек говорит — открыть соединения с ElevenLabs и Groq (каждое не чаще раза в 30 с).
+    Замер: запрос по «холодному» соединению 0,49–0,55 с, по тёплому 0,24 с — это прибавка к первому звуку."""
+    try:
+        import voice
+        import voice_cloud
+        voice.warm_net(CFG)
+        voice_cloud.warm()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def speak(text: str, lang: str | None = None) -> None:
@@ -245,7 +262,7 @@ class Ears:
         self.stream = None
         self.last = time.time()
         self.t_end = self.t_start = 0.0
-        self.vad = VT.Vad(CFG.get("vad_start", 0.3), CFG.get("vad_keep", 0.2))   # стенд wake 03.12: 0.5 терял 2/48
+        self.vad = VT.Vad(CFG.get("vad_start", 0.3), CFG.get("vad_keep", 0.2), silero=CFG.get("vad_silero", True))  # 04.12 night: Silero v6   # стенд wake 03.12: 0.5 терял 2/48
         self.heard_t = 0.0               # когда в комнате последний раз звучала речь
         self.ptt = threading.Event()     # push-to-talk
         self.clap = VX.Clap(lambda: (A.log("ptt", src="clap"), self.ptt.set()))
@@ -348,6 +365,7 @@ class Ears:
         job: dict = {}
         extra, told = 0.0, False
         use_vad = self.vad.ok and CFG.get("vad", True)
+        lagvad, vmax = use_vad and self.vad.kind == "silero", 0.0
         self.vad.reset()
         # подбор порога под среду: шумно (кафе, вентилятор) — VAD строже, тихо — как задано
         self.vad.start = CFG.get("vad_start", 0.3) + (0.15 if self.noise > CFG.get("noisy_level", 0.015) else 0.0)
@@ -367,18 +385,24 @@ class Ears:
             vp = self.vad(f) if use_vad else 1.0
             self.vm.step(rms > thr and vp >= self.vad.keep)
             if not speaking:
-                pre = (pre + [f])[-10:]
-                if rms > thr and vp >= self.vad.start * (0.6 if loud else 1.0):
+                pre = (pre + [f])[-(20 if lagvad else 10):]     # 04.12 night: Silero позже ловит начало — 0,6 с предзаписи
+                need_vp = self.vad.start * (0.6 if loud else 1.0)
+                # 04.12 night: Silero отстаёт на 2–3 кадра — короткое тихое «Альтрон» кончалось раньше, чем
+                # вероятность дорастала (стенд: 2 пропуска). Кадр считаем при vp ≥ 0.1, а речь — если пик серии ≥ порога.
+                if rms > thr and vp >= (min(need_vp, 0.1) if lagvad else need_vp):
                     loud += 1
-                    if loud >= 3:
+                    vmax = max(vmax, vp) if loud > 1 else vp
+                    if loud >= 3 and (not lagvad or vmax >= self.vad.start):
                         speaking, buf = True, list(pre)
                         self.heard_t = time.time()
                         GZ.begin()                    # камера внимания: включить на время фразы
+                        if CFG.get("net_prewarm", True) and CFG.get("asr_cloud") != "off":
+                            threading.Thread(target=prewarm, daemon=True).start()   # 04.12 night: TLS заранее
                 else:
                     loud = 0
                     if not echo and rms <= thr:
                         self.noise = 0.97 * self.noise + 0.03 * rms
-                if loud == 0 and len(pre) == 10 and not echo:  # ровный шум: медленно подстраиваем порог вверх
+                if loud == 0 and len(pre) >= 10 and not echo:  # ровный шум: медленно подстраиваем порог вверх
                     self.noise = max(self.noise, 0.995 * self.noise + 0.005 * rms)
             else:
                 buf.append(f)
@@ -409,8 +433,9 @@ class Ears:
                             j["r"] = {"text": "", "err": str(e)}
                     j["th"] = threading.Thread(target=run, daemon=True)
                     j["th"].start()
-                if job.get("th") and quiet >= TAIL and extra == 0.0:
-                    job["th"].join(timeout=CFG.get("turn_asr_wait", 3.0))
+                th = job.get("th")                    # 04.12 night: взять один раз (между get и join job мог смениться)
+                if th and quiet >= TAIL and extra == 0.0:
+                    th.join(timeout=CFG.get("turn_asr_wait", 3.0))
                     r = job.get("r") or {}
                     extra = VT.extra_wait(r.get("text", ""), CFG, job.get("a")) or -1.0
                     if extra > 0:
@@ -1059,6 +1084,15 @@ def wake_check(audio: np.ndarray, r: dict, ack=None) -> tuple[str, str, str, dic
                 A.log("wake_rescued", heard=ft[:120], why="short")
                 text = src = "Альтрон"
                 m = WAKE.search(src)
+            elif CFG.get("wake_atam", True) and ATAM.match(ft) and len(audio) / SR <= 3.5:
+                # 04.12 night: быстрое «Альтрон» Whisper (даже turbo с подсказкой) пишет «А там» — стенд 42/48.
+                # «А там.» / «А там, привет!» коротко — зов; «А там поставь таймер…» — зов, если дальше
+                # глагол-команда. «А там уже никого нет», «а там какая погода?» — обычная речь, не трогаем.
+                rest0 = GREET.sub("", ATAM.sub("", ft, 1).strip(" ,.!?—-…")).strip(" ,.!?—-…")
+                if (not rest0 and len(audio) / SR <= 1.7) or (rest0 and ATAM_CMD.match(rest0)):
+                    A.log("wake_rescued", heard=ft[:120], why="atam")
+                    text = src = ("Альтрон, " + rest0) if rest0 else "Альтрон"
+                    m = WAKE.search(src)
     # Обращение — только если «Альтрон» в начале фразы (первые ~4 слова).
     if m and CFG.get("wake_addressed_check", True):
         why = addressed(src, m)
@@ -1114,7 +1148,14 @@ def wake_check(audio: np.ndarray, r: dict, ack=None) -> tuple[str, str, str, dic
                 if len(w) > 1 and not re.match(r"^(al|ал|ол|ul|ул|ol|эл|el)", w[0], re.I) and len(w[0]) <= 3 \
                         and re.match(r"^\W*(al|ал|ол|ul|ул|ol|эл|el)", w[1], re.I):     # «Э, Альфа, …» = «Эй, Альтрон»
                     w = (w[0] + " " + w[1]).split(None, 1)[1].split(None, 1) if " " in w[1] else [w[1], ""]
-                if not (len(w) > 1 and re.match(r"^(al|ал|ол|ul|ул|ol|эл|el)", w[0], re.I)):
+                if len(w) > 1 and not re.match(r"^(al|ал|ол|ul|ул|ol|эл|el)", w[0], re.I) \
+                        and WAKE.match(src.lstrip(" ,.!?—-")) \
+                        and (re.fullmatch(r"\W*\d[\d\W]*", w[0]) or ASR.wake_like(w[0])):
+                    # 04.12 night: облако на узбекском «Altron» пишет «610, Bugun obhava kanday?» —
+                    # быстрая модель слышала «Альтрон» первым словом, а вместо имени цифры/«Атом»: верим быстрой
+                    A.log("wake_rescued", heard=fine[:120], fast=src[:80], why="precise_digits")
+                    w = ["Альтрон", w[1]]
+                if not (len(w) > 1 and re.match(r"^(al|ал|ол|ul|ул|ol|эл|el|альтрон)", w[0], re.I)):
                     # Точная модель «Альтрон» не слышит — его выдумал маленький Whisper из подсказки
                     # (30.11 19:58–20:33: узбекская речь за едой → «Альтрон, Mahalami taşı…» → ответы сами по себе)
                     A.log("wake_ignored", heard=fine[:200], fast=src[:120], why="precise_no_wake")
@@ -1129,12 +1170,24 @@ def wake_check(audio: np.ndarray, r: dict, ack=None) -> tuple[str, str, str, dic
                 return "junk_foreign", text, lang, r, ""
             return "junk", text, lang, r, ""
     m2 = WAKE.search(text)
+    if m2 and SALOM.match(text[m2.end():]):     # 04.12 night: «Altron, salom» → «Альтрон, Салон» — это привет
+        text = text[:m2.end()] + ", салом"
     rest = (text[:m2.start()] + " " + text[m2.end():]) if m2 else text
     rest = rest.strip(" ,.!?—-") if VX.R["morning"].match(rest.strip(" ,.!?—-")) else \
         GREET.sub("", rest.strip(" ,.!?—-")).strip(" ,.!?—-")
     # «Альтрон, I'm sorry…» — ни одной русской буквы: видео/шум. Но «Альтрон, YouTube!» / «Altron, salom» —
     # это хозяин: бренды из словаря и одно слово не считаем (стенд 01.12: 2 пропуска из-за этого).
     latin = [w for w in re.findall(r"[^\W\d_]+", rest) if w.lower() not in VOCAB_WORDS]
+    ft = r.get("fast_text", "")
+    mf = WAKE.search(ft)
+    if len(rest) >= 3 and foreign(rest, lang) and len(latin) >= 2 and len(latin) <= 3 and mf \
+            and mf.start() <= 4 and re.search(r"[а-яё]{3}", ft[mf.end():], re.I) and lang != "uz":
+        # 04.12 night: «Эй, Альтрон, ты тут?» тихо — turbo «Альтрон, Ante, Tut.», а быстрая модель
+        # слышала по-русски «Альтрон татут» — это хозяин, не видео: берём русский вариант
+        A.log("wake_rescued", heard=text[:120], fast=ft[:80], why="latin_refine")
+        text, lang = ft, "ru"
+        rest = ft[mf.end():].strip(" ,.!?—-")
+        latin = []
     if len(rest) >= 3 and foreign(rest, lang) and len(latin) >= 2:
         A.log("wake_ignored", heard=text[:200], why="foreign")
         log(f"пропустил «{text[:80]}»: после «Альтрон» не по-русски (видео/шум)")
@@ -1365,7 +1418,29 @@ def main() -> None:
 
 if __name__ == "__main__":
     os.chdir(A.ROOT)
+    # 04.12 night: 174 «exited 139» за 02.12 — SIGSEGV при ВЫХОДЕ: exit() → деструктор кэша libmlx
+    # (CompileCache) лезет в уже остановленный Python (21 из 25 crash-отчётов). Выходим через os._exit —
+    # без деструкторов C++; код выхода и трейсбек сохраняем (supervisor видит 0/1 как раньше).
+    _code = 0
     try:
         main()
     except KeyboardInterrupt:
         pass
+    except SystemExit as e:
+        _code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    except BaseException:  # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+        _code = 1
+    finally:
+        try:
+            import atexit
+            atexit._run_exitfuncs()           # no_launch: закрыть открытые за собой программы — как при обычном выходе
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except Exception:  # noqa: BLE001
+            pass
+        os._exit(_code)

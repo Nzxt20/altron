@@ -305,6 +305,7 @@ aside .status{display:none!important}
 #scene .x{position:absolute;top:14px;right:14px;z-index:2;width:30px;height:30px;border-radius:50%;border:1px solid rgba(255,255,255,.15);background:rgba(0,0,0,.45);color:#fff;cursor:pointer;font-size:14px}
 </style>
 <link rel="stylesheet" href="/vendor/xterm.css">
+<link rel="stylesheet" href="/ui/codemode.css">
 </head>
 <body>
 <div class="a-bg"><i></i><i></i><i></i><b class="vox"></b></div>
@@ -499,7 +500,7 @@ async function send(text){
   let raw = '', finished = false, used = '';
   try {
   ctl = new AbortController(); stopShow();
-  const res = await fetch('/api/send', {method:'POST', signal: ctl.signal, headers:{'Content-Type':'application/json'}, body: JSON.stringify({text, chat_id: chatId, speak: voiceOn || wantVoice, model: pickModel(), project: chatId ? null : curProj})});
+  const res = await fetch('/api/send', {method:'POST', signal: ctl.signal, headers:{'Content-Type':'application/json'}, body: JSON.stringify({text, chat_id: chatId, speak: voiceOn || wantVoice, model: pickModel(), project: chatId ? null : curProj, mode: window.curMode ? curMode() : undefined, folder: chatId ? null : (window.CM && CM.newFolder) || null})});
   if (!res.ok) throw new Error('HTTP ' + res.status);
   const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
   while (true){
@@ -760,6 +761,7 @@ if (innerWidth < 860) $('#side').classList.add('hide');
     if (sc && sc.id){ sceneId = sc.id; showScene(sc.url); } }).catch(() => {}), 1500);
 }
 </script>
+<script src="/ui/codemode.js"></script>
 <script src="/ui/cards.js"></script>
 <script>/* 02.12 jarvis-mac: карточки/кнопки/графики из блока ```altron {json}``` в ответе */
 function cardsFix(ai, raw){ try { if (!window.AltronCards || !/```altron/.test(raw || '')) return; const t = AltronCards.extract(raw); const b = ai.querySelector('.body');

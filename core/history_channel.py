@@ -737,6 +737,8 @@ def make(topic: str, visual: str | None = None) -> dict:
     pdur = (probe_w[-1]["e"] if probe_w else editor.duration(d / "probe.mp3")) / 60
     real = (len(probe_w) or len(sc["scenes"][0]["text"].split())) / max(0.05, pdur)
     rate = int(max(-30, min(10, (st["wpm"] / max(60, real) - 1) * 100)))
+    if motion:   # моушн: пробная фраза бывает быстрой, а сцены с цифрами и так медленные → не тянуть голос (T-90: −23% = 135 с)
+        rate = max(rate, -8)
     (d / "probe.mp3").unlink(missing_ok=True)
     log(f"озвучка: {voice}, темп {rate:+d}% ({len(sc['scenes'])} сцен)…")
     words, parts, durs, t, cards = [], [], [], 0.0, []

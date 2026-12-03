@@ -454,7 +454,7 @@ def dm_send(igsid: str, text: str) -> None:
 
 
 def dm_reply_text(igsid: str, name: str, text: str, channel: str = "ig") -> tuple[str, bool]:
-    """Ответ продавца по прайсу (тот же мозг и проверки, что у tg_business). → (текст, нужен_усман)."""
+    """Ответ продавца по прайсу (тот же мозг и проверки, что у tg_business). → (текст, нужен_хозяин)."""
     import sales
     import tg_business as TB
     import security as S

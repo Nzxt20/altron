@@ -441,6 +441,12 @@ _YT = r"(ютуб\w*|youtube\w*|yutub\w*|канал\w*|kanal\w*)"
 _WHAT = r"(отч[её]т\w*|otch[eyo]t\w*|статистик\w*|аналитик\w*|дашборд\w*|тренд\w*|просмотр\w*|statistik\w*|analitik\w*|dashbord\w*|trend\w*|prosmotr\w*)"
 ANALYTICS = re.compile(rf"{_WHAT}(\W+\w+){{0,4}}?\W+{_YT}|{_YT}(\W+\w+){{0,4}}?\W+{_WHAT}"
                        rf"|(как|kak)\s+(там\s+|tam\s+)?(мой|моя|мои|наш|moy|moi)\s+{_YT}", re.I)
+# 04.12 night: «сколько подписчиков на My Shop», «какие у меня каналы на ютубе», «obunachilar soni» — цифры только из навыка,
+# в беседе мозг называл их из головы
+SUBS = re.compile(r"(сколько|skolko|nechta|qancha)\s+(у\s+меня\s+|у\s+нас\s+|сейчас\s+)?(подписчик\w*|podpischik\w*|obunachi\w*)"
+                  r"|(подписчик\w*|obunachi\w*)\s+(на|у|канал\w*|в)\b|obunachilar\s+soni"
+                  r"|(какие|мои|сколько|список|kakie|qaysi)\s+(у\s+меня\s+|у\s+нас\s+)?(канал\w*|kanal\w*)(\s+(на|в|na))?\s+(ютуб\w*|youtube|yutub\w*)"
+                  r"|(ютуб\w*|youtube|yutub\w*)\s+(канал\w*|kanal\w*)\s+(статистик\w*|statistik\w*)", re.I)
 # 01.12: «открой локальный хост (Альтрона)», «открой дашборд», «открой Dashboard в локации на хосте» (так слышит Whisper)
 # раньше уходили в разговор → «не умею открывать локальный хост»
 HOST = re.compile(r"(откр\w*|покажи|запусти|включи|otkr\w*|pokaj\w*|pokaz\w*|zapust\w*)\s+(мне\s+|mne\s+)?(\S+\s+){0,3}?"
@@ -563,6 +569,11 @@ def brief() -> str:
     return s
 
 
+def wants(low: str) -> bool:
+    """04.12 night: фраза точно про цифры канала — altron зовёт навык до разбора смысла (иначе уходила в беседу)."""
+    return bool(ANALYTICS.search(low) or SHOW.search(low) or SUBS.search(low) or REPORT.search(low) or POSTED.search(low))
+
+
 def command(text: str) -> str | None:
     low = text.lower().strip()
     r = open_host(low)
@@ -584,7 +595,7 @@ def command(text: str) -> str | None:
         if best.get("views"):
             s += f". Лучший — «{short_title(best['title'])}», {ru_n(best['views'], 'просмотр', 'просмотра', 'просмотров')}"
         return s + ". Открыл дашборд."
-    if ANALYTICS.search(low) or SHOW.search(low):   # 01.12: всегда быстрый ответ из кэша + топ видео
+    if ANALYTICS.search(low) or SHOW.search(low) or SUBS.search(low):   # 01.12: всегда быстрый ответ из кэша + топ видео
         return brief()
     return None
 

@@ -146,6 +146,30 @@ def language(text: str) -> str:
 
 
 _http = {"c": None}
+
+
+def _client():
+    """Одно соединение с ElevenLabs на все фразы. 04.12 night: keep-alive 300 с вместо 5 с по умолчанию —
+    после паузы >5 с каждый ответ платил ~0,25 с за новое TLS-рукопожатие (замер: 0,49 против 0,24 с)."""
+    import httpx
+    if _http["c"] is None:
+        _http["c"] = httpx.Client(timeout=httpx.Timeout(30, connect=4), limits=httpx.Limits(keepalive_expiry=300))
+    return _http["c"]
+
+
+def warm_net(cfg: dict) -> None:
+    """Прогреть соединение с облачным голосом, пока человек ещё говорит (в фоне, без ключа и без квоты)."""
+    import time
+    if cfg.get("voice_engine", "elevenlabs") != "elevenlabs" or not cfg.get("tts_prewarm", True):
+        return
+    if time.time() - _http.get("t", 0) < 30:          # соединение и так свежее
+        return
+    _http["t"] = time.time()
+    try:
+        if not offline():
+            _client().get("https://api.elevenlabs.io/v1/models", timeout=3)
+    except Exception:  # noqa: BLE001
+        pass
 NET = {"bad_until": 0.0}      # облачный голос не ответил по сети — до этого времени сразу офлайн
 
 
@@ -179,8 +203,7 @@ def _eleven(text: str, wav: Path, cfg: dict) -> bool:
         return False
     try:
         import httpx
-        if _http["c"] is None:   # одно соединение на все фразы: без лишних TLS-рукопожатий
-            _http["c"] = httpx.Client(timeout=httpx.Timeout(30, connect=4))
+        _client()                # одно соединение на все фразы: без лишних TLS-рукопожатий
         body = {"text": text, "model_id": cfg.get("elevenlabs_model", "eleven_v4")}
         lang = language(text)
         if lang:
@@ -278,8 +301,8 @@ def _eleven_stream(text: str, cfg: dict, fast: bool = False, lang: str | None = 
         body["language_code"] = lang
     try:
         import httpx
-        if _http["c"] is None:
-            _http["c"] = httpx.Client(timeout=httpx.Timeout(30, connect=4))
+        _client()
+        _http["t"] = __import__("time").time()
         if offline():
             return                                   # интернета нет — сразу офлайн-голос
         with _http["c"].stream("POST", f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream",

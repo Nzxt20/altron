@@ -479,6 +479,9 @@ def auto_edit(src: Path, fmt: str = "", title: str = "", lang: str = "auto") -> 
     info = shorts.probe(src)
     fmt = fmt or ("9:16" if info["h"] > info["w"] else "16:9")
     W, H = SIZES[fmt]
+    # 04.12 night: не раздувать 720p до 1080p (качество не растёт, файл и время — да): берём размер исходника
+    k = min(1.0, max(info["w"], info["h"]) / max(W, H))
+    W, H = int(W * k) // 2 * 2, int(H * k) // 2 * 2
     name = re.sub(r"[^\w\-]+", "_", src.stem)[:50]
     out_dir = OUT / "edits" / name
     tmp = out_dir / "tmp"
@@ -503,6 +506,12 @@ def auto_edit(src: Path, fmt: str = "", title: str = "", lang: str = "auto") -> 
     log("  субтитры (Whisper)…")
     tr = shorts.transcribe(cut, tmp, lang)
     words = [{"w": w["w"], "s": w["s"], "e": w["e"]} for s in tr["segments"] for w in s["words"]]
+    titled: dict = {}
+    if not title:   # 04.12 night: заголовок (LLM, ~2–3 с) думается параллельно с микшем и финальным ffmpeg
+        import threading
+        text = " ".join(s["text"] for s in tr["segments"])[:1500]
+        th = threading.Thread(target=lambda: titled.update(t=_title(text, tr.get("language", ""))), daemon=True)
+        th.start()
     total = duration(cut)
     aud = mix_audio(voice, total, tmp / "audio.m4a", pick_music("calm"), "calm", music_db=-24)
     ass = make_ass(words, tmp / "subs.ass", (W, H))
@@ -512,11 +521,11 @@ def auto_edit(src: Path, fmt: str = "", title: str = "", lang: str = "auto") -> 
     frame = tmp / "frame.jpg"
     run([FF, "-v", "error", "-y", "-ss", f"{min(5.0, total / 3):.1f}", "-i", str(cut), "-frames:v", "1", str(frame)])
     if not title:
-        text = " ".join(s["text"] for s in tr["segments"])[:1500]
-        title = _title(text, tr.get("language", "")) or src.stem
+        th.join(30)
+        title = titled.get("t") or src.stem
     thumb = thumbnail(frame, title, out_dir / "thumb.jpg")
     rep = qc(final, total)
-    (out_dir / "edit.json").write_text(json.dumps({"src": str(src), "title": title, "parts": len(parts),
+    (out_dir / "edit.json").write_text(json.dumps({"src": str(src), "title": title, "parts": len(parts), "size": f"{W}x{H}",
                                                    "cut_s": round(info["dur"] - total, 1), "qc": rep},
                                                   ensure_ascii=False, indent=1), encoding="utf-8")
     if rep["ok"]:
@@ -528,36 +537,74 @@ def auto_edit(src: Path, fmt: str = "", title: str = "", lang: str = "auto") -> 
 
 def _title(text: str, lang: str = "") -> str:
     lang_name = {"ru": "русском", "uz": "узбекском (латиница)", "en": "английском"}.get(lang, "русском")
+    ask = [{"role": "user", "content": "Придумай короткий цепляющий текст для превью "
+            f"YouTube (3–5 слов, на {lang_name} языке, без кавычек и эмодзи). Только текст.\n\n" + text}]
+    try:   # 04.12 night: Haiku первым (~1 с); цепочка «notes» под нагрузкой висела до 60 с
+        import claude_fast
+        out = "".join(claude_fast.stream(ask, model="claude-haiku-5-5", max_tokens=40, timeout=10))
+        if out.strip():
+            return out.strip().strip('"«»').splitlines()[0][:60]
+    except Exception:  # noqa: BLE001
+        pass
     try:
         import open_brain
-        out, _ = open_brain.chat("notes", [{"role": "user", "content": "Придумай короткий цепляющий текст для превью "
-                                            f"YouTube (3–5 слов, на {lang_name} языке, без кавычек и эмодзи). Только текст.\n\n" + text}],
-                                 max_tokens=40, timeout=60)
+        out, _ = open_brain.chat("notes", ask, max_tokens=40, timeout=20)
         return out.strip().strip('"«»').splitlines()[0][:60]
     except Exception:  # noqa: BLE001
         return ""
 
 
 # ---------- вход из чата ----------
+EDIT = re.compile(r"(?:смонтируй|отмонтируй|сделай\s+монтаж|монтаж|обрежь\s+паузы|вырежи\s+паузы|убери\s+паузы|склей)"
+                  r"\s+(?:мне\s+)?(?:это\s+)?(?:в\s+|из\s+|у\s+)?(?:видео|ролик\w*|запис\w*|файл\w*)?\s*"
+                  r"(?:из\s+)?(?:файла\s+|файл\s+)?(.+)", re.I)
+VID_EXT = (".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi")
+
+
+def find_video(arg: str) -> Path | None:
+    """04.12 night: путь, «~/…», или просто имя — ищем в ~/Altron-code, Загрузках, Фильмах, на Рабочем столе."""
+    arg = arg.strip().strip("«»\"'").rstrip(".,!")
+    p = Path(arg).expanduser()
+    if p.is_absolute():
+        return p if p.is_file() else None
+    home = Path.home()
+    names = [arg] if Path(arg).suffix else [arg + e for e in VID_EXT]
+    for d in (home / "Altron-code", home / "Downloads", home / "Movies", home / "Desktop", home):
+        for n in names:
+            if (d / n).is_file():
+                return d / n
+    for d in (home / "Altron-code", home / "Downloads", home / "Movies"):   # на уровень глубже
+        for n in names:
+            hit = next(iter(d.glob(f"*/{n}")), None) if d.is_dir() else None
+            if hit:
+                return hit
+    return None
+
+
 def command(text: str) -> str | None:
-    m = re.search(r"(?:смонтируй|отмонтируй|монтаж)\s+(?:мне\s+)?(?:это\s+)?(?:видео|ролик|запись)\s+(?:из\s+)?(.+)", text, re.I)
+    m = EDIT.search(text)
     if not m or re.search(r"шортс|рилс|shorts|reels|геймпле|истори", text, re.I):
         return None
     arg = m.group(1).strip()
     vertical = bool(re.search(r"\s+(вертикальн\w*|для\s+шортс\w*|9:16)\s*$", arg, re.I))
     arg = re.sub(r"\s+(вертикальн\w*|для\s+шортс\w*|9:16)\s*$", "", arg, flags=re.I)
-    path = Path(arg.strip("«»\"'").rstrip(".")).expanduser()
-    if not path.is_absolute():
-        path = Path.home() / path
-    if not path.exists():
-        return f"Не нашёл файл «{path}». Пришлите полный путь к видео."
+    if not re.search(r"[/~.]|\w{2,}", arg):
+        return None
+    path = find_video(arg)
+    if not path:
+        return f"Не нашёл видео «{arg}» (искал в Altron-code, Загрузках, Фильмах, на Рабочем столе). Пришлите полный путь."
+    try:
+        dur = float(run([FP, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)], 20).stdout or 0)
+    except Exception:  # noqa: BLE001
+        dur = 0.0
     lg = ROOT / "logs" / "editor.log"
     with lg.open("a", encoding="utf-8") as fh:
         subprocess.Popen(["nice", "-n", "10", sys.executable, "-u", str(Path(__file__)), "edit", str(path), "--notify"]
                          + (["--vertical"] if vertical else []),
                          stdout=fh, stderr=subprocess.STDOUT, cwd=str(ROOT), start_new_session=True)
-    return (f"Начал монтаж «{path.name}»: вырежу паузы, сделаю субтитры, музыку, громкость и превью. "
-            f"Готовое будет в videos/edits/{re.sub(r'[^\w\-]+', '_', path.stem)[:50]}/final.mp4 — сообщу.")
+    eta = "меньше минуты" if 0 < dur <= 60 else "минуты две–три" if 0 < dur <= 300 else "несколько минут"
+    return (f"Начал монтаж «{path.name}»: вырежу паузы, сделаю субтитры, музыку и превью. Займёт {eta}, "
+            f"пришлю уведомление. Готовое — videos/edits/{re.sub(r'[^\w\-]+', '_', path.stem)[:50]}/final.mp4.")
 
 
 def notify(text: str) -> None:

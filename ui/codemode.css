@@ -1,0 +1,153 @@
+/* 04.12 Режим «Код» + дерево чатов (закреп, архив, дочерние). Подключается в ui/index.html после основных стилей. */
+/* --- переключатель Чат | Код --- */
+.seg{display:flex;padding:3px;border-radius:20px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.09);flex:none}
+.seg button{font:600 11.5px var(--mono);letter-spacing:.08em;padding:4px 12px;border-radius:16px;color:#8b8b91;transition:background .2s,color .2s}
+.seg button:hover{color:#fff}
+.seg button.on{background:linear-gradient(180deg,rgba(255,70,60,.35),rgba(170,12,22,.3));color:#fff;box-shadow:0 0 14px -4px rgba(255,40,40,.8),inset 0 1px 0 rgba(255,255,255,.12)}
+.tbtn:disabled{opacity:.4;cursor:default}
+/* --- шапка режима Код: проект, план, дочерние --- */
+#cmHead{flex:none;max-width:900px;width:calc(100% - 56px);margin:10px auto 0;display:flex;flex-direction:column;gap:8px}
+#cmHead:empty{display:none}
+.cm-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font:12px var(--mono);color:#8b8b91}
+.cm-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:20px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.08);max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.cm-pill.code{color:#ff8a80;border-color:rgba(255,70,60,.35);background:rgba(255,40,40,.08)}
+.cm-pill.link{cursor:pointer}.cm-pill.link:hover{color:#fff;border-color:rgba(255,255,255,.2)}
+.cm-pill .dot{width:7px;height:7px;border-radius:50%;background:#5d5d63;flex:none}
+.cm-pill .dot.run{background:#ffb07a;box-shadow:0 0 8px #ffb07a;animation:cmPulse 1s ease-in-out infinite alternate}
+.cm-pill .dot.done{background:#6ee787;box-shadow:0 0 8px rgba(110,231,135,.7)}
+.cm-pill .dot.reported{background:#ff6a5e;box-shadow:0 0 8px rgba(255,106,94,.8)}
+@keyframes cmPulse{to{opacity:.35}}
+.cm-card{border-radius:14px;background:rgba(12,4,6,.55);border:1px solid rgba(255,255,255,.08);-webkit-backdrop-filter:blur(22px);backdrop-filter:blur(22px);overflow:hidden}
+.cm-card>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:9px 14px;font:600 11px var(--mono);letter-spacing:.14em;color:#c9c9ce;text-transform:uppercase}
+.cm-card>summary::-webkit-details-marker{display:none}
+.cm-card>summary .grow{flex:1}
+.cm-card>summary .n{font:600 10.5px var(--mono);letter-spacing:.04em;color:#ff8a80}
+.cm-card>summary::after{content:"›";font-size:15px;color:#5d5d63;transition:transform .2s}
+.cm-card[open]>summary::after{transform:rotate(90deg)}
+.cm-prog{height:2px;background:rgba(255,255,255,.06)}
+.cm-prog i{display:block;height:100%;background:linear-gradient(90deg,#ff3b30,#ff8a7a);box-shadow:0 0 10px #ff3b30;transition:width .4s}
+.cm-tasks{list-style:none;margin:0;padding:6px 14px 10px;max-height:170px;overflow-y:auto}
+.cm-tasks li{display:flex;gap:9px;align-items:flex-start;padding:3px 0;font-size:13px;color:#c9c9ce}
+.cm-tasks li.ok{color:#77777e;text-decoration:line-through;text-decoration-color:rgba(255,255,255,.2)}
+.ck{width:15px;height:15px;flex:none;margin-top:2px;border-radius:4px;border:1.5px solid #5d5d63;display:inline-grid;place-items:center;font-size:10px;line-height:1;color:#000}
+.ck.ok{background:#ff4d3d;border-color:#ff4d3d;box-shadow:0 0 8px rgba(255,60,50,.6)}
+.ck.ok::before{content:"✓";font-weight:700}
+.cm-kids{display:flex;flex-direction:column;gap:6px;padding:4px 10px 10px}
+.cm-kid{display:flex;gap:10px;align-items:flex-start;text-align:left;width:100%;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06)}
+.cm-kid:hover{background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.12)}
+.cm-kid .dot{margin-top:7px}
+.cm-kid b{display:block;font-size:13px;font-weight:500;color:#eee}
+.cm-kid small{display:block;font-size:12px;color:#8b8b91;line-height:1.45;margin-top:2px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.cm-banner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;border-radius:12px;font-size:13px;color:#d0d0d5;background:linear-gradient(90deg,rgba(255,50,40,.14),rgba(255,50,40,.03));border:1px solid rgba(255,70,60,.22)}
+.cm-banner a{color:#ff8a80;cursor:pointer;text-decoration:none} .cm-banner a:hover{text-decoration:underline}
+.cm-banner .grow{flex:1}
+.cm-banner .btn{padding:5px 12px;font-size:12.5px;border-color:rgba(255,80,70,.4);background:rgba(255,40,40,.12);color:#fff}
+/* --- ответы в режиме Код --- */
+.a li.task{list-style:none;margin-left:-20px;display:flex;gap:9px;align-items:flex-start}
+.a li.task.ok{color:#8b8b91}
+.cm-sum{margin:14px 0 2px;padding:10px 14px;border-radius:12px;border:1px solid rgba(110,231,135,.25);background:linear-gradient(90deg,rgba(110,231,135,.1),rgba(110,231,135,.02));color:#e6f5e9;font-size:14.5px}
+.cm-sum b{font:700 10.5px var(--mono);letter-spacing:.18em;color:#6ee787;margin-right:8px}
+.cm-report{border:1px solid rgba(255,70,60,.25);border-radius:14px;padding:12px 14px;background:rgba(255,40,40,.06)}
+.cm-report .who b::after{content:" · дочерний чат";font:500 10.5px var(--mono);letter-spacing:.04em;color:#ff8a80}
+.cm-steps{margin:0 0 10px;border-radius:12px;border:1px solid rgba(255,255,255,.08);background:rgba(0,0,0,.45)}
+.cm-steps summary{list-style:none;cursor:pointer;padding:7px 12px;font:600 10.5px var(--mono);letter-spacing:.14em;color:#ffb07a}
+.cm-steps summary::-webkit-details-marker{display:none}
+.cm-steps .log{padding:0 12px 10px;font:12px/1.55 var(--mono);color:#c9d1c9;max-height:240px;overflow-y:auto}
+.cm-steps .log pre{margin:6px 0!important}
+body.code .thread{max-width:900px}
+body.code .u{align-self:stretch;max-width:100%;border-radius:12px;background:rgba(255,255,255,.04);font:13.5px/1.6 var(--mono);color:#ececec;padding:10px 14px 10px 30px;position:relative}
+body.code .u::before{content:"›";position:absolute;left:13px;top:9px;color:#ff5a4e;font-weight:700}
+body.code .a .body{font-size:14.5px;line-height:1.65}
+body.code .a pre.term{border-color:rgba(110,231,135,.18)!important}
+body.code .a pre.term .tb{cursor:pointer;user-select:none}
+body.code .a pre.term.fold code{display:none}
+body.code .a pre.term.fold .tb::after{content:"  · развернуть";color:#5d5d63}
+body.code .box{max-width:900px;border-radius:16px}
+body.code .hint{max-width:900px}
+body.code .empty h1::after{content:" · Код";color:#ff6a5e}
+/* --- боковая панель: разделы, дерево, меню --- */
+.sec{margin-top:4px}
+.sec>.shead{display:flex;align-items:center;gap:6px;width:100%;padding:12px 12px 4px 18px;font:600 10.5px var(--mono);letter-spacing:.16em;color:#6c6c73;text-transform:uppercase;text-align:left}
+.sec>.shead:hover{color:#a9a9af}
+.sec>.shead .n{margin-left:auto;font-size:10px;letter-spacing:0;color:#55555b}
+.sec .rows{padding:0 0 2px}
+.sec.shut .rows{display:none}
+.sec .shead .arr{font-size:13px;transition:transform .15s}
+.sec:not(.shut) .shead .arr{transform:rotate(90deg)}
+.citem{position:relative;display:flex;align-items:center;gap:6px;padding:6px 6px 6px 10px;border-radius:8px;font-size:13px;color:#a9a9af;cursor:pointer;outline:0}
+.citem:hover,.citem:focus-visible{background:rgba(255,255,255,.045);color:#e4e4e8}
+.citem.on{background:linear-gradient(90deg,rgba(255,50,40,.16),rgba(255,50,40,.02));color:#fff}
+.citem.on::before{content:"";position:absolute;left:0;top:7px;bottom:7px;width:2px;border-radius:2px;background:#ff3b30;box-shadow:0 0 8px #ff3b30}
+.citem .tt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.citem .tw{width:12px;flex:none;font-size:12px;color:#5d5d63;text-align:center;transition:transform .15s}
+.citem .tw.open{transform:rotate(90deg)}
+.citem .tw:hover{color:#fff}
+.citem .bd{font:600 9.5px var(--mono);color:#ff8a80;border:1px solid rgba(255,70,60,.3);border-radius:5px;padding:0 4px;flex:none}
+.citem .pin{color:#ff6a5e;font-size:11px;flex:none}
+.citem .dots{width:22px;height:22px;flex:none;border-radius:6px;display:grid;place-items:center;color:#8b8b91;opacity:0;font-size:15px;line-height:1}
+.citem:hover .dots,.citem.on .dots,.citem .dots.open{opacity:1}
+.citem .dots:hover{background:rgba(255,255,255,.08);color:#fff}
+.citem input{flex:1;min-width:0;height:24px!important;font-size:13px!important;padding:0 6px!important;border-radius:6px!important;border:1px solid rgba(255,90,80,.5)!important;background:rgba(0,0,0,.5)!important}
+.kids{margin-left:15px;padding-left:7px;border-left:1px dashed rgba(255,90,80,.22)}
+.kids.shut{display:none}
+.pchats{margin-left:16px}
+#cmMenu{position:fixed;z-index:50;min-width:190px;padding:5px;border-radius:12px;background:rgba(18,10,11,.96);border:1px solid rgba(255,255,255,.1);-webkit-backdrop-filter:blur(24px);backdrop-filter:blur(24px);box-shadow:0 20px 50px -10px rgba(0,0,0,.85);animation:upin .18s cubic-bezier(.2,.8,.2,1)}
+#cmMenu button{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:7px 10px;border-radius:8px;font-size:13px;color:#d0d0d5}
+#cmMenu button:hover{background:rgba(255,255,255,.07);color:#fff}
+#cmMenu button.del:hover{background:rgba(255,40,40,.15);color:#ff8a80}
+#cmMenu hr{border:0;border-top:1px solid rgba(255,255,255,.07);margin:4px 2px}
+#cmMenu .k{width:16px;text-align:center;color:#8b8b91}
+.cm-toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:60;padding:9px 16px;border-radius:12px;font-size:13px;background:rgba(18,10,11,.95);border:1px solid rgba(255,70,60,.35);box-shadow:0 10px 40px -10px rgba(0,0,0,.8);animation:upin .25s cubic-bezier(.2,.8,.2,1)}
+#forkDlg textarea{width:100%;height:96px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);font-size:14px}
+#forkDlg textarea:focus{border-color:rgba(255,70,60,.45)}
+/* --- узкий экран --- */
+@media (max-width:860px){
+  #cmHead{width:calc(100% - 28px)}
+  .top{gap:6px;padding:0 8px}
+  .top .tbtn{padding:6px 8px}
+  .top .tbtn>span,.top .tbtn .lbl,.top .where{display:none}
+  .top a.tbtn{display:none}
+  aside{box-shadow:20px 0 60px rgba(0,0,0,.7)}
+}
+@media (max-width:520px){
+  .top .ttl{display:none}
+  .seg button{padding:4px 9px}
+  #mini{display:none}
+  .cm-tasks{max-height:120px}
+  .top .mode{display:none}
+}
+#cmHead{max-height:42vh;overflow-y:auto;scrollbar-width:none}
+@media (max-width:860px){ #cmHead{max-height:32vh} .cm-bar{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none} .cm-pill{flex:none} }
+@media (max-width:860px){ aside{position:absolute!important;top:0;left:0;height:100%;z-index:6} }
+/* --- 04.12 дерево папок как в боковой панели Claude --- */
+.phead{display:flex;align-items:center}
+.phead .phb{display:flex;gap:2px;margin-left:auto}
+.phead.drop-on{color:#ff8a80;background:rgba(255,40,40,.08);border-radius:8px}
+.tree{padding-bottom:4px}
+.ftitle,.ptitle{display:flex;align-items:center;gap:7px;width:100%;min-height:30px;padding:5px 6px 5px 6px;border-radius:8px;font-size:13.5px;color:#d0d0d5;cursor:pointer;text-align:left;outline:0;transition:background .15s}
+.ftitle:hover,.ftitle:focus-visible{background:rgba(255,255,255,.045)}
+.ftitle .arr,.ptitle .arr{width:10px;flex:none;font-size:14px;line-height:1;color:#5d5d63;text-align:center;transition:transform .15s}
+.fold.open>.ftitle .arr{transform:rotate(90deg)}
+.ftitle .ic,.ptitle .ic{width:16px;height:16px;display:grid;place-items:center;color:#8b8b91;flex:none}
+.ftitle .ic svg,.ptitle .ic svg{width:15px;height:15px}
+.fold.open>.ftitle .ic{color:#ff8a7a}
+.ftitle .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ftitle .ct{font:600 10px var(--mono);color:#7a7a80;background:rgba(255,255,255,.06);border-radius:20px;padding:1px 7px;min-width:20px;text-align:center}
+.ftitle .ct:empty{display:none}
+.ftitle em,.ptitle em{font-style:normal;width:22px;height:22px;flex:none;display:grid;place-items:center;border-radius:6px;color:#8b8b91;opacity:0;font-size:15px;line-height:1}
+.ftitle:hover em,.ptitle:hover em,.ftitle em.open,.ptitle em.open{opacity:1}
+.ftitle em:hover,.ptitle em:hover{background:rgba(255,255,255,.08);color:#fff}
+.ftitle em svg,.ptitle em svg{width:13px;height:13px}
+.fbody{display:none;margin:1px 0 4px 13px;padding-left:7px;border-left:1px solid rgba(255,255,255,.07)}
+.fold.open>.fbody{display:block}
+.fbody .none,.pchats .none{font-size:12px;color:#5d5d63;padding:5px 10px}
+.pchats{margin:1px 0 4px 13px!important;padding-left:7px!important}
+.proj,.fold{margin:0}
+.drop-on{background:rgba(255,50,40,.16)!important;box-shadow:inset 0 0 0 1px rgba(255,80,70,.55);color:#fff!important}
+.dragging{opacity:.4}
+.citem{min-height:28px}
+@media (hover:none){ .ftitle em,.ptitle em,.citem .dots{opacity:.7} }
+aside{width:288px} aside.hide{margin-left:-288px}
+.fbody,.pchats{margin-left:10px!important;padding-left:5px!important}
+.kids{margin-left:10px;padding-left:5px}
+.ftitle,.ptitle{gap:6px}

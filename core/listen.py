@@ -81,6 +81,7 @@ LAT: dict = {}                                 # замер этапов: кон
 SPOKEN: list[str] = []     # что из последнего ответа реально прозвучало (в историю после «стоп»)
 LAST_REPLY = [""]
 EARS: list = [None]
+STOPPED = [False]   # 03.12: ответ оборван «стоп» — разговор закрыть
 GEN = [0]        # номер ответа: перебили — старый (долгая команда) уже не озвучивать
 
 
@@ -664,6 +665,7 @@ def _barge_loop(ears: "Ears", th: threading.Thread, lang: str | None, on_speech)
             VO.earcon("stop")
             log(f"перебил: {heard}")
             A.log("barge_in", heard=heard[:100])
+            STOPPED[0] = True            # 03.12: «стоп» — конец разговора, дальше только по «Альтрон»
             break
         # перебить вопросом — только «Альтрон, …» в начале фразы и не своё эхо
         if m and len(heard[:m.start()].split()) <= 1 and not any(WAKE.match(w) for w in echo_words):
@@ -694,6 +696,17 @@ def _barge_loop(ears: "Ears", th: threading.Thread, lang: str | None, on_speech)
             new = heard.strip(" ,.!?—-")
             break
     return new
+
+
+def look_ok() -> bool:
+    """03.12: обращение засчитывается по камере внимания. gaze.wake_need: away — молчать, только если отвернулся;
+    look — только если камера видит лицо, повернутое к MacBook. Камера выключена или недоступна — всегда да."""
+    if not GZ.enabled():
+        return True
+    v = GZ.verdict()
+    if v == "away":
+        return False
+    return v == "looking" or GZ.cfg().get("wake_need", "away") != "look"
 
 
 END_TALK = re.compile(r"^(спасибо|благодарю|пока|всё,? спасибо|все,? спасибо|ладно,? пока|на этом всё|на этом все|"
@@ -788,6 +801,14 @@ def _converse(ears: Ears, cmd: str | None, lang: str | None) -> None:
                 continue
             if stranger(audio):
                 continue
+            if not m and not look_ok():    # 03.12: в разговоре без имени — только если смотрит на MacBook
+                log(f"пропустил «{heard[:60]}»: взгляд не на MacBook")
+                A.log("follow_skip", heard=heard[:120], why="not_looking", gaze=GZ.verdict())
+                idle += 1
+                if idle >= 2:
+                    VO.earcon("bye")
+                    return
+                continue
             lang = r["lang"]
             if m and len(heard[:m.start()].split()) <= 3:
                 heard = heard[:m.start()] + " " + heard[m.end():]
@@ -830,6 +851,8 @@ def _converse(ears: Ears, cmd: str | None, lang: str | None) -> None:
             A.record(A.CFG["name"], said)
             speak(said)
             ears.drain()
+            if not CFG.get("conversation", True):   # 03.12: без «Альтрон» больше не слушаем
+                return
             cmd = None
             continue
         if DICTATE.search(cmd) and len(cmd.split()) <= 4:   # «Альтрон, диктовка» — речь печатается в окно
@@ -841,8 +864,15 @@ def _converse(ears: Ears, cmd: str | None, lang: str | None) -> None:
             speak(voice_id.enroll_voice(speak, lambda to: (ears.drain(), ears.phrase(timeout=to))[1], log))
             return
         LAST_REPLY[0] = ""
+        STOPPED[0] = False
         cmd = answer_listening(ears, cmd, lang)
         ears.drain()
+        if STOPPED[0] and cmd is None and CFG.get("stop_ends_talk", True):
+            # 03.12: после «стоп» слух держал окно разговора и брал чужую речь рядом за команду
+            # (16:50: «Альтрон, стоп» → следующая фраза хозяина к другому человеку ушла в мозг). Теперь — тишина.
+            A.STATE.pop("pending", None)
+            log("стоп: разговор закрыт, жду «Альтрон»")
+            return
         if cmd == "":                    # перебили голым «Альтрон» — откликнуться и слушать команду
             if not VO.say_now(VC.pick("wake"), CFG):
                 speak("Слушаю, сэр.")
@@ -1070,7 +1100,10 @@ def wake_check(audio: np.ndarray, r: dict, ack=None) -> tuple[str, str, str, dic
         ft = r.get("fast_text") or text
         if ASR.wake_like(text) and not ASR.wake_like(ft):
             ft = text                  # small по-английски «Awesome!», по-русски «Отам!»
-        if ASR.wake_like(ft) or (not re.search(r"[а-яё]", ft, re.I) and len(audio) / SR <= 2.0):
+        # 03.12: короткая чужая фраза («I'm sorry», «¡Gran!», «開設置好») больше НЕ перепроверяется с подсказкой —
+        # подсказка «Альтрон.» сама рождала «Альтрон.» из шума: 7 ложных пробуждений за 03.12, хозяин: «ответил сам».
+        if ASR.wake_like(ft) or (CFG.get("wake_recheck_foreign", False)
+                                 and not re.search(r"[а-яё]", ft, re.I) and len(audio) / SR <= 2.0):
             r2 = ASR.wake_recheck(audio, biased=True)
             m2 = WAKE.search(r2["text"])
             if m2 and len(r2["text"][:m2.start()].split()) <= 1 and r2["lp"] >= CFG.get("wake_recheck_lp", -0.5):
@@ -1398,6 +1431,12 @@ def main() -> None:
             converse(ears, None, lang)
             ears.drain()
             continue
+        if verdict == "wake" and not look_ok():
+            # 03.12, просьба хозяина: имя + смотрит на MacBook — отвечать; назвал имя, глядя в сторону, — молчать
+            # (16:39–16:51: фон и разговоры рядом будили Альтрона). Камера выключена/нет доступа — как раньше.
+            A.log("wake_ignored", heard=text[:120], why="not_looking", gaze=GZ.verdict(), lp=r.get("lp"))
+            log(f"не отвечаю: «Альтрон», но взгляд не на MacBook ({GZ.verdict()}): {text[:60]}")
+            verdict = "not_looking"
         if verdict != "wake":
             if verdict in ("precise_no_wake", "foreign", "junk_foreign", "prompt_echo", "low_lp", "stranger"):
                 save_false_wake(audio, verdict)

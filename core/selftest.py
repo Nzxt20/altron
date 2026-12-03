@@ -149,7 +149,12 @@ def extra_checks() -> list[tuple[str, bool, float, str]]:
         tests.append(("голос: посторонний звук не ставит ответ на паузу", _pause_budget))
         tests.append(("история: команда распознаётся", lambda: history_channel.command("стиль истории").startswith("Канал")
                       and history_channel.command("расскажи историю про кота") is None
-                      and history_channel.style()["lang"] == "en"))
+                      and history_channel.style()["lang"] == "en"
+                      # 03.12: «ролик про 11 сентября… в шортсах» → канал истории; длинное поручение с путями — не тема ролика
+                      and history_channel.video_ask("Сделай ролик про 11 сентября, как это все происходило. Ну, надо уложиться в шорцах") == "11 сентября, как это все происходило"
+                      and not history_channel.short_ask("Задача: 1) Maus сделать приватным; 2) videos/history/maus_motion/uploaded.txt")
+                      and history_channel.video_ask("сделай ролик про новый iPhone") is None
+                      and __import__("videomap").parse_date("на 5 декабря") is not None))
         tests.append(("история: проверка перед выкладкой и рисованные субтитры", lambda: (
             (history_channel.style().get("approve") is False or not OWN.channel("history"))   # 02.12 хозяин: 5 историй в день сам находит и выкладывает, без проверки; отчёт — дашборд
             and history_channel.command("ролики истории на проверке") is not None

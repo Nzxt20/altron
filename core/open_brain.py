@@ -46,6 +46,8 @@ CHAINS["judge"] = CHAINS["notes"]
 CHAINS["story"] = [("anthropic", "claude-sonnet-5-5"), ("anthropic", "claude-haiku-5-5"), ("free", "auto"), ("gemini", "gemini-3.5-flash-lite"), ("free", "qwen3.8-27b"),
                    ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"), ("openrouter", "openrouter/free"),
                    ("ollama", "qwen3:8b")]
+# 03.12 экономия (канал истории): фактчек по готовой статье и подбор тем — сначала дешёвая Haiku, потом бесплатные
+CHAINS["story_check"] = [("anthropic", "claude-haiku-5-5")] + [c for c in CHAINS["story"] if c[1] not in ("claude-sonnet-5-5", "claude-haiku-5-5")]
 OPEN_DATA = re.compile(r"^(free:(qwen|gpt-oss|llama|mistral|nemotron)|ollama)", re.I)  # что можно в обучение
 GROQ_OWNER_ONLY = "openai/gpt-oss-120b"  # голос хозяина — никогда отсюда
 DRAFT = re.compile(r"\s*(Here'?s a thinking process|Thinking Process|Okay, (the user|let me|so)|We need to|"

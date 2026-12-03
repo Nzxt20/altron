@@ -48,6 +48,15 @@ class Echo:
         with self.lock:
             for w in re.findall(r"\w+", text.lower()):
                 self.words.append((now, w))
+        try:   # 03.12: след «кто заговорил сам» — каждая сказанная вслух фраза в общий лог
+            import os as _os, sys as _sys, json as _json, pathlib as _pl
+            if _os.environ.get("ALTRON_SELFTEST") != "1":
+                p = _pl.Path(__file__).resolve().parent.parent / "logs" / "spoken.log"
+                with open(p, "a", encoding="utf-8") as f:
+                    f.write(_json.dumps({"t": time.strftime("%F %T"), "proc": _pl.Path(_sys.argv[0]).name,
+                                         "text": text[:200]}, ensure_ascii=False) + "\n")
+        except Exception:  # noqa: BLE001
+            pass
 
     def level(self, now: float | None = None, back: float = 0.35, ahead: float = 0.08) -> float:
         """Самая громкая часть своего голоса за последние ~0,35 с (эхо приходит с задержкой и хвостом)."""

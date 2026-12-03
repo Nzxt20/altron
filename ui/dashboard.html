@@ -76,6 +76,15 @@ td a:hover{color:var(--cyan)}
 .foot{display:flex;gap:16px;align-items:center;justify-content:center;padding-bottom:10px}
 #exitHint{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);opacity:0;transition:opacity .4s;pointer-events:none;z-index:9}
 body.scene #exitHint{opacity:1}
+.vm-days{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;margin-top:6px}
+.vm-day{border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.vm-day.today{border-color:var(--cyan);box-shadow:0 0 14px rgba(0,229,255,.15)}
+.vm-day h3{margin:0 0 6px;font:600 12px var(--mono);letter-spacing:.08em;color:var(--mut)}
+.vm-it{display:grid;grid-template-columns:42px 1fr auto;gap:8px;align-items:start;padding:5px 0;border-top:1px solid var(--line);font-size:12.5px}
+.vm-it .tm{font:600 11px var(--mono);color:var(--mut)}.vm-it a{color:var(--tx)}.vm-it .nt{color:var(--mut);font-size:11px}
+.pill.plan{color:var(--mut)}.pill.making{color:var(--cyan)}.pill.ready{color:var(--orange)}.pill.uploaded{color:var(--lime)}
+.pill.published{color:var(--lime)}.pill.error{color:var(--red)}.pill.postponed{color:var(--orange)}
+body.vmonly main>*:not(#videomap):not(.foot){display:none}
 </style>
 </head>
 <body>
@@ -100,6 +109,7 @@ body.scene #exitHint{opacity:1}
   </section>
   <section class="wg" id="widgets" style="display:none"></section>
   <div class="chans" id="chans"></div>
+  <section class="glass ups" id="videomap"><div class="ups-h"><h2>Видеокарта</h2><span class="sum">загрузка…</span></div></section>
   <section class="glass ups" id="ups"></section>
   <section class="glass ups news" id="news" style="display:none"></section>
   <section class="glass ups" id="sales" style="display:none"></section>
@@ -250,6 +260,23 @@ async function load(force){
   if(first&&new URLSearchParams(location.search).get('scene')==='report')setTimeout(report,400);
 }
 load(0); setInterval(()=>load(0),600000);
+
+// 03.12 видеокарта канала истории: план на 30 дней по 5 роликов (данные — /ui/videomap.js, пишет core/videomap.py)
+const VMRU={plan:'план',making:'делаю',ready:'готово',uploaded:'выложено',published:'опубликовано',error:'ошибка',postponed:'отложено'};
+function loadVM(){const sc=document.createElement('script');sc.src='/ui/videomap.js?t='+Date.now();sc.onload=()=>{renderVM();sc.remove()};
+ sc.onerror=()=>{$('videomap').querySelector('.sum').textContent='видеокарты ещё нет — скажите «составь видеокарту»';sc.remove()};document.body.appendChild(sc)}
+function renderVM(){const V=window.VIDEOMAP;if(!V||!V.days)return;
+ const all=V.days.flatMap(d=>d.items),cnt=k=>all.filter(i=>i.status===k).length;
+ const today=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Tashkent'});
+ const days=V.days.filter(d=>d.date>=today||d.items.some(i=>i.status!=='published'));
+ $('videomap').innerHTML=`<div class="ups-h"><h2>Видеокарта</h2><span class="sum">${V.days.length} дней · ${all.length} роликов · выложено ${cnt('uploaded')+cnt('published')} · готово ${cnt('ready')} · план ${cnt('plan')}${cnt('error')?' · ошибок '+cnt('error'):''}</span></div>
+ ${V.capacity?`<div class="note">${esc(V.capacity)}</div>`:''}
+ <div class="vm-days">${days.map(d=>`<div class="vm-day ${d.date===today?'today':''}"><h3>${new Date(d.date+'T12:00').toLocaleDateString('ru-RU',{weekday:'short',day:'numeric',month:'long'})}${d.date===today?' · сегодня':''}</h3>
+ ${d.items.map(i=>`<div class="vm-it"><span class="tm">${esc(i.local.slice(-5))}${i.local.slice(0,5)!==d.date.slice(8,10)+'.'+d.date.slice(5,7)?'<br><small>'+esc(i.local.slice(0,5))+'</small>':''}</span><div>${i.url?`<a href="${esc(i.url)}" target="_blank">${esc(i.title||i.topic)}</a>`:esc(i.title||i.topic)}
+ <div class="nt">${i.kind==='motion'?'3D · техника':'фото'}${i.cat?' · '+esc(i.cat):''}${i.note?' · '+esc(i.note):''}</div></div><span class="pill ${esc(i.status)}">${VMRU[i.status]||esc(i.status)}</span></div>`).join('')}</div>`).join('')}</div>
+ <div class="note">Время — Ташкент. Обновлено ${esc(V.updated||'')}. Голосом: «что сегодня по видеокарте», «замени тему на 5 декабря в видеокарте на …».</div>`}
+if(new URLSearchParams(location.search).get('view')==='videomap'){document.body.classList.add('vmonly')}
+loadVM(); setInterval(loadVM,60000);
 </script>
 </body>
 </html>

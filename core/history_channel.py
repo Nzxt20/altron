@@ -52,13 +52,40 @@ def slug(t: str) -> str:
 
 
 # ---------- мозг ----------
-def brain(prompt: str, max_tokens: int = 6000, system: str = "") -> str:
+# 03.12 (хозяин: «мало тратить токенов API»): учёт расхода на ролик — вызовы мозга, токены (оценка ~4 символа = 1 токен),
+# платные/бесплатные картинки. Пишется в result.json["cost"] и memory/history/cost.jsonl.
+COST: dict = {}
+PRICE = {"claude-sonnet": (3.0, 15.0), "claude-haiku": (1.0, 5.0), "claude-opus": (5.0, 25.0), "gpt-": (1.25, 10.0)}   # $ за 1M ток.
+IMG_USD = {"low": 0.011, "medium": 0.042, "high": 0.167}   # gpt-image, 1024x1536 (оценка)
+
+
+def cost_reset() -> None:
+    COST.clear()
+    COST.update({"brain_calls": 0, "in_tok": 0, "out_tok": 0, "paid_usd": 0.0, "models": {}, "img_web": 0, "img_gen_paid": 0,
+                 "img_gen_free": 0, "img_reused": 0})
+
+
+def _cost_brain(model: str, prompt_chars: int, out_chars: int) -> None:
+    if not COST:
+        cost_reset()
+    i, o = prompt_chars // 4, out_chars // 4
+    COST["brain_calls"] += 1
+    COST["in_tok"] += i
+    COST["out_tok"] += o
+    COST["models"][model] = COST["models"].get(model, 0) + 1
+    pr = next((v for k, v in PRICE.items() if k in model), None)
+    if pr and not model.startswith(("free", "ollama", "openrouter")):
+        COST["paid_usd"] = round(COST["paid_usd"] + i / 1e6 * pr[0] + o / 1e6 * pr[1], 4)
+
+
+def brain(prompt: str, max_tokens: int = 6000, system: str = "", chain: str = "story") -> str:
     import open_brain
     msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
     for attempt in range(3):
         try:
-            out, model = open_brain.chat("story", msgs, max_tokens=max_tokens, temperature=0.7, timeout=240)
+            out, model = open_brain.chat(chain, msgs, max_tokens=max_tokens, temperature=0.7, timeout=240)
             log(f"  мозг: {model}")
+            _cost_brain(str(model), len(prompt) + len(system), len(out or ""))
             return out
         except open_brain.Busy as e:
             if attempt == 2:
@@ -72,7 +99,14 @@ def parse_json(text: str):
     text = re.sub(r"^```\w*|```$", "", text.strip(), flags=re.M)
     a = min([i for i in (text.find("{"), text.find("[")) if i >= 0] or [0])
     b = max(text.rfind("}"), text.rfind("]"))
-    return json.loads(text[a:b + 1])
+    raw = text[a:b + 1]
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:   # 03.12: мозг пропустил запятую / лишняя запятая — чиним сами, без второго платного вызова
+        fixed = re.sub(r",\s*([}\]])", r"\1", raw)
+        fixed = re.sub(r'(["}\]0-9el])\s*\n\s*(")', r"\1,\n\2", fixed)
+        fixed = re.sub(r'(\})\s*(\{)', r"\1,\2", fixed)
+        return json.loads(fixed)
 
 
 # ---------- стиль из ролика-примера ----------
@@ -175,6 +209,32 @@ def research(topic: str, tech: bool = False) -> dict:
     return {}
 
 
+_STOP = {"the", "that", "with", "when", "from", "how", "why", "what", "this", "into", "were", "was", "and", "for", "its", "who",
+         "about", "after", "before", "story", "history", "really", "truth", "secret", "minute"}
+
+
+def _keys(text: str) -> set[str]:
+    return {w.lower() for w in re.findall(r"[A-Za-zА-Яа-яЁё0-9][\w\-]{2,}", text or "")} - _STOP
+
+
+def _title_ok(new: str, old: str) -> bool:
+    """Новое название сохраняет главное из старого (имя/событие/год), а не одну деталь из середины."""
+    a, b = _keys(new), _keys(old)
+    return not b or len(b - a) <= 1   # фактчек правит ошибку (год, цифру), а не пишет новое название
+
+
+def fix_title(sc: dict, topic: str) -> dict:
+    """Название должно начинаться с темы: «September 11 2001: Why the Fourth Plane Missed» про весь день — не годится."""
+    head = re.split(r"[:—–(]", topic)[0].strip() or topic
+    hk = _keys(head)
+    t = sc.get("title", "")
+    if hk and len(_keys(t) & hk) < max(1, min(2, len(hk) - 1)):
+        tail = re.split(r"[:—–]", t, maxsplit=1)[-1].strip() if re.search(r"[:—–]", t) else ""
+        sc["title"] = (head + (": " + tail if tail and _keys(tail) & _keys(topic) else ""))[:90]
+        log(f"  название поправлено по теме: {sc['title']}")
+    return sc
+
+
 def factcheck(sc: dict, src: dict) -> dict:
     """Проверка сценария по статье: неверные даты/цифры/имена исправляются, сомнительное убирается."""
     if not src:
@@ -183,13 +243,14 @@ def factcheck(sc: dict, src: dict) -> dict:
                                              if isinstance(x.get("fact"), dict) else "")
                       + (f"  [визуал: {json.dumps(x['viz'], ensure_ascii=False)}]" if isinstance(x.get("viz"), dict) else "")
                       for i, x in enumerate(sc["scenes"]))
-    raw = brain(f"Ты фактчекер исторического канала. Источник — статья «{src['title']}»:\n\n{src['text'][:9000]}\n\n"
+    raw = brain(f"Ты фактчекер исторического канала. Источник — статья «{src['title']}»:\n\n{src['text'][:SRC_CHARS]}\n\n"
                 f"Сценарий (по сценам):\n{lines}\n\nНайди сцены, где дата, число, имя, место или событие НЕ совпадает с "
                 "источником или выдумано. Исправь их по источнику (тот же язык, та же длина, тот же стиль). Карточку тоже исправь "
                 "или убери (null). Верни ТОЛЬКО JSON: {\"fixes\": [{\"i\": номер, \"text\": \"исправленный текст\", "
                 "\"fact\": {\"label\": \"...\", \"value\": \"...\"} или null, \"viz\": исправленный визуал целиком (если в нём "
                 "неверная цифра/дата/координата; иначе не пиши)}], \"title\": \"исправленное название или пусто\"}. "
-                "Если всё верно — {\"fixes\": []}.", max_tokens=3000)
+                "Если всё верно — {\"fixes\": []}. Название меняй, только если в нём фактическая ошибка.", max_tokens=3000,
+                chain="story_check")   # 03.12 экономия: проверка по готовому источнику — дешёвой моделью
     try:
         j = parse_json(raw)
         for f in j.get("fixes", []):
@@ -199,7 +260,7 @@ def factcheck(sc: dict, src: dict) -> dict:
                 sc["scenes"][i]["fact"] = f.get("fact") if isinstance(f.get("fact"), dict) else None
             if 0 <= i < len(sc["scenes"]) and isinstance(f.get("viz"), dict) and isinstance(sc["scenes"][i].get("viz"), dict):
                 sc["scenes"][i]["viz"] = f["viz"]
-        if j.get("title"):
+        if j.get("title") and _title_ok(j["title"], sc.get("title", "")):   # 03.12: фактчек не уводит название в деталь
             sc["title"] = j["title"][:90]
         log(f"  фактчек: исправлено сцен {len(j.get('fixes', []))}")
     except Exception as e:  # noqa: BLE001
@@ -223,6 +284,9 @@ SEO: title — главный ключ (имя объекта/события) в
 с ключом и интригой, потом 1–2 предложения сути; tags — 10–12: конкретные (имена, модели, годы) + широкие (history, military history)."""
 
 
+SRC_CHARS = 6000   # 03.12 экономия: 6000 символов статьи хватает на 100-секундный шортс (было 9000)
+
+
 def script(topic: str, st: dict, src: dict | None = None, motion: bool = False) -> dict:
     secs = st.get("seconds") or st.get("minutes", 8) * 60
     words = int(secs / 60 * st["wpm"])
@@ -234,7 +298,7 @@ def script(topic: str, st: dict, src: dict | None = None, motion: bool = False) 
 Стиль рассказчика:
 {st['notes']}
 {HOOKS if short else ''}
-{('ИСТОЧНИК (бери факты отсюда: даты, имена, места, цифры; ничего не выдумывай сверх него и общеизвестного): статья «' + src['title'] + '»:' + chr(10) + src['text'][:9000] + chr(10)) if src else ''}
+{('ИСТОЧНИК (бери факты отсюда: даты, имена, места, цифры; ничего не выдумывай сверх него и общеизвестного): статья «' + src['title'] + '»:' + chr(10) + src['text'][:SRC_CHARS] + chr(10)) if src else ''}
 Ролик должен быть ИНФОРМАТИВНЫМ: в каждой сцене — конкретный исторический факт (год, имя, место, число, причина или
 последствие), а не общие слова и не «эмоции ради эмоций». Структура: крючок (самый поразительный факт) → контекст
 (когда, где, зачем это появилось) → как это было устроено / как развивались события → поворотный момент →
@@ -248,7 +312,9 @@ def script(topic: str, st: dict, src: dict | None = None, motion: bool = False) 
 В ПЕРВОЙ сцене fact — место и год события (например {{"label": "Pacific Ocean", "value": "1944"}}).
 Запросы для картинок ОБЯЗАТЕЛЬНО содержат точное название предмета/события (например "USS Iowa BB-61 1944 photograph").
 Если в сцене есть яркая цифра или факт — добавь "fact": {{"label": "короткая подпись 1–3 слова", "value": "ЦИФРА С ЕДИНИЦЕЙ"}}
-(например {{"label": "длина ствола", "value": "20 метров"}}); в остальных сценах fact не пиши.
+(например {{"label": "{'barrel length' if st['lang'] == 'en' else 'длина ствола'}", "value": "{'20 meters' if st['lang'] == 'en' else '20 метров'}"}}); в остальных сценах fact не пиши.
+label и value карточки — ТОЛЬКО на языке озвучки ({lang}): это надпись на кадре, зритель канала её читает.
+Название — про тему ролика целиком (главное имя/событие темы в начале), а не про одну деталь из середины.
 Верни ТОЛЬКО JSON:
 {{"title": "название ролика (до 70 символов, интригующее, но честное — без преувеличений и неправды)", "thumb": "текст на превью, 2–4 слова",
 "description": "описание для YouTube, 2–3 предложения", "tags": ["..."], "mood": "одно слово под тему для музыки: epic (техника, сила, битва), triumph (победа, рекорд, подвиг), dark (война, катастрофа, зло), tense (погоня, напряжение, тайная операция), mystery (загадка, нераскрытое, шпионы), sad (трагедия, гибель, потеря), funny (курьёз, нелепая история), calm (изобретение, наука, природа)",
@@ -479,7 +545,7 @@ def tts(text: str, voice: str, rate: str, path: Path) -> list[dict]:
             return w
     for attempt in range(2):
         try:
-            w = asyncio.run(_tts(text, voice, rate, path))
+            w = asyncio.run(asyncio.wait_for(_tts(text, voice, rate, path), 45))   # 03.12: Edge зависал на 10+ мин
             if path.exists() and path.stat().st_size > 2000:
                 return w
         except Exception as e:  # noqa: BLE001
@@ -524,14 +590,50 @@ GENERIC = {"photo", "photograph", "painting", "image", "picture", "portrait", "h
            "century", "the", "with", "from", "during", "battle", "ship", "tank", "army", "navy", "war", "world", "military"}
 
 
-def commons(query: str, n: int = 4) -> list[dict]:
+YEAR = re.compile(r"\b(1[0-9]{3}|20[0-3][0-9])\b")
+
+
+def _qkeys(query: str) -> list[str]:
+    return [w.lower() for w in re.findall(r"[A-Za-z0-9\-]{3,}", query) if w.lower() not in GENERIC and not YEAR.fullmatch(w)]
+
+
+ERA_WORDS = [(r"world war ii|\bwwii\b|\bww2\b|second world war|\bblitz\b|air raid|luftwaffe|\bnazi", (1933, 1950)),
+             (r"world war i\b|\bwwi\b|first world war|great war\b", (1914, 1918)),
+             (r"vietnam war", (1955, 1975)), (r"cold war", (1947, 1991)), (r"korean war", (1950, 1953))]
+
+
+def _era_ok(text: str, year: int | None, era: int | None, tech: bool = False) -> int:
+    """0 — не годится (снимок старше события: «самолёты Второй мировой» в ролике про 2001), 1 — годится, 2 — точно та эпоха."""
+    if not era:
+        return 1
+    low = (text or "").lower()
+    for rx, (a, b) in ERA_WORDS:   # снимок без даты, но с приметой другой эпохи («after an air raid» в ролике про 1666)
+        if re.search(rx, low) and not a - 3 <= era <= b + 3 and not (tech and era < a):
+            return 0
+    if era < 1830 and re.search(r"\bphoto|photograph|fox photos|press agency", low) and \
+            not re.search(r"monument|memorial|museum|statue|relief|plaque|painting|engraving|map|plan\b|ruins? of|site", low):
+        return 0   # фотографий до 1830-х не было — значит это снимок другого времени
+    ys = [year] if year else [int(y) for y in YEAR.findall(text or "") if 1500 <= int(y) <= 2035]
+    if not ys:
+        return 1
+    y = ys[0]
+    if y < era - 3:
+        return 0
+    if y <= era + (25 if tech else 3):   # техника служит годами; событие — снимки тех же дней
+        return 2
+    return 1   # современное фото (мемориал, музей) — можно, но после снимков эпохи
+
+
+def commons(query: str, n: int = 4, era: int | None = None, tech: bool = False) -> list[dict]:
+    """Wikimedia Commons: только свободные лицензии; по теме (≥2 ключевых слова запроса в названии/описании/категориях)
+    и по эпохе (дата снимка не раньше события)."""
     import httpx
-    keys = [w.lower() for w in re.findall(r"[A-Za-z0-9\-]{3,}", query) if w.lower() not in GENERIC]
+    keys = _qkeys(query)
     try:
         r = httpx.get("https://commons.wikimedia.org/w/api.php", headers=UA, timeout=20, params={
-            "action": "query", "format": "json", "generator": "search", "gsrnamespace": 6, "gsrlimit": 12,
+            "action": "query", "format": "json", "generator": "search", "gsrnamespace": 6, "gsrlimit": 15,
             "gsrsearch": f"{query} filetype:bitmap", "prop": "imageinfo", "iiprop": "url|size|extmetadata",
-            "iiurlwidth": 2000})
+            "iiurlwidth": 2000, "iiextmetadatafilter": "LicenseShortName|Artist|DateTimeOriginal|ImageDescription|Categories"})
         pages = sorted(r.json().get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 99))
     except Exception:  # noqa: BLE001
         return []
@@ -542,14 +644,61 @@ def commons(query: str, n: int = 4) -> list[dict]:
         lic = md.get("LicenseShortName", {}).get("value", "")
         if ii.get("width", 0) < 700 or not re.search(r"public domain|pd|cc", lic, re.I):
             continue
-        if keys and not any(k in p["title"].lower() for k in keys):   # не по теме — пропустить (гаубица вместо линкора)
+        desc = re.sub(r"<[^>]+>", " ", md.get("ImageDescription", {}).get("value", ""))[:600]
+        text = (p["title"] + " " + desc + " " + md.get("Categories", {}).get("value", "")).lower()
+        hit = sum(k in text for k in keys)
+        if keys and hit < min(2, len(keys)):   # не по теме — пропустить (гаубица вместо линкора)
+            continue
+        dm = YEAR.search(re.sub(r"<[^>]+>", " ", md.get("DateTimeOriginal", {}).get("value", "")))
+        ok = _era_ok(p["title"] + " " + desc, int(dm.group(1)) if dm else None, era, tech)
+        if not ok:
             continue
         artist = re.sub(r"<[^>]+>", "", md.get("Artist", {}).get("value", "")).strip()[:80]
-        res.append({"url": ii.get("thumburl") or ii["url"], "page": ii.get("descriptionurl", ""),
-                    "credit": f"{p['title'].replace('File:', '')} — {artist or 'Wikimedia Commons'} ({lic})"})
-        if len(res) >= n:
-            break
-    return res
+        res.append({"url": ii.get("thumburl") or ii["url"], "page": ii.get("descriptionurl", ""), "rank": (ok, hit),
+                    "desc": (p["title"].replace("File:", "") + ". " + re.sub(r"\s+", " ", desc))[:160],
+                    "credit": f"{p['title'].replace('File:', '')[:70]} — {artist or 'Wikimedia Commons'} ({lic})"})
+    res.sort(key=lambda x: x["rank"], reverse=True)
+    return res[:n]
+
+
+def openverse(query: str, n: int = 4, era: int | None = None, tech: bool = False) -> list[dict]:
+    """Openverse (Flickr, музеи, NASA, гос. архивы США и др.): только CC0 / общественное достояние / CC BY / CC BY-SA."""
+    import httpx
+    keys = _qkeys(query)
+    try:
+        r = httpx.get("https://api.openverse.org/v1/images/", headers=UA, timeout=20, params={
+            "q": query, "license": "cc0,pdm,by,by-sa", "page_size": 20, "mature": "false"})
+        rows = r.json().get("results", []) if r.status_code == 200 else []
+    except Exception:  # noqa: BLE001
+        return []
+    res, titles = [], set()
+    for x in rows:
+        if (x.get("width") or 0) and x["width"] < 700 or str(x.get("title")) in titles:
+            continue
+        titles.add(str(x.get("title")))
+        text = (str(x.get("title", "")) + " " + " ".join(t.get("name", "") for t in x.get("tags") or [])).lower()
+        hit = sum(k in text for k in keys)
+        if keys and hit < min(3, len(keys)):   # Openverse слабее по точности — строже по словам
+            continue
+        ok = _era_ok(str(x.get("title", "")), None, era, tech)
+        if not ok:
+            continue
+        lic = ("Public domain" if x.get("license") in ("pdm", "cc0") else f"CC {str(x.get('license', '')).upper()} "
+               f"{x.get('license_version', '')}").strip()
+        res.append({"url": x["url"], "page": x.get("foreign_landing_url", ""), "rank": (ok, hit),
+                    "desc": (str(x.get("title", "")) + ". tags: " + ", ".join(t.get("name", "") for t in (x.get("tags") or [])[:8]))[:160],
+                    "credit": f"{str(x.get('title') or 'photo')[:70]} — {str(x.get('creator') or x.get('source') or 'unknown')[:60]} ({lic})"})
+    res.sort(key=lambda x: x["rank"], reverse=True)
+    return res[:n]
+
+
+def web_search(query: str, n: int = 4, era: int | None = None, tech: bool = False) -> list[dict]:
+    """Настоящие фото из интернета: Commons первым, если мало — Openverse."""
+    got = commons(query, n, era, tech)
+    if len(got) < n:
+        seen = {g["url"] for g in got}
+        got += [x for x in openverse(query, n, era, tech) if x["url"] not in seen][:n - len(got)]
+    return got
 
 
 def download(url: str, path: Path) -> bool:
@@ -586,7 +735,8 @@ def _openai_image(prompt: str, path: Path, fmt: str) -> bool:
         c = {}
     cap = int(style().get("openai_images_per_day", 60))
     vid = str(path.parent)                       # и не больше N платных кадров на ролик — остальное архив/повтор
-    if c.get(day, 0) >= cap or _AI_PER_VIDEO.get(vid, 0) >= int(style().get("openai_images_per_video", 6)):
+    per_vid = int(style().get("web_gen_per_video", 2) if style().get("img_source") == "web" else style().get("openai_images_per_video", 6))
+    if c.get(day, 0) >= cap or _AI_PER_VIDEO.get(vid, 0) >= per_vid:
         return False
     try:
         k = (ROOT / "config" / "openai.key").read_text().strip()
@@ -600,6 +750,9 @@ def _openai_image(prompt: str, path: Path, fmt: str) -> bool:
         path.write_bytes(base64.b64decode(r.json()["data"][0]["b64_json"]))
         cnt.write_text(_j.dumps({day: c.get(day, 0) + 1}))
         _AI_PER_VIDEO[vid] = _AI_PER_VIDEO.get(vid, 0) + 1
+        if COST:
+            COST["img_gen_paid"] += 1
+            COST["paid_usd"] = round(COST["paid_usd"] + IMG_USD.get(str(style().get("img_quality", "low")), 0.04), 4)
         return True
     except Exception as e:  # noqa: BLE001
         log(f"  openai image: {str(e)[:80]}")
@@ -620,6 +773,8 @@ def generated(prompt: str, path: Path, fmt: str) -> bool:
                           headers={"Authorization": f"Bearer {pk.read_text().strip()}"})
             if r.status_code == 200 and len(r.content) > 15000:
                 path.write_bytes(r.content)
+                if COST:
+                    COST["img_gen_free"] += 1
                 return True
         except Exception:  # noqa: BLE001
             pass
@@ -636,9 +791,106 @@ def title_card(text: str, path: Path) -> Path:
     return editor.thumbnail(None, text[:60], path, (1920, 1080))
 
 
+def _take(it: dict, p: Path, used: set, credits: list) -> bool:
+    if it["url"] in used or not download(it["url"], p):
+        return False
+    used.add(it["url"])
+    credits.append(it["credit"] + (f" {it['page']}" if it.get("page") else ""))
+    if COST:
+        COST["img_web"] += 1
+    return True
+
+
+def images_web(scene: dict, k: int, need: int, d: Path, fmt: str, used: set, credits: list, st: dict) -> list[Path]:
+    """03.12 (хозяин): настоящие фото — основной путь. Запросы сцены → общий запас по теме ролика → (если пусто совсем)
+    генерация с лимитом → повтор уже найденных фото. Платная генерация — редкое исключение."""
+    got: list[Path] = []
+    era, tech = st.get("_era"), bool(st.get("_tech"))
+    cands = (st.get("_cands") or {}).get(k)
+    for q in (["approved"] if cands is not None else scene.get("queries", [])[:3]):
+        if len(got) >= need:
+            break
+        for it in (cands if cands is not None else web_search(q, need - len(got) + 2, era, tech)):
+            if len(got) >= need:
+                break
+            if _take(it, d / f"img_{k:03d}_{len(got)}.jpg", used, credits):
+                got.append(d / f"img_{k:03d}_{len(got)}.jpg")
+    pool = st.get("_pool") or []
+    for it in pool:   # снимки по теме ролика целиком (найдены один раз в начале)
+        if len(got) >= need:
+            break
+        if _take(it, d / f"img_{k:03d}_{len(got)}.jpg", used, credits):
+            got.append(d / f"img_{k:03d}_{len(got)}.jpg")
+    if not got:   # ничего настоящего — тогда (и только тогда) генерация, с дневным лимитом
+        p = d / f"img_{k:03d}_0.jpg"
+        base = scene.get("prompt") or scene.get("queries", ["historical scene"])[0]
+        if generated(f"{base}. {st.get('art_photo') or st['art']}", p, fmt):
+            got.append(p)
+    if not got:   # повтор уже найденных фото этого ролика (другое движение камеры) — бесплатно
+        old = sorted(x for x in d.glob("img_*.jpg") if x.stat().st_size > 15000)
+        if old:
+            got.append(old[(k * 7) % len(old)])
+            if COST:
+                COST["img_reused"] += 1
+    if not got:
+        got.append(title_card(scene["text"].split(".")[0], d / f"img_{k:03d}_0.jpg"))
+    return got
+
+
+def vet_candidates(topic: str, scenes: list, era: int | None, tech: bool, pool: list) -> tuple[dict, list]:
+    """03.12: одна дешёвая проверка смысла всех найденных фото ролика: лошадь по кличке «Mary Celeste», попугай «Amazon»
+    или фреска XVI века в ролике про 1872 — отсеиваются. Ответ мозга не разобран — берём как есть (проверка по словам и году)."""
+    cands: dict[int, list] = {}
+    for k, sc in enumerate(scenes):
+        seen, lst = set(), []
+        for q in sc.get("queries", [])[:3]:
+            for it in web_search(q, 5, era, tech):
+                if it["url"] not in seen:
+                    seen.add(it["url"])
+                    lst.append(it)
+        cands[k] = lst[:8]
+    flat = [(k, i, it) for k, lst in list(cands.items()) + [(-1, pool)] for i, it in enumerate(lst)]
+    if not flat:
+        return cands, pool
+    lines = "\n".join(f"{n}. [scene {'all' if k < 0 else k}] {it.get('desc') or it['credit'][:120]}" for n, (k, i, it) in enumerate(flat))
+    scn = "\n".join(f"scene {k}: {sc['text'][:140]}" for k, sc in enumerate(scenes))
+    try:
+        raw = brain(f"YouTube Short about: {topic}" + (f" (year {era})" if era else "") + f"\nScenes:\n{scn}\n\nCandidate images "
+                    f"(file title / description):\n{lines}\n\nWhich candidates really show the subject of this video or its scene "
+                    "(the same ship, person, place, event, or the right era and country)? REJECT things that only share a word "
+                    "(a horse, parrot or product with the same name), modern unrelated photos, and art from another century or "
+                    "another story. Return ONLY a JSON array of the numbers to KEEP.", max_tokens=600, chain="story_check")
+        keep = {int(x) for x in parse_json(raw) if str(x).lstrip("-").isdigit()}
+    except Exception as e:  # noqa: BLE001
+        log(f"  проверка фото не разобралась: {str(e)[:60]}")
+        return cands, pool
+    out: dict[int, list] = {k: [] for k in cands}
+    newpool = []
+    for n, (k, i, it) in enumerate(flat):
+        if n in keep:
+            (newpool if k < 0 else out[k]).append(it)
+    log(f"  проверка фото по смыслу: оставил {len(keep)} из {len(flat)}")
+    return out, newpool
+
+
+def topic_pool(topic: str, src: dict | None, era: int | None, tech: bool) -> list[dict]:
+    """Запас настоящих фото по теме целиком — на случай, если по запросу сцены ничего не нашлось."""
+    head = re.split(r"[:—–(]", topic)[0].strip() or topic
+    qs = [head] + ([src["title"]] if src and src.get("title") and src["title"].lower() != head.lower() else [])
+    out, seen = [], set()
+    for q in qs:
+        for it in web_search(q, 8, era, tech):
+            if it["url"] not in seen:
+                seen.add(it["url"])
+                out.append(it)
+    return out[:14]
+
+
 def images_for(scene: dict, k: int, need: int, d: Path, fmt: str, used: set, credits: list, st: dict | None = None) -> list[Path]:
     got: list[Path] = []
     st = st or style()
+    if st.get("img_source") == "web":
+        return images_web(scene, k, need, d, fmt, used, credits, st)
     if st.get("img_source") == "gen":
         base = scene.get("prompt") or scene.get("queries", ["historical scene"])[0]
         angles = ["", ", close-up detail shot", ", wide establishing shot", ", low angle dramatic view", ", over-the-shoulder view"]
@@ -707,6 +959,7 @@ def is_tech(topic: str) -> bool:
 
 def make(topic: str, visual: str | None = None) -> dict:
     st = style()
+    topic = en_topic(topic)   # 03.12: «11 сентября, как это всё происходило» → английская тема для англ. канала
     vis = visual or st.get("visual", "photo")
     if vis == "auto":   # правило хозяина: моушн+3D — только про технику; войны, события, люди, спорт — фото-стиль
         vis = "motion" if is_tech(topic) else "photo"
@@ -718,6 +971,8 @@ def make(topic: str, visual: str | None = None) -> dict:
     d.mkdir(parents=True, exist_ok=True)
     sf = d / "script.json"
     t0 = time.time()
+    cost_reset()
+    src = None
     if sf.exists():
         sc = json.loads(sf.read_text(encoding="utf-8"))
         log(f"сценарий уже есть: {len(sc['scenes'])} сцен")
@@ -728,6 +983,7 @@ def make(topic: str, visual: str | None = None) -> dict:
         log(f"  источник: {src.get('title', 'не нашёл')}")
         sc = script(topic, st, src, motion=motion)
         sc = factcheck(sc, src)
+        sc = fix_title(sc, topic)
         if src:
             sc["source"] = src["url"]
         sf.write_text(json.dumps(sc, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -773,6 +1029,16 @@ def make(topic: str, visual: str | None = None) -> dict:
     imgd = d / "img"
     imgd.mkdir(exist_ok=True)
     shots, used, credits = [], set(), []
+    if st.get("img_source") == "web":   # 03.12: эпоха ролика — чтобы не было снимков старше события
+        f0 = (sc["scenes"][0].get("fact") or {}) if sc.get("scenes") else {}
+        ym = YEAR.search(str(f0.get("value", "")) if isinstance(f0, dict) else "") or YEAR.search(topic) or YEAR.search(sc.get("title", ""))
+        tech = TECH.search(topic) is not None and not EVENT.search(topic)
+        st = dict(st, _era=int(ym.group(1)) if ym else None, _tech=tech)
+        if src is None:
+            src = research(topic)
+        st["_pool"] = topic_pool(topic, src, st["_era"], tech)
+        st["_cands"], st["_pool"] = vet_candidates(topic, sc["scenes"], st["_era"], tech, st["_pool"])
+        log(f"  фото из интернета: эпоха {st['_era'] or '?'}, запас по теме {len(st['_pool'])}")
     for k, s in enumerate(sc["scenes"]):
         need = max(1, min(6, round(durs[k] / st["shot"])))
         imgs = images_for(s, k, need, imgd, st["fmt"], used, credits, st)
@@ -801,6 +1067,15 @@ def _hashtag(sc: dict) -> str:
     return ""
 
 
+def _credits_text(credits: list, room: int) -> str:
+    """Атрибуция всех фото в описании: если длинно — без названий файлов (автор, лицензия, ссылка остаются)."""
+    full = "; ".join(dict.fromkeys(credits))
+    if len(full) <= room:
+        return full
+    short = "; ".join(dict.fromkeys(re.sub(r"^.*? — ", "", c) for c in credits))
+    return short[:max(200, room)]
+
+
 def _finish(sc: dict, d: Path, r: dict, credits: list, st: dict, t: float, t0: float, parts: list, lst: Path,
             motion: bool = False) -> dict:
     sf = d / "script.json"
@@ -812,19 +1087,28 @@ def _finish(sc: dict, d: Path, r: dict, credits: list, st: dict, t: float, t0: f
                                     + ("\n\n#shorts #history" + _hashtag(sc) if st["fmt"] == "9:16" else "")
                                     + ("\n\nSource: " + sc["source"] if sc.get("source") else "")
                                     + ("\n\n" + editor.MUSIC_CREDIT if getattr(editor, "LAST_MUSIC", None) else "")
-                                    + (("\n\n" if motion else "\n\nImages: ") + "; ".join(dict.fromkeys(credits))
+                                    + (("\n\n" if motion else "\n\nImages: ") + _credits_text(credits, 4800 - len(sc.get("description", "")) - 700)
                                        if credits else ""))[:4800],
                     "tags": sc.get("tags", [])[:12]}
     sf.write_text(json.dumps(sc, ensure_ascii=False, indent=1), encoding="utf-8")
     cred = "\n".join(f"• {c}" for c in dict.fromkeys(credits))
     (d / "publish.md").write_text(
         f"# {sc['title']}\n\n{sc.get('description', '')}\n\n"
-        + ((f"Авторы (3D-модели):\n{cred}\n\n" if motion else f"Источники изображений (Wikimedia Commons):\n{cred}\n\n")
+        + ((f"Авторы (3D-модели):\n{cred}\n\n" if motion else f"Источники изображений (Wikimedia Commons, Openverse):\n{cred}\n\n")
            if cred else "")
         + f"Теги: {tags}\n\nФайл: {r['video']}\nПревью: {r['thumb']}\n", encoding="utf-8")
-    r.update({"title": sc["title"], "minutes": round(t / 60, 1), "seconds": round(t), "build_min": round((time.time() - t0) / 60, 1)})
+    r.update({"title": sc["title"], "minutes": round(t / 60, 1), "seconds": round(t), "build_min": round((time.time() - t0) / 60, 1),
+              "cost": dict(COST)})
+    try:
+        with (MEM / "cost.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"t": time.strftime("%F %T"), "dir": d.name, "motion": motion, **COST}, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
     (d / "result.json").write_text(json.dumps(r, ensure_ascii=False, indent=1), encoding="utf-8")
     log(f"готово за {r['build_min']} мин: {r['video']} · {'OK' if r['qc']['ok'] else r['qc']['problems']}")
+    if COST:
+        log(f"  расход: мозг {COST['brain_calls']} выз., ~{COST['in_tok']}+{COST['out_tok']} ток.; фото из сети {COST['img_web']}, "
+            f"генерация платно {COST['img_gen_paid']} / бесплатно {COST['img_gen_free']}; ≈ ${COST['paid_usd']}")
     return r
 
 
@@ -895,8 +1179,14 @@ def upload(folder: Path, privacy: str = "private", publish_at: str | None = None
         return "В этой папке нет готового ролика."
     cmd = [yt_upload.NODE, str(yt_upload.CLI), "upload-video", "--video-path", up["file"], "--title", re.sub(r"[<>]", "", up["title"]),
            "--description", re.sub(r"[<>]", "", up["description"]), "--made-for-kids=false", "--category-id", "27",
-           "--account", acc, "--privacy-status", "private" if publish_at else privacy, "--wait", "--json",
-           "--contains-synthetic-media"]   # реалистичные ИИ-кадры реальных событий — YouTube требует отметку
+           "--account", acc, "--privacy-status", "private" if publish_at else privacy, "--wait", "--json"]
+    try:   # 03.12: только настоящие фото (без генерации) — отметка «ИИ-кадры» не нужна; при сомнении — ставим
+        cs = json.loads((folder / "result.json").read_text(encoding="utf-8")).get("cost") or {}
+        synth = "_motion" in folder.name or not cs or ( cs.get("img_gen_paid", 0) + cs.get("img_gen_free", 0) > 0)
+    except (OSError, ValueError):
+        synth = True
+    if synth:
+        cmd.append("--contains-synthetic-media")   # реалистичные ИИ-кадры реальных событий — YouTube требует отметку
     for t in up["tags"]:
         cmd += ["--tags", re.sub(r"[<>,]", "", t)[:60]]
     if publish_at:
@@ -931,6 +1221,11 @@ def next_slot() -> str:
     """Ближайшее свободное время публикации (минимум через 3 часа, чтобы хозяин успел посмотреть)."""
     import datetime as dt
     used = set(json.loads(SLOTS_F.read_text()) if SLOTS_F.exists() else [])
+    try:   # 03.12: не ставить два ролика на одну минуту — учитываем видеокарту и всё, что уже стоит на канале
+        import videomap
+        used |= videomap._taken(videomap.load())
+    except Exception:  # noqa: BLE001
+        pass
     now = dt.datetime.now(dt.timezone.utc)
     for day in range(0, 14):
         base = (now + dt.timedelta(days=day)).replace(minute=0, second=0, microsecond=0)
@@ -1288,9 +1583,16 @@ def tick() -> None:
         _weekly_tick()
     except Exception as e:  # noqa: BLE001
         log(f"отчёт за неделю: {str(e)[:80]}")
+    try:   # 03.12: есть видеокарта — канал ведёт она (темы, время, выкладка); старый автопилот по очереди не нужен
+        import videomap
+        if videomap.tick():
+            return
+    except Exception as e:  # noqa: BLE001
+        log(f"видеокарта: {str(e)[:120]}")
+        return
     if not 8 <= time.localtime().tm_hour < 23:
         return
-    if subprocess.run(["pgrep", "-f", r"python -u \S*history_channel\.py (make|auto|retry|batch)"], capture_output=True).returncode == 0:
+    if subprocess.run(["pgrep", "-f", r"python -u \S*(history_channel|videomap)\.py (make|auto|retry|batch|vm)"], capture_output=True).returncode == 0:
         return
     pend = _pend_load()
     if pend["dirs"]:   # сначала выложить то, что YouTube не принял; новые ролики не делаем, пока очередь не пуста
@@ -1619,9 +1921,75 @@ def _bg(*args: str) -> None:
                          stdout=fh, stderr=subprocess.STDOUT, cwd=str(ROOT), start_new_session=True)
 
 
+def short_ask(t: str) -> bool:
+    """03.12: перехват ролика — только короткая понятная просьба. Длинное поручение (пути, «Задача: 1) … 2) …»,
+    ссылки на папки *_motion/) — не тема ролика, а работа для агента."""
+    return (len(t) <= 220 and "\n" not in t.strip() and len(t.split()) <= 30
+            and not re.search(r"(?:^|\s)[~.]?/\w|\.py\b|\.json\b|\.txt\b|--\w|\b\d\)\s|задача\s*:", t, re.I))
+
+
+_HIST_HINT = re.compile(r"истори|\b1\d{3}\b|\b20[0-2]\d\b|войн|битв|сражен|танк|линкор|корабл|крейсер|подлод|самол[её]т|"
+                        r"истребител|бомбардир|импер|цар[ья]|корол|катастроф|крушени|теракт|атак|революц|загадк|тайн|"
+                        r"\d{1,2}\s+(январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)", re.I)
+_NOT_HIST = re.compile(r"телефон|смартфон|iphone|айфон|samsung|самсунг|xiaomi|phone\s*arena|обзор|распаков|рилс|reels|инстаграм|"
+                       r"из\s+папк|смонтируй|монтаж|капкат|capcut|магазин|товар|реклам", re.I)
+
+
+def video_ask(t: str) -> str | None:
+    """«Сделай ролик про 11 сентября… надо уложиться в шортс» → тема для канала истории (а не агент «сделай сам»)."""
+    low = t.lower().replace("ё", "е")
+    if not short_ask(t) or _NOT_HIST.search(low):
+        return None
+    m = re.search(r"(?:сделай|сними|смонтируй|создай|запили|собери|подготовь)\w*\s+(?:мне\s+)?(?:нов\w+\s+)?(?:исторический\s+)?"
+                  r"(?:ролик|шортс\w*|шорц\w*|шорт\w*|видео)\w*\s+(?:про|о|об|на\s+тему)\s+(.{3,})", t, re.I)
+    if not m:
+        return None
+    shorts = re.search(r"шорт|шорц|shorts|ютуб|youtube|канал", low)
+    if not (shorts or _HIST_HINT.search(m.group(1))):
+        return None
+    topic = re.split(r"[.!?]\s|\.$|\s+(?:ну,?\s+)?(?:надо|нужно|чтобы|уложи)", m.group(1).strip())[0]
+    topic = re.sub(r"\s+(?:в|для)\s+(?:шортс\w*|шорц\w*|шорт\w*|ютуб\w*|youtube)\b.*$", "", topic, flags=re.I).strip(" ,.:«»\"")
+    return topic if 3 <= len(topic) <= 120 else None
+
+
+def en_topic(topic: str) -> str:
+    """Тема по-русски → короткая английская тема для англоязычного канала (дешёвая модель)."""
+    if not re.search(r"[А-Яа-яЁё]", topic) or style().get("lang") != "en":
+        return topic
+    try:
+        out = brain("Turn this video request into one concise English YouTube Shorts topic about history "
+                    "(format 'Event or Name (year): short hook', max 90 chars). Return only the topic.\n\n" + topic,
+                    max_tokens=80, chain="story_check").strip().strip('"«»').splitlines()[0]
+        return out[:110] if len(out) > 5 and not re.search(r"[А-Яа-яЁё]", out) else topic
+    except Exception:  # noqa: BLE001
+        return topic
+
+
+def quick(text: str) -> str | None:
+    """Раньше роутера и агента: видеокарта и короткая просьба «сделай ролик/шортс про <история>»."""
+    t = (text or "").strip()
+    t = re.sub(r"^(привет,?\s*)?(альтрон|altron)[,!\s]*", "", t, flags=re.I)
+    try:
+        import videomap
+        r = videomap.command(t)
+        if r:
+            return r
+    except Exception as e:  # noqa: BLE001
+        log(f"видеокарта: {str(e)[:120]}")
+    topic = video_ask(t)
+    if topic:
+        _bg("make", topic)
+        return (f"Делаю шортс для канала истории про «{topic}»: сценарий по фактам → озвучка → настоящие фото из архивов (для техники — 3D-модель) → "
+                "монтаж и субтитры. Минут 10–15, сообщу. Выкладывать сам не буду, пока не скажете.")
+    return None
+
+
 def command(text: str) -> str | None:
     t = (text or "").strip()
     low = t.lower()
+    rq = quick(t)
+    if rq:
+        return rq
     rb = batch_command(re.sub(r"^(привет,?\s*)?(альтрон|altron)[,!\s]*", "", t, flags=re.I))
     if rb:
         return rb
@@ -1674,7 +2042,8 @@ def command(text: str) -> str | None:
                 "auto": "Стиль канала истории: сам выбираю по теме — техника (корабли, самолёты, танки, подлодки) → моушн "
                         "с 3D-моделью; войны, события, люди, спорт → обычный фото-стиль.",
                 "photo": "Стиль канала истории: обычный (фото и иллюстрации)."}[vis]
-    if re.search(r"моушн|motion|инфографик", low) and re.search(r"шортс|шорт|ролик|видео|сделай|сними", low):
+    if (short_ask(t) and re.search(r"(?<![\w/])(моушн|motion|инфографик)\w*(?![\w/.])", low)
+            and re.search(r"шортс|шорт|ролик|видео|сделай|сними", low)):
         mt = re.search(r"(?:[:—]|\s-\s)\s*(.{3,})$", t) or re.search(r"\b(?:про|о|об|about)\s+(?!истори)(.{3,})$", t, re.I)
         if mt:
             topic = mt.group(1).strip(" .:«»\"")
@@ -1691,7 +2060,7 @@ def command(text: str) -> str | None:
                 + f".\nМанера:\n{s['notes']}")
     m = re.search(r"(?:(?:шортс\w*|шорт\w*)\s+(?:про|по)\s+истори\w*|ролик\s+(?:про|по)\s+истори\w*|истори[яю]|исторический\s+ролик|видео\s+(?:про|по)\s+истори\w*)"
                   r"\s*(?:про|о|об|:|—|-)?\s*(.{3,})", t, re.I)
-    if m and re.search(r"сделай|сними|сделать|ролик|видео|шортс|^истори", low):
+    if m and short_ask(t) and len(m.group(1)) <= 120 and re.search(r"сделай|сними|сделать|ролик|видео|шортс|^истори", low):
         topic = m.group(1).strip(" .:«»\"")
         _bg("make", topic)
         s = style()

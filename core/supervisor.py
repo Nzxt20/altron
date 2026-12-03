@@ -380,6 +380,12 @@ def daemon() -> None:
                 st["si_day"] = now.strftime("%F")
                 import threading
                 threading.Thread(target=self_improve_run, daemon=True).start()
+            if (ROOT / "cache" / "self_improve_watch.json").exists() and time.time() - st.get("si_watch", 0) > 900:
+                st["si_watch"] = time.time()   # 03.12: правки под наблюдением 2–6 ч — ошибок больше, чем было, → сам откат
+                import threading
+                threading.Thread(target=lambda: subprocess.run(
+                    ["nice", "-n", "10", str(PY), "core/self_improve.py", "--watch-once"], cwd=ROOT,
+                    capture_output=True, text=True, timeout=600), daemon=True).start()
             if now.hour >= 8:   # утром — короткий отчёт, что сам починил (один раз)
                 import self_improve
                 txt = self_improve.morning_due()

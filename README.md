@@ -5,8 +5,12 @@
 
 ## Установка на новый Mac
 
+> **Ставите с Claude Code?** Откройте Claude в папке `~/Altron` и скажите «установи Альтрона» — он прочитает [CLAUDE.md](CLAUDE.md): шаги, какие ключи нужны и где их взять, проверку и отчёт.
+>
+> 🥚 Привет с первого Мака — [.easter-egg.md](.easter-egg.md)
+
 ```bash
-git clone https://github.com/<аккаунт>/altron.git ~/Altron
+git clone https://github.com/Nzxt20/altron.git ~/Altron
 cd ~/Altron && ./install.sh
 ./altron.sh --server
 ```

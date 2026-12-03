@@ -171,14 +171,27 @@ def _json(text: str) -> dict:
     return json.loads(m.group(0)) if m else {}
 
 
+def owner_rules() -> str:
+    """MD-навык «озвучка-видео-на-узбекском» (memory/skills): правила хозяина, его правки главнее."""
+    try:
+        sys.path.insert(0, str(ROOT / "core"))
+        import md_skills
+        s = md_skills.find("озвучка-видео-на-узбекском")
+        return re.sub(r"^---\n.*?\n---\n*", "", s["text"], flags=re.S)[:2500] if s else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def translate(job: Path, B: list[dict]) -> list[str]:
     notes: list[str] = []
+    rules = owner_rules()
     for k in range(0, len(B), 18):
         part = B[k:k + 18]
         body = "\n".join(f'{b["id"]} (max {b["max"]}): {b["ru"]}' for b in part)
         for attempt in range(3):
             try:
-                d = _json(_llm(PROMPT.format(price=SHOP_PRICE, blocks=body)))
+                d = _json(_llm(PROMPT.format(price=SHOP_PRICE, blocks=body)
+                                + (f"\n\nПравила хозяина (навык, главнее общих):\n{rules}" if rules else "")))
                 for b in part:
                     b["uz"] = uz_norm(str(d.get("uz", {}).get(str(b["id"]), b.get("uz", ""))))
                 notes += d.get("notes") or []

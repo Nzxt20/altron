@@ -10,6 +10,8 @@
 Проще всего — открыть папку в Claude Code и сказать «установи Альтрона» (инструкция для Claude — в [CLAUDE.md](CLAUDE.md)).
 
 > 🥚 Привет с первого Мака — [.easter-egg.md](.easter-egg.md)
+>
+> 🧠 Самообучение (для Claude, Codex и других ИИ-агентов) — [AGENTS.md](AGENTS.md)
 
 Вручную:
 

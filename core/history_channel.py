@@ -235,6 +235,50 @@ def fix_title(sc: dict, topic: str) -> dict:
     return sc
 
 
+CYR = re.compile(r"[А-Яа-яЁё]")
+
+
+def _card_lang(sc: dict, st: dict) -> bool:
+    """Надписи на кадрах — на языке канала (хозяин 04.12: на англ. канале вышли карточки «ВТОРОЙ УДАР», «ПОГИБЛИ»).
+    Фактчек и мозг иногда пишут label/value по-русски → переводим; не вышло — карточку убираем. True — что-то менял."""
+    if st.get("lang") != "en":
+        return False
+    bad = [s for s in sc.get("scenes", []) if isinstance(s.get("fact"), dict)
+           and CYR.search(f"{s['fact'].get('label', '')} {s['fact'].get('value', '')}")]
+    for k in ("title", "thumb", "header", "question"):
+        if isinstance(sc.get(k), str) and CYR.search(sc[k]):
+            bad.append(k)
+    if not bad:
+        return False
+    items = [{"i": i, "label": s["fact"].get("label", ""), "value": s["fact"].get("value", "")}
+             for i, s in enumerate(sc["scenes"]) if s in bad]
+    extra = {k: sc[k] for k in bad if isinstance(k, str)}
+    try:
+        raw = brain("Translate these on-screen captions of an English YouTube Short into short natural English "
+                    "(1-3 words for label; keep numbers, write units in English, e.g. '2 977 человек' -> '2,977 people'). "
+                    "Return JSON only: {\"cards\": [{\"i\": 0, \"label\": \"...\", \"value\": \"...\"}], "
+                    "\"fields\": {\"name\": \"english text\"}}\n\n"
+                    + json.dumps({"cards": items, "fields": extra}, ensure_ascii=False), max_tokens=1500)
+        j = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
+        for c in j.get("cards", []):
+            f = sc["scenes"][int(c["i"])].get("fact")
+            if isinstance(f, dict):
+                f.update(label=str(c.get("label", "")), value=str(c.get("value", "")))
+        for k, v in (j.get("fields") or {}).items():
+            if k in extra and isinstance(v, str):
+                sc[k] = v
+    except Exception as e:  # noqa: BLE001
+        log(f"  перевод надписей: {str(e)[:80]}")
+    n = 0
+    for s in sc.get("scenes", []):
+        f = s.get("fact")
+        if isinstance(f, dict) and CYR.search(f"{f.get('label', '')} {f.get('value', '')}"):
+            s["fact"] = None
+            n += 1
+    log(f"  надписи на кадрах переведены на английский{f', {n} карточек убрано' if n else ''}")
+    return True
+
+
 def factcheck(sc: dict, src: dict) -> dict:
     """Проверка сценария по статье: неверные даты/цифры/имена исправляются, сомнительное убирается."""
     if not src:
@@ -986,6 +1030,8 @@ def make(topic: str, visual: str | None = None) -> dict:
         sc = fix_title(sc, topic)
         if src:
             sc["source"] = src["url"]
+        sf.write_text(json.dumps(sc, ensure_ascii=False, indent=1), encoding="utf-8")
+    if _card_lang(sc, st):
         sf.write_text(json.dumps(sc, ensure_ascii=False, indent=1), encoding="utf-8")
     voice = VOICES[st["lang"]]
     # темп речи как у примера: меряем первую сцену и подгоняем rate

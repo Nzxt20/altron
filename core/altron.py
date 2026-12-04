@@ -1699,6 +1699,14 @@ def _handle(text: str, fallback=None) -> str | None:
                 return r
     except Exception as e:  # noqa: BLE001
         log("yt_dash_error", error=str(e)[:200])
+    try:   # 04.12 mcp-apps: Blender / Resolve / After Effects — до переводчика смысла (иначе уходит общему агенту)
+        import app_control
+        if app_control.which_app(low):
+            r = app_control.command(t, STATE)
+            if r:
+                return r
+    except Exception as e:  # noqa: BLE001
+        log("app_control_error", error=str(e)[:200])
     tried = False
     if not STATE.get("_routing") and not STATE.get("_agent"):
         # 01.12: переводилка смысла (core/meaning.py) — одна на всё: транслит, опечатки, кривой голос, узбекский →

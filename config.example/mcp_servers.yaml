@@ -5,3 +5,22 @@ servers:
     enabled: false
     command: ["npx", "-y", "@modelcontextprotocol/server-filesystem", "~/Altron-code"]
     read_only: [read_file, read_text_file, list_directory, search_files, get_file_info]
+  # 04.12 mcp-apps: видеопрограммы (свой код core/app_mcp.py, без скачиваний). Изменяющие инструменты — только после «да».
+  blender:
+    enabled: true
+    command: ["venv/bin/python", "core/app_mcp.py", "blender"]
+    read_only: [blender_info, list_recipes]
+    strict_read_only: true
+    timeout: 3700
+  resolve:
+    enabled: true
+    command: ["venv/bin/python", "core/app_mcp.py", "resolve"]
+    read_only: [resolve_status]
+    strict_read_only: true
+    timeout: 3700
+  ae:
+    enabled: true
+    command: ["venv/bin/python", "core/app_mcp.py", "ae"]
+    read_only: [ae_status]
+    strict_read_only: true
+    timeout: 700

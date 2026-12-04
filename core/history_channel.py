@@ -29,7 +29,12 @@ MEM = ROOT / "memory" / "history"
 OUT = ROOT / "videos" / "history"
 STYLE_F = MEM / "style.json"
 UA = {"User-Agent": "AltronHistoryBot/1.0 (personal non-commercial video tool)"}
-VOICES = {"ru": "ru-RU-DmitryNeural", "uz": "uz-UZ-SardorNeural", "en": "en-US-AndrewNeural"}
+VOICES = {"ru": "ru-RU-DmitryNeural", "uz": "uz-UZ-SardorNeural", "en": "en-US-AndrewMultilingualNeural"}
+# 04.12 хозяин: Guy тоже «унылый» → выбрал энергичные №2, 4, 5. Голос один на ролик, ролики чередуют голоса.
+EN_VOICES = [("en-US-AndrewMultilingualNeural", 12, "+4Hz"), ("en-US-EricNeural", 16, "+6Hz"),
+             ("en-US-BrianMultilingualNeural", 12, "+4Hz")]
+PITCH = {v: p for v, _, p in EN_VOICES}
+BOOST = {v: b for v, b, _ in EN_VOICES}
 DEFAULT_STYLE = {"lang": "en", "lang_lock": True, "fmt": "9:16", "seconds": 60, "wpm": 140, "shot": 3.5, "transition": "fade",
                  "mood": "epic", "subs": True, "img_source": "gen", "facts": True,
                  "art": "detailed digital illustration in graphic-novel style, cinematic lighting, rich colors, "
@@ -106,7 +111,31 @@ def parse_json(text: str):
         fixed = re.sub(r",\s*([}\]])", r"\1", raw)
         fixed = re.sub(r'(["}\]0-9el])\s*\n\s*(")', r"\1,\n\2", fixed)
         fixed = re.sub(r'(\})\s*(\{)', r"\1,\2", fixed)
-        return json.loads(fixed)
+        try:
+            return json.loads(fixed)
+        except json.JSONDecodeError:   # 04.12: кавычки внутри текста (IS-2 "Josef Stalin", 12") — экранируем
+            return json.loads(_inner_quotes(fixed))
+
+
+def _inner_quotes(raw: str) -> str:
+    """Кавычка внутри строки, после которой не идёт , } ] : — это часть текста, а не конец строки."""
+    out, ins, i = [], False, 0
+    while i < len(raw):
+        ch = raw[i]
+        if ch == "\\" and ins:
+            out.append(raw[i:i + 2]); i += 2; continue
+        if ch == '"':
+            if not ins:
+                ins = True
+            else:
+                j = i + 1
+                while j < len(raw) and raw[j] in " \t\r\n":
+                    j += 1
+                if j < len(raw) and raw[j] not in ",}]:":
+                    out.append('\\"'); i += 1; continue
+                ins = False
+        out.append(ch); i += 1
+    return "".join(out)
 
 
 # ---------- стиль из ролика-примера ----------
@@ -331,7 +360,7 @@ SEO: title — главный ключ (имя объекта/события) в
 SRC_CHARS = 6000   # 03.12 экономия: 6000 символов статьи хватает на 100-секундный шортс (было 9000)
 
 
-def script(topic: str, st: dict, src: dict | None = None, motion: bool = False) -> dict:
+def script(topic: str, st: dict, src: dict | None = None, motion: bool = False, story: bool = False) -> dict:
     secs = st.get("seconds") or st.get("minutes", 8) * 60
     words = int(secs / 60 * st["wpm"])
     short = st["fmt"] == "9:16"
@@ -376,8 +405,8 @@ label и value карточки — ТОЛЬКО на языке озвучки 
             log(f"  SEO-подсказки не получены: {str(e)[:60]}")
     if motion:
         import motion as mo
-        prompt += "\n" + mo.prompt_addon() + ("\nИтоговый JSON: те же поля + \"subject\", \"header\", а в каждой сцене "
-                                             "\"viz\" (вместо queries/prompt/fact).")
+        prompt += "\n" + mo.prompt_addon(story) + ("\nИтоговый JSON: те же поля + " + ("\"look\", \"assets\"" if story else "\"subject\"") +
+                                                  ", \"header\", а в каждой сцене \"viz\" (вместо queries/prompt/fact).")
     for attempt in range(3):
         raw = brain(prompt, max_tokens=8000)
         try:
@@ -413,7 +442,7 @@ def topics(n: int = 10) -> str:
 async def _tts(text: str, voice: str, rate: str, path: Path) -> list[dict]:
     import edge_tts
     words, audio = [], bytearray()
-    c = edge_tts.Communicate(text, voice, rate=rate, boundary="WordBoundary")
+    c = edge_tts.Communicate(text, voice, rate=rate, pitch=PITCH.get(voice, "+0Hz"), boundary="WordBoundary")
     async for ch in c.stream():
         if ch["type"] == "audio":
             audio.extend(ch["data"])
@@ -581,26 +610,35 @@ def _openai_tts(text: str, rate: int, path: Path) -> list[dict] | None:
         return None
 
 
-def tts(text: str, voice: str, rate: str, path: Path) -> list[dict]:
-    """Английский: эмоциональный OpenAI → Edge TTS (бесплатно) → ElevenLabs → локальный голос."""
-    if voice.startswith("en") and style().get("tts", "openai") == "openai":
+TTS_LAST = {"engine": ""}   # каким голосом озвучена последняя фраза — в ролике голос должен быть один
+
+
+def tts(text: str, voice: str, rate: str, path: Path, only: str = "") -> list[dict]:
+    """Английский: эмоциональный OpenAI → Edge TTS (бесплатно) → ElevenLabs → локальный голос.
+    only — только этот голос (повтор сцены тем же голосом, что и весь ролик)."""
+    if voice.startswith("en") and style().get("tts", "openai") == "openai" and only in ("", "openai"):
         w = _openai_tts(text, int(rate.strip("%") or 0), path)
         if w and path.exists() and path.stat().st_size > 2000:
+            TTS_LAST["engine"] = "openai"
             return w
-    for attempt in range(2):
-        try:
-            w = asyncio.run(asyncio.wait_for(_tts(text, voice, rate, path), 45))   # 03.12: Edge зависал на 10+ мин
-            if path.exists() and path.stat().st_size > 2000:
-                return w
-        except Exception as e:  # noqa: BLE001
-            log(f"  edge: {str(e)[:60]}")
-            time.sleep(2)
+    if only in ("", "edge"):
+        for attempt in range(3):
+            try:
+                w = asyncio.run(asyncio.wait_for(_tts(text, voice, rate, path), 45))   # 03.12: Edge зависал на 10+ мин
+                if path.exists() and path.stat().st_size > 2000:
+                    TTS_LAST["engine"] = "edge"
+                    return w
+            except Exception as e:  # noqa: BLE001
+                log(f"  edge: {str(e)[:60]}")
+                time.sleep(3 + 5 * attempt)
     lang = voice[:2]
-    if lang == "en":
+    if lang == "en" and only in ("", "eleven"):
         w = _eleven(text, int(rate.strip("%") or 0), path)
         if w:
+            TTS_LAST["engine"] = "eleven"
             return w
-    if _local_tts(text, lang, int(rate.strip("%") or 0), path):
+    if only in ("", "local") and _local_tts(text, lang, int(rate.strip("%") or 0), path):
+        TTS_LAST["engine"] = "local"
         return []
     raise RuntimeError("озвучка не получилась ни одним голосом")
 
@@ -1001,17 +1039,20 @@ def is_tech(topic: str) -> bool:
     return bool(src) and bool(TECH.search(src.get("title", "") + " " + src.get("text", "")[:300]))
 
 
-def make(topic: str, visual: str | None = None) -> dict:
+def make(topic: str, visual: str | None = None, engine: str | None = None) -> dict:
     st = style()
+    if engine:   # 04.12 mcp-apps: «ролик про X в блендере» — движок на один раз
+        st = dict(st, engine=engine)
     topic = en_topic(topic)   # 03.12: «11 сентября, как это всё происходило» → английская тема для англ. канала
     vis = visual or st.get("visual", "photo")
     if vis == "auto":   # правило хозяина: моушн+3D — только про технику; войны, события, люди, спорт — фото-стиль
         vis = "motion" if is_tech(topic) else "photo"
         log(f"стиль по теме: {'моушн (техника)' if vis == 'motion' else 'фото (событие/люди)'}")
-    motion = vis == "motion"   # «motion» — моушн-графика (core/motion.py)
+    story = vis == "story"     # «story» — 3D-история: несколько моделей, действие, ✓/✗ (странные правдивые истории войны)
+    motion = vis in ("motion", "story")   # «motion» — моушн-графика (core/motion.py)
     if motion:   # моушн-шортс: 60–100 с (по умолчанию ~85)
         st = dict(st, seconds=st.get("motion_seconds", 85))
-    d = OUT / (slug(topic) + ("_motion" if motion else ""))
+    d = OUT / (slug(topic) + ("_story" if story else "_motion" if motion else ""))
     d.mkdir(parents=True, exist_ok=True)
     sf = d / "script.json"
     t0 = time.time()
@@ -1023,9 +1064,11 @@ def make(topic: str, visual: str | None = None) -> dict:
     else:
         log(f"история «{topic}»: пишу сценарий ({st.get('seconds', 0)} с, {st['wpm']} слов/мин, {st['fmt']}"
             f"{', моушн-графика' if motion else ''})…")
-        src = research(topic, tech=motion)
+        src = research(topic, tech=motion and not story)
         log(f"  источник: {src.get('title', 'не нашёл')}")
-        sc = script(topic, st, src, motion=motion)
+        sc = script(topic, st, src, motion=motion, story=story)
+        if story:
+            sc["look"] = "story"
         sc = factcheck(sc, src)
         sc = fix_title(sc, topic)
         if src:
@@ -1034,6 +1077,9 @@ def make(topic: str, visual: str | None = None) -> dict:
     if _card_lang(sc, st):
         sf.write_text(json.dumps(sc, ensure_ascii=False, indent=1), encoding="utf-8")
     voice = VOICES[st["lang"]]
+    if st["lang"] == "en":   # 04.12: энергичный голос, по ролику — свой из трёх (стабильно для одной темы)
+        import zlib
+        voice = EN_VOICES[zlib.crc32(slug(topic).encode()) % len(EN_VOICES)][0]
     # темп речи как у примера: меряем первую сцену и подгоняем rate
     probe_w = tts(sc["scenes"][0]["text"], voice, "+0%", d / "probe.mp3")
     pdur = (probe_w[-1]["e"] if probe_w else editor.duration(d / "probe.mp3")) / 60
@@ -1041,12 +1087,27 @@ def make(topic: str, visual: str | None = None) -> dict:
     rate = int(max(-30, min(10, (st["wpm"] / max(60, real) - 1) * 100)))
     if motion:   # моушн: пробная фраза бывает быстрой, а сцены с цифрами и так медленные → не тянуть голос (T-90: −23% = 135 с)
         rate = max(rate, -8)
+    rate = min(25, max(rate, 0) + BOOST.get(voice, 0)) if voice in BOOST else rate   # 04.12 хозяин: бодрее, как в выбранных пробах (+12…16%)
     (d / "probe.mp3").unlink(missing_ok=True)
     log(f"озвучка: {voice}, темп {rate:+d}% ({len(sc['scenes'])} сцен)…")
     words, parts, durs, t, cards = [], [], [], 0.0, []
+    base = ""   # 04.12: один голос на весь ролик — сцена другим голосом переозвучивается основным (с паузами), иначе ошибка
     for k, s in enumerate(sc["scenes"]):
         p = d / f"voice_{k:03d}.mp3"
-        w = _punct(tts(s["text"], voice, f"{rate:+d}%", p), s["text"])
+        w = tts(s["text"], voice, f"{rate:+d}%", p)
+        base = base or TTS_LAST["engine"]
+        for wait in (20, 45, 90):
+            if TTS_LAST["engine"] == base:
+                break
+            log(f"  сцена {k + 1} озвучена другим голосом ({TTS_LAST['engine']}), повторяю голосом {base} через {wait} с")
+            time.sleep(wait)
+            try:
+                w = tts(s["text"], voice, f"{rate:+d}%", p, only=base)
+            except RuntimeError:
+                pass
+        if TTS_LAST["engine"] != base:
+            raise RuntimeError(f"разные голоса в одном ролике ({base} / {TTS_LAST['engine']}) — соберу позже")
+        w = _punct(w, s["text"])
         dd = editor.duration(p) + 0.5   # пауза между сценами
         if not w:
             w = spread(s["text"], dd - 0.35)
@@ -1059,17 +1120,32 @@ def make(topic: str, visual: str | None = None) -> dict:
         t += dd
     lst = d / "voice_list.txt"
     for k, p in enumerate(parts):   # каждая сцена + её пауза → один голос
-        editor.run([editor.FF, "-v", "error", "-y", "-i", str(p), "-af", f"apad=whole_dur={durs[k]:.3f}",
+        editor.run([editor.FF, "-v", "error", "-y", "-i", str(p), "-af", f"afade=t=in:d=0.015,areverse,silenceremove=start_periods=1:start_threshold=-55dB,afade=t=in:d=0.04,areverse,apad=whole_dur={durs[k]:.3f}",
                     "-ar", "44100", "-ac", "1", str(p.with_suffix(".wav"))])
     lst.write_text("".join(f"file '{p.with_suffix('.wav').name}'\n" for p in parts), encoding="utf-8")
     voice_f = d / "voice.wav"
     editor.run([editor.FF, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(voice_f)])
     if motion:
-        import motion as mo
-        log(f"голос готов: {t / 60:.1f} мин. Моушн-графика…")
+        if st.get("engine") == "blender":   # 04.12 mcp-apps: Blender-движок (core/blender_engine.py), судья тот же
+            import blender_engine as mo
+        else:
+            import motion as mo
+        log(f"голос готов: {t / 60:.1f} мин. Моушн-графика ({'Blender' if st.get('engine') == 'blender' else 'three.js'})…")
         r = mo.build(sc, durs, voice_f, words, d, mood=sc.get("mood", st["mood"]), subs=st["subs"],
                      title=sc.get("thumb") or sc["title"])
         credits = r.get("credits", [])
+        # 04.12 хозяин: «много раз исправляю — те же ошибки». Судья по docs/VIDEO_GUIDE.md: хоть один пункт провален → не выходит
+        try:
+            import video_judge
+            jp = video_judge.check(Path(r["video"]), d, sc.get("title", topic), voice)
+        except Exception as e:  # noqa: BLE001
+            jp = [f"[JUDGE] ошибка судьи: {str(e)[:80]}"]
+        if jp:
+            r.setdefault("qc", {})["ok"] = False
+            r["qc"]["problems"] = list(r["qc"].get("problems", [])) + jp
+            log("  судья VIDEO_GUIDE: НЕ пропущен — " + "; ".join(jp)[:300])
+        else:
+            log("  судья VIDEO_GUIDE: все пункты пройдены")
         return _finish(sc, d, r, credits, st, t, t0, parts, lst, motion=True)
     log(f"голос готов: {t / 60:.1f} мин. Картинки…")
     imgd = d / "img"
@@ -1228,7 +1304,7 @@ def upload(folder: Path, privacy: str = "private", publish_at: str | None = None
            "--account", acc, "--privacy-status", "private" if publish_at else privacy, "--wait", "--json"]
     try:   # 03.12: только настоящие фото (без генерации) — отметка «ИИ-кадры» не нужна; при сомнении — ставим
         cs = json.loads((folder / "result.json").read_text(encoding="utf-8")).get("cost") or {}
-        synth = "_motion" in folder.name or not cs or ( cs.get("img_gen_paid", 0) + cs.get("img_gen_free", 0) > 0)
+        synth = "_motion" in folder.name or "_story" in folder.name or not cs or ( cs.get("img_gen_paid", 0) + cs.get("img_gen_free", 0) > 0)
     except (OSError, ValueError):
         synth = True
     if synth:
@@ -2121,7 +2197,8 @@ if __name__ == "__main__":
     cmd, arg = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 and not sys.argv[2].startswith("--") else "")
     try:
         if cmd == "make":
-            r = make(arg, "motion" if "--motion" in sys.argv else None)
+            r = make(arg, "story" if "--story" in sys.argv else "motion" if "--motion" in sys.argv else None,
+                     engine="blender" if "--blender" in sys.argv else None)
             msg = f"Ролик про историю готов: {r['title']} ({r['minutes']} мин)" + ("" if r["qc"]["ok"] else " — есть замечания")
         elif cmd == "style":
             s = analyze([a for a in sys.argv[2:] if not a.startswith("--")])

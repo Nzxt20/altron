@@ -161,6 +161,8 @@ def make_ass(words: list[dict], path: Path, size: tuple[int, int], per: int | No
                if look == "story" else   # как в рисованных историях: одно слово, крупно, капсом, толстая обводка
                f"Style: S,Montserrat,74,&H00FFFFFF,&H00FFFFFF,&H70000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,2,2,60,60,{H - 1530},1\n"
                if look == "motion" else
+               f"Style: S,Montserrat,50,&H00FFFFFF,&H00FFFFFF,&H90000000,&HA0000000,0,0,0,0,100,100,1,0,1,2,1,2,60,60,{H - 1560},1\n"
+               if look == "studio" else   # студия (как Science4Lab): тонкие небольшие подписи, без жирного центра
                f"Style: S,Montserrat ExtraBold,{fs},&H00FFFFFF,&H00FFFFFF,&H50000000,&H60000000,0,0,0,0,100,100,0,0,1,5,4,2,60,60,{mv},1\n")
             + f"Style: L,Montserrat,{fs * 42 // 100},&H00FFFFFF,&H00FFFFFF,&H70101010,&H70101010,-1,0,0,0,100,100,3,0,3,14,0,8,60,60,0,1\n"
             f"Style: V,Montserrat ExtraBold,{fs * 125 // 100},&H0047B5FF,&H0047B5FF,&H70101010,&H70101010,0,0,0,0,100,100,0,0,3,16,0,8,60,60,0,1\n\n"
@@ -189,7 +191,7 @@ def make_ass(words: list[dict], path: Path, size: tuple[int, int], per: int | No
                           f"{{\\fad(60,0)}}{col}{wd}")
                 continue
             # текущее слово — оранжевым, цвет перетекает за 80 мс; никаких «прыжков» масштаба
-            acc = "&H3AB5F2&" if look == "motion" else "&H47B5FF&"
+            acc = "&H3AB5F2&" if look in ("motion", "studio") else "&H47B5FF&"
             pop = f"{{\\c&HFFFFFF&\\t(0,80,\\c{acc})}}" if j else f"{{\\c{acc}}}"
             cw = [_clean(x["w"]) for x in ch]
             txt = " ".join((pop + cw[k] + "{\\c&HFFFFFF&}") if k == j else cw[k] for k in range(len(ch)))
@@ -211,11 +213,14 @@ def make_ass(words: list[dict], path: Path, size: tuple[int, int], per: int | No
 
 
 # ---------- звук ----------
-def pick_music(mood: str = "") -> Path | None:
+def pick_music(mood: str = "", need: float = 0) -> Path | None:
     files = [p for p in MUSIC.glob("*") if p.suffix.lower() in (".mp3", ".m4a", ".wav", ".ogg", ".flac")] if MUSIC.exists() else []
     if not files:
         return None
     good = [p for p in files if mood and p.name.lower().startswith(mood.lower())]
+    if need and good:   # 04.12 хозяин: «обрывы» — трек короче ролика зацикливался со швом; берём трек длиннее ролика
+        long_ = [p for p in good if duration(p) >= need + 5]
+        good = long_ or good
     global LAST_MUSIC
     LAST_MUSIC = None
     if mood and not good:   # нет трека под настроение — своя музыка (music_gen), а не случайный чужой
@@ -277,6 +282,7 @@ def sfx_track(d: float, whoosh: list[float], hits: list[float], out: Path) -> Pa
     run([FF, "-v", "error", "-y", "-f", "lavfi", "-i", "aevalsrc='0.9*sin(2*PI*(55-25*t)*t)*exp(-6*t)':s=44100:d=0.7",
          "-af", "lowpass=f=300,volume=1.2", str(h)])
     whoosh = []   # хозяин 01.12: «вшух» на переходах не нравится — убран
+    hits = []     # хозяин 04.12: «всплески» на колонках — низкий «бум» на цифрах убран
     ev = [(t, w) for t in whoosh if 0.3 < t < d - 0.3][:120] + [(t, h) for t in hits if t < d - 0.5][:40]
     if not ev:
         return None
@@ -298,12 +304,24 @@ def mix_audio(voice: Path, d: float, out: Path, music: Path | None = None, mood:
     tmp_m = out.with_name("music_bed.wav")
     if music and music.exists():
         music_db = max(music_db, -16.0)   # хозяин 02.12: как в референсе Су-57 — музыка фоном, голос главный
-        run([FF, "-v", "error", "-y", "-ss", f"{_music_start(music):.1f}", "-stream_loop", "-1", "-i", str(music), "-t", f"{d:.2f}",
-             "-af", f"afade=t=in:d=2,afade=t=out:st={max(0.0, d - 4):.1f}:d=4", "-ac", "2", "-ar", "44100", str(tmp_m)])
+        # 04.12 хозяин: «обрывы» на колонках — был -stream_loop (резкий шов, когда трек кончался посреди ролика).
+        # Теперь: старт сдвигаем так, чтобы трека хватило; если трек короче ролика — склейка двух копий с плавным переходом 4 с.
+        md = duration(music)
+        st0 = _music_start(music)
+        if md - st0 < d + 1:
+            st0 = max(0.0, md - d - 1.5)
+        fade = f"afade=t=in:d=2,afade=t=out:st={max(0.0, d - 4):.1f}:d=4"
+        if md - st0 >= d + 0.5:
+            run([FF, "-v", "error", "-y", "-ss", f"{st0:.1f}", "-i", str(music), "-t", f"{d:.2f}",
+                 "-af", fade, "-ac", "2", "-ar", "44100", str(tmp_m)])
+        else:
+            run([FF, "-v", "error", "-y", "-i", str(music), "-i", str(music), "-i", str(music), "-filter_complex",
+                 f"[0:a][1:a]acrossfade=d=4:c1=tri:c2=tri[a];[a][2:a]acrossfade=d=4:c1=tri:c2=tri,atrim=0:{d:.2f},{fade}",
+                 "-ac", "2", "-ar", "44100", str(tmp_m)])
     else:
         synth_music(d, tmp_m, mood)
     fc = (f"[0:a]aresample=44100,aformat=channel_layouts=stereo,asplit=2[v][sc];"
-          f"[1:a]volume={music_db}dB[m];[m][sc]sidechaincompress=threshold=0.04:ratio=4:attack=20:release=350[md];"
+          f"[1:a]volume={music_db}dB[m];[m][sc]sidechaincompress=threshold=0.05:ratio=2.5:attack=80:release=900[md];"
           + ("[2:a]volume=-9dB[fx];[v][md][fx]amix=inputs=3:normalize=0:duration=first," if sfx else
              "[v][md]amix=inputs=2:normalize=0:duration=first,") + "loudnorm=I=-14:TP=-1.5:LRA=11")
     run([FF, "-v", "error", "-y", "-i", str(voice), "-i", str(tmp_m), *(["-i", str(sfx)] if sfx else []), "-filter_complex", fc,
@@ -429,7 +447,7 @@ def render(shots: list[dict], voice: Path, words: list[dict], out_dir: Path, fmt
         acc += v
         bounds.append(acc)
     sfx = sfx_track(total, bounds, [c["s"] for c in cards or []], tmp / "sfx.wav")
-    aud = mix_audio(voice, total, tmp / "audio.m4a", music or pick_music(mood), mood, sfx=sfx)
+    aud = mix_audio(voice, total, tmp / "audio.m4a", music or pick_music(mood, total), mood, sfx=sfx)
     final = out_dir / "final.mp4"
     vf = [f"scale={size[0]}:{size[1]}", "eq=contrast=1.07:saturation=1.12:gamma=0.98", "vignette=angle=PI/5",
           "noise=alls=4:allf=t"]

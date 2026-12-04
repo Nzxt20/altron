@@ -641,6 +641,10 @@ def handle(text: str, state: dict) -> str | None:
     r = uz_dub.command(text, state)
     if r:
         return r
+    import app_control   # 04.12 mcp-apps: Blender / DaVinci Resolve / After Effects через свои MCP-серверы
+    r = app_control.command(text, state)
+    if r:
+        return r
     import installer   # «установи из GitHub …»: поиск → план → «да» → установка (раньше общего «да/нет»)
     r = installer.command(text, state)
     if r:

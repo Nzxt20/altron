@@ -222,7 +222,8 @@ def call(full: str, args: dict) -> str:
     if not any(t["name"] == tool for t in tools_of(name)):
         return f"У сервера {name} нет инструмента {tool}"
     with _lock:
-        res = request(name, servers()[name], "tools/call", {"name": tool, "arguments": args or {}}, timeout=60)
+        res = request(name, servers()[name], "tools/call", {"name": tool, "arguments": args or {}},
+                      timeout=float(servers()[name].get("timeout") or 60))   # 04.12: рендер Blender/Resolve — долго
     parts = [c.get("text", "") for c in res.get("content", []) if isinstance(c, dict) and c.get("type") == "text"]
     text = "\n".join(parts) or json.dumps(res, ensure_ascii=False)[:2000]
     try:

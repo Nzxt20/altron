@@ -123,6 +123,13 @@ def prewarm() -> None:
             voice_cloud.warm()
     except Exception:  # noqa: BLE001
         pass
+    try:   # 06.12: понимание смысла и Claude — тёплые соединения до конца фразы (−0,3–0,6 с к ответу)
+        import meaning
+        import claude_fast
+        meaning.warm()
+        claude_fast.prewarm()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def speak(text: str, lang: str | None = None) -> None:

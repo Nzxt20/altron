@@ -227,12 +227,36 @@ def _ask(sys_: str, user: str, timeout: float):
     return _race(sys_, user, timeout)
 
 
+_HTTP: dict = {}
+_WARM_T = [0.0]
+
+
+def warm() -> None:
+    """06.12: пока хозяин говорит — открыть соединения понимания (Anthropic, Groq) заранее; не чаще раза в 30 с, фоном."""
+    if time.time() - _WARM_T[0] < 30:
+        return
+    _WARM_T[0] = time.time()
+
+    def go():
+        import httpx
+        if "c" not in _HTTP:
+            _HTTP["c"] = httpx.Client(limits=httpx.Limits(keepalive_expiry=90))
+        for u in ("https://api.anthropic.com/", "https://api.groq.com/"):
+            try:
+                _HTTP["c"].head(u, timeout=4)
+            except Exception:  # noqa: BLE001
+                pass
+    threading.Thread(target=go, daemon=True).start()
+
+
 def _one(prov, sys_: str, user: str, timeout: float):
     import httpx
     import intents
     url, key, model, extra = prov
     try:
-        r = httpx.post(url, timeout=httpx.Timeout(timeout, connect=min(timeout, 1.5)),
+        if "c" not in _HTTP:   # 06.12: одно тёплое соединение (keep-alive) вместо нового TLS на каждую фразу: −0,3–0,6 с
+            _HTTP["c"] = httpx.Client(limits=httpx.Limits(keepalive_expiry=90))
+        r = _HTTP["c"].post(url, timeout=httpx.Timeout(timeout, connect=min(timeout, 1.5)),
                        headers={"Authorization": "Bearer " + key.read_text().strip()},
                        json={"model": model, **({} if "anthropic" in url else {"response_format": {"type": "json_object"}}),
                              **extra, "messages": [{"role": "system", "content": sys_}, {"role": "user", "content": user}]})

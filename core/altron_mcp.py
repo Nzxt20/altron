@@ -32,6 +32,9 @@ _calls: list[float] = []
 
 _S = {"type": "string"}
 EXTRA = [
+    {"name": "altron_history_growth", "description": "Отчёт агента роста YouTube-канала History Shorts: просмотры, "
+     "подписчики, лучший ролик, микс тем, крючки недели (только чтение). Правила — docs/HISTORY_GROWTH.md.",
+     "inputSchema": {"type": "object", "properties": {}}},
     {"name": "altron_search", "description": "Поиск в интернете через Альтрона; возвращает заголовки, ссылки и выдержки.",
      "inputSchema": {"type": "object", "properties": {"query": {"type": "string", "description": "что искать"},
                                                        "n": {"type": "integer", "description": "сколько результатов, до 8"}},
@@ -91,6 +94,9 @@ def call(name: str, a: dict) -> str:
     _audit(name, a)
     import altron as A
     import security
+    if name == "altron_history_growth":
+        import yt_growth
+        return yt_growth.summary()
     if name == "altron_search":
         rows = A.web_search(str(a.get("query", ""))[:300], n=min(int(a.get("n") or 5), 8))
         txt = "\n\n".join(f"{r.get('title', '')}\n{r.get('href') or r.get('url', '')}\n{str(r.get('body') or r.get('snippet', ''))[:400]}"

@@ -2128,6 +2128,13 @@ def quick(text: str) -> str | None:
     """Раньше роутера и агента: видеокарта и короткая просьба «сделай ролик/шортс про <история>»."""
     t = (text or "").strip()
     t = re.sub(r"^(привет,?\s*)?(альтрон|altron)[,!\s]*", "", t, flags=re.I)
+    try:   # 05.12: агент роста канала (отчёт / анализ) — раньше видеокарты
+        import yt_growth
+        r = yt_growth.command(t)
+        if r:
+            return r
+    except Exception as e:  # noqa: BLE001
+        log(f"рост: {str(e)[:120]}")
     try:
         import videomap
         r = videomap.command(t)

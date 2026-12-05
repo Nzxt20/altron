@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import shutil
 import statistics
 import subprocess
@@ -149,6 +150,30 @@ def step() -> None:
     run()
 
 
+def summary() -> str:
+    """Короткий отчёт для чата/голоса/MCP: последний анализ, микс, крючки недели."""
+    g = load()
+    if not g.get("report"):
+        return "Агент роста канала истории ещё не запускался. Скажи «проанализируй канал истории»."
+    return (f"{g['report']}\nКрючки недели: " + " | ".join(g.get("hooks", [])) + f"\nШаблон названия: {g.get('title_tpl', '')}"
+            + f"\n(анализ от {g.get('date', '?')}; правила — docs/HISTORY_GROWTH.md)")
+
+
+def command(text: str) -> str | None:
+    """«отчёт по каналу истории», «как растёт канал истории» → отчёт; «проанализируй канал истории» → анализ в фоне."""
+    low = (text or "").lower()
+    if not re.search(r"канал\w* истори|history shorts|untold|агент\w* роста|рост\w* канала", low) \
+            or re.search(r"видеокарт|видео карт|ролик|шортс|сделай|сними|выложи", low):
+        return None
+    if re.search(r"анализ|пересчита\w* микс|обнови\w* (микс|анализ)", low):
+        subprocess.Popen(["nice", "-n", "10", sys.executable, "-u", str(Path(__file__)), "run"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return "Запустил анализ канала истории: статистика, конкуренты, новый микс тем. Минуты через 2 скажи «отчёт по каналу истории»."
+    if re.search(r"отч[её]т|как раст|рост|статистик|сколько|микс|что залет", low):
+        return summary()
+    return None
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "show"
-    print(run() if cmd == "run" else load().get("report", "ещё не запускался"))
+    print(run() if cmd == "run" else summary())

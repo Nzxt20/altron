@@ -131,7 +131,8 @@ def extra_checks() -> list[tuple[str, bool, float, str]]:
         tests.append(("ядро-3: страницы, инструменты, MCP, провайдеры, офис, мир, намаз", _core3))
         tests.append(("MCP-программы: Blender/Resolve/AE, клиент↔сервер по stdio (без запуска программ)",   # 04.12 mcp-apps
                       lambda: __import__("app_mcp").selftest() and __import__("app_mcp").selftest_stdio()
-                      and __import__("app_control").selftest() and __import__("blender_engine").selftest()))
+                      and __import__("app_control").selftest() and __import__("blender_engine").selftest()
+                      and __import__("blender_fast").selftest() and __import__("ue_engine").selftest() and __import__("ue_video").selftest()))
         tests.append(("ядро: интенты без мозга, MCP-список", lambda: intent_embed.selftest() and mcp_client.selftest()
                       and tools.run_tool("set_volume", {"level": "abc"})["ok"] is False
                       and tools.run_tool("tool_search", {"query": "громкость"})["ok"]))

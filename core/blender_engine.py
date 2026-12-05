@@ -44,6 +44,40 @@ def set_engine(name: str) -> str:
     return name
 
 
+PRESET_NAMES = {"draft": "черновой", "fast": "быстрый", "final": "чистовой"}
+
+
+def preset() -> str:
+    """Пресет рендера рецепта Firefly: style.json "blender_preset" (по умолчанию fast — EEVEE 720p, 8 сэмплов)."""
+    p = _style().get("blender_preset") or "fast"
+    return p if p in PRESET_NAMES else "fast"
+
+
+def firefly_topic(topic: str) -> bool:
+    import blender_fast
+    return blender_fast.is_firefly_topic(topic)
+
+
+def firefly(topic: str, preset_name: str = "", mode: str = "make", bg: bool = True) -> dict | str:
+    """05.12: ролик по кино-рецепту Firefly (core/blender_recipes/firefly) через core/blender_fast.py.
+    mode make — сценарий → голос → раскадровка → рендер → судья; probe — 10-секундный пробник.
+    bg=True — отдельный процесс (nice, лог logs/history.log, уведомление); иначе — здесь и сейчас."""
+    import blender_fast
+    pr = preset_name if preset_name in PRESET_NAMES else (preset() if mode == "make" else "draft")
+    if not bg:
+        return blender_fast.make(topic, pr) if mode == "make" else blender_fast.probe(pr, 3)
+    import subprocess
+    lg = ROOT / "logs" / "history.log"
+    args = ["make", topic, pr, "--notify"] if mode == "make" else ["probe", pr, "3"]
+    with lg.open("a", encoding="utf-8") as fh:
+        subprocess.Popen(["nice", "-n", "10", str(ROOT / "venv" / "bin" / "python"), "-u", str(ROOT / "core" / "blender_fast.py"),
+                          *args], stdout=fh, stderr=subprocess.STDOUT, cwd=str(ROOT), start_new_session=True)
+    if mode == "probe":
+        return f"Делаю 10-секундный пробник Firefly в Blender ({PRESET_NAMES[pr]} пресет), ~5–6 мин."
+    return (f"Делаю ролик про «{topic}» в Blender по кино-рецепту Firefly ({PRESET_NAMES[pr]} пресет): сценарий, голос, "
+            "раскадровка, рендер, судья. Пришлю превью, когда будет готово.")
+
+
 def render(data: dict, out: Path, recipe: str = "", percent: int = 100, frames: int = 0) -> Path:
     import app_mcp
     recipe = recipe or _style().get("blender_recipe") or "cinematic"
@@ -57,7 +91,8 @@ def render(data: dict, out: Path, recipe: str = "", percent: int = 100, frames: 
 
 
 def build(sc: dict, durs: list[float], voice: Path, words: list[dict], out_dir: Path, mood: str = "epic",
-          subs: bool = True, title: str = "") -> dict:
+          subs: bool = True, title: str = "", renderer=None) -> dict:
+    """renderer(data, out, percent=…) — свой рендер видеоряда (ue_video: Unreal); по умолчанию рецепт Blender."""
     import editor
     import motion as mo
     total = editor.duration(voice)
@@ -65,7 +100,7 @@ def build(sc: dict, durs: list[float], voice: Path, words: list[dict], out_dir: 
     tmp = out_dir / "tmp"
     tmp.mkdir(parents=True, exist_ok=True)
     (out_dir / "blender.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    vid = render(data, tmp / "blender.mp4", percent=int(_style().get("blender_percent", 100)))
+    vid = (renderer or render)(data, tmp / "blender.mp4", percent=int(_style().get("blender_percent", 100)))
     bounds = [s["s"] for s in data["scenes"][1:]]
     hits = sorted(s["s"] + 0.1 for s in data["scenes"] if s["type"] == "number")
     sfx = editor.sfx_track(total, bounds, hits, tmp / "sfx.wav")
@@ -94,6 +129,7 @@ def build(sc: dict, durs: list[float], voice: Path, words: list[dict], out_dir: 
             "credits": [f"3D model: {credit}"] if credit else []}
 
 
+PRE_RE = re.compile(r"(пресет|качество)\s+(блендер\w*|blender)?\s*:?\s*(draft|fast|final|черн\w+|быстр\w+|чист\w+)", re.I)
 ENG_RE = re.compile(r"(движок|engine|dvijok)\s*(:|—|-)?\s*(блендер|blender|three|три\s*(джи\s*эс|js)?|тришк\w*)", re.I)
 
 
@@ -101,6 +137,14 @@ def command(text: str) -> str | None:
     low = text.lower()
     if re.search(r"какой\s+движок|kakoy\s+dvijok", low):
         return f"Движок роликов истории: {'Blender' if engine() == 'blender' else 'three.js'}."
+    p = PRE_RE.search(low)
+    if p and re.search(r"блендер|blender", low):
+        w = p.group(3)
+        name = "draft" if w.startswith(("draft", "черн")) else "final" if w.startswith(("final", "чист")) else "fast"
+        st = _style()
+        st["blender_preset"] = name
+        STYLE.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+        return f"Пресет Blender для роликов Firefly: {PRESET_NAMES[name]}."
     m = ENG_RE.search(low)
     if not m:
         return None
@@ -110,4 +154,6 @@ def command(text: str) -> str | None:
 
 
 def selftest() -> bool:
-    return ENG_RE.search("движок блендер") is not None and ENG_RE.search("сделай ролик") is None and callable(build)
+    return PRE_RE.search("пресет блендера черновой") is not None and preset() in PRESET_NAMES \
+        and firefly_topic("ролик про Sherman Firefly") and not firefly_topic("ролик про Ту-144") \
+        and ENG_RE.search("движок блендер") is not None and ENG_RE.search("сделай ролик") is None and callable(build)

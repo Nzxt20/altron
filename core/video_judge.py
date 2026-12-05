@@ -91,7 +91,7 @@ def studio_share(video: Path, n: int = 16) -> float:
     return float(studio.mean())
 
 
-def vision(sheet_img: Path, topic: str) -> dict:
+def vision(sheet_img: Path, topic: str, fmt: str = "", story: str = "") -> dict:
     import creative_plus
     rs = rules()
     lst = "\n".join(f"[{i}] {t}" for i, t in rs)
@@ -102,19 +102,40 @@ def vision(sheet_img: Path, topic: str) -> dict:
               f"Check EVERY rule:\n{lst}\n"
               "A rule fails if it is broken in any noticeable way in these frames. Be strict: a vehicle standing on a dark "
               "grey studio background fails PLACE and STORY; the same pose in many frames fails MOVE.\n"
-              'Answer ONLY JSON: {"fails":[{"id":"MOVE","why":"short reason"}],"score":0-10}')
-    out = creative_plus._vision(sheet_img, prompt, max_tokens=700)
-    m = re.search(r"\{.*\}", out, re.S)
-    data = json.loads(m.group(0)) if m else {}
+              'Answer ONLY JSON: {"fails":[{"id":"MOVE","why":"short reason"}],"score":0-10}. '
+              "Inside reasons never use double quotes (quote subtitles with single quotes).")
+    if story:   # факты сюжета — чтобы [STORY]/[PLACE] сверялись с настоящей историей, а не с догадкой
+        prompt += f"\nTrue story of this video (check STORY and PLACE against it): {story}"
+    if fmt == "mystery":   # формат «загадка-механизм» (05.12, эталон 4 Chatarra Heroica): схема механизма — обязательная часть
+        prompt += ("\nFORMAT: mystery-mechanism short. One 3-5 s 2D mechanism diagram (trajectories, short labels, red arrow) "
+                   "drawn over a sky background is a REQUIRED element of this format. Judge that diagram frame only for clarity "
+                   "and TEXT; do not fail PLACE, STORY, SIZE, MOVE or LIGHT because of it. All other frames are judged by every rule. "
+                   "Subtitles in this format show 1-2 words at a time by design (do not fail TEXT for short fragments); "
+                   "steep dives and banks are part of the flight story, not a LEVEL error.")
+    data: dict = {}
+    for _try in range(2):   # модель иногда ломает JSON кавычками из субтитров — одна повторная попытка
+        out = creative_plus._vision(sheet_img, prompt, max_tokens=2500)   # 05.12: при 900 ответ обрезался → score=None
+        m = re.search(r"\{.*\}", out, re.S)
+        try:
+            data = json.loads(m.group(0)) if m else {}
+            break
+        except json.JSONDecodeError:
+            if _try: raise
     ids = {i for i, _ in rs}
     data["fails"] = [f for f in data.get("fails", []) if isinstance(f, dict) and f.get("id") in ids]
     return data
 
 
-def check(video: Path, d: Path, topic: str = "", voice: str = "", use_vision: bool = True) -> list[str]:
+def check(video: Path, d: Path, topic: str = "", voice: str = "", use_vision: bool = True, fmt: str = "", story: str = "") -> list[str]:
     """Список нарушений (пусто — ролик прошёл). Пишет отчёт в <папка>/judge.json."""
     if (d / "approved_by_user.txt").exists():   # хозяин сам посмотрел и одобрил именно эту версию — не блокируем
         return []
+    if not fmt or not story:   # формат и факты сюжета — из script.json ролика
+        try:
+            sc_ = json.loads((d / "script.json").read_text(encoding="utf-8"))
+            fmt, story = fmt or sc_.get("format", ""), story or sc_.get("story", "")
+        except (OSError, ValueError):
+            pass
     probs: list[str] = []
     probs += text_problems(d)
     if voice:
@@ -131,7 +152,7 @@ def check(video: Path, d: Path, topic: str = "", voice: str = "", use_vision: bo
     if use_vision:
         sh = sheet(video, d / "judge_sheet.jpg")
         try:
-            v = vision(sh, topic)
+            v = vision(sh, topic, fmt, story)
             rep["vision"] = v
             probs += [f"[{f['id']}] {str(f.get('why', ''))[:90]}" for f in v.get("fails", [])]
             if int(v.get("score", 0) or 0) < 9:
@@ -146,5 +167,6 @@ def check(video: Path, d: Path, topic: str = "", voice: str = "", use_vision: bo
 if __name__ == "__main__":
     d = Path(sys.argv[1])
     sc = json.loads((d / "script.json").read_text(encoding="utf-8")) if (d / "script.json").exists() else {}
-    ps = check(d / "final.mp4", d, sc.get("title", d.name), use_vision="--no-vision" not in sys.argv)
+    ps = check(d / "final.mp4", d, sc.get("title", d.name), use_vision="--no-vision" not in sys.argv,
+               fmt=sc.get("format", ""), story=sc.get("story", ""))
     print("\n".join(ps) or "OK — все пункты VIDEO_GUIDE пройдены")

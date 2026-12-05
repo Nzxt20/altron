@@ -24,3 +24,9 @@ servers:
     read_only: [ae_status]
     strict_read_only: true
     timeout: 700
+  unreal:
+    enabled: true
+    command: ["venv/bin/python", "core/app_mcp.py", "unreal"]
+    read_only: [ue_status]
+    strict_read_only: true
+    timeout: 120

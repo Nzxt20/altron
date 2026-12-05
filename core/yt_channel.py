@@ -471,6 +471,11 @@ def daemon() -> None:
             history_channel.tick()
         except Exception as e:  # noqa: BLE001
             out(f"history: {e}")
+        try:
+            import yt_growth   # 05.12: агент роста канала истории — раз в сутки анализ, микс тем, отчёт
+            yt_growth.step()
+        except Exception as e:  # noqa: BLE001
+            out(f"growth: {e}")
         time.sleep(300)
 
 

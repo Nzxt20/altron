@@ -122,6 +122,17 @@ def b_run_script(a: dict) -> str:
     return ("Готово.\n" if r["ok"] else f"Ошибка (код {r['code']}).\n") + r["log"]
 
 
+def b_tank_video(a: dict) -> str:
+    """05.12: ролик/пробник по кино-рецепту Firefly (blender_fast) в фоне."""
+    sys.path.insert(0, str(ROOT / "core"))
+    import blender_engine
+    mode = a.get("mode") or "make"
+    topic = a.get("topic") or ""
+    if mode == "make" and not blender_engine.firefly_topic(topic):
+        return "Рецепт Firefly знает только Sherman Firefly / Tiger / Panther. Для другой техники — run_recipe cinematic."
+    return blender_engine.firefly(topic, a.get("preset") or "", mode)
+
+
 BLENDER_TOOLS = [
     ("blender_info", "Версия Blender и список готовых рецептов (только чтение).", {}, [], b_info),
     ("list_recipes", "Список рецептов Blender (готовые сцены/ролики).", {}, [], b_recipes),
@@ -135,6 +146,10 @@ BLENDER_TOOLS = [
     ("run_script", "Выполнить Python-код (bpy) в Blender без окна; можно открыть .blend. Вывод — лог.",
      {"code": _S("python-код с import bpy"), "blend": _S("путь к .blend (необязательно)"),
       "timeout": {"type": "integer"}}, ["code"], b_run_script),
+    ("tank_video", "Ролик истории про танки (Sherman Firefly, Tiger, Panther) по кино-рецепту Firefly: сценарий, голос, "
+     "раскадровка, рендер EEVEE, судья. В фоне, результат — уведомлением. mode probe — 10-секундный пробник.",
+     {"topic": _S("тема ролика"), "preset": _S("draft|fast|final, по умолчанию из style.json (fast)"),
+      "mode": _S("make|probe")}, [], b_tank_video),
 ]
 
 
@@ -287,7 +302,37 @@ AE_TOOLS = [
      ["code"], a_jsx),
 ]
 
-SERVERS = {"blender": BLENDER_TOOLS, "resolve": RESOLVE_TOOLS, "ae": AE_TOOLS}
+# ───────────────────────── Unreal Engine 5.8 (05.12) ─────────────────────────
+def u_status(_a: dict) -> str:
+    sys.path.insert(0, str(ROOT / "core"))
+    import ue_engine
+    last = sorted(ue_engine.OUT.glob("tank_*/report.json"))
+    rep = json.loads(last[-1].read_text()) if last else {}
+    return json.dumps({"installed": ue_engine.EDITOR.exists(), "project": ue_engine.PROJ.exists(), "busy": ue_engine.busy(),
+                       "last": {k: rep.get(k) for k in ("dir", "video", "total_min")} if rep else None}, ensure_ascii=False)
+
+
+def u_tank_clip(a: dict) -> str:
+    sys.path.insert(0, str(ROOT / "core"))
+    import ue_engine
+    if not ue_engine.available():
+        return "Unreal Engine не найден на SSD."
+    sec, fps = float(a.get("seconds") or 8), int(a.get("fps") or 24)
+    lg = ROOT / "logs" / "history.log"
+    with lg.open("a", encoding="utf-8") as fh:
+        subprocess.Popen(["nice", "-n", "10", sys.executable, "-u", str(ROOT / "core" / "ue_engine.py"), "clip", str(sec), str(fps),
+                          "--notify"], stdout=fh, stderr=subprocess.STDOUT, cwd=str(ROOT), start_new_session=True)
+    return (f"Делаю в Unreal клип танка {sec:.0f} с: гусеницы — настоящие движущиеся траки (кроп-проверка до рендера), "
+            "рендер Movie Render Queue. Если идёт другой рендер — жду его. Пришлю уведомление.")
+
+
+UNREAL_TOOLS = [
+    ("ue_status", "Есть ли Unreal Engine, идёт ли рендер, последний клип (только чтение).", {}, [], u_status),
+    ("tank_clip", "Клип танка в Unreal Engine 5: движущиеся гусеницы, едет вперёд, камера ведёт; рендер Movie Render Queue в фоне.",
+     {"seconds": {"type": "number", "description": "длина, по умолчанию 8"}, "fps": {"type": "integer"}}, [], u_tank_clip),
+]
+
+SERVERS = {"blender": BLENDER_TOOLS, "resolve": RESOLVE_TOOLS, "ae": AE_TOOLS, "unreal": UNREAL_TOOLS}
 
 
 def tool_list(server: str) -> list[dict]:

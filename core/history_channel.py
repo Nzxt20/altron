@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MEM = ROOT / "memory" / "history"
 OUT = ROOT / "videos" / "history"
 STYLE_F = MEM / "style.json"
+SHORT_SEC = 40   # длина Shorts, с (05.12: было 60–100, хиты ниши 28–45 с)
 UA = {"User-Agent": "AltronHistoryBot/1.0 (personal non-commercial video tool)"}
 VOICES = {"ru": "ru-RU-DmitryNeural", "uz": "uz-UZ-SardorNeural", "en": "en-US-AndrewMultilingualNeural"}
 # 04.12 хозяин: Guy тоже «унылый» → выбрал энергичные №2, 4, 5. Голос один на ролик, ролики чередуют голоса.
@@ -49,6 +50,9 @@ def style() -> dict:
     s = dict(DEFAULT_STYLE)
     if STYLE_F.exists():
         s.update(json.loads(STYLE_F.read_text(encoding="utf-8")))
+    if s.get("fmt") == "9:16":   # 05.12 хозяин «да, сократить»: Shorts 28–45 с (цель 40, жёсткий максимум 59) — по аудиту ниши
+        s["seconds"] = min(int(s.get("seconds") or SHORT_SEC), SHORT_SEC)
+        s["minutes"] = round(s["seconds"] / 60, 1)
     return s
 
 
@@ -349,12 +353,14 @@ HOOKS = """КРЮЧОК И УДЕРЖАНИЕ (обязательно):
   шоковая цифра («2,700 men. One ship. 38 minutes.»), загадка-вопрос («Why did the loser of the trials win the war?»).
   Крючок обещает тайну/поворот, который раскроется только в конце (открытая петля).
 - Сцена 2 — сразу ставка: почему это важно и что было на кону. Никакой «Это история о…».
-- Каждые 15–20 секунд — новый поворот или «но это ещё не всё» другими словами (без штампов), чтобы не листали.
+- Ролик короткий (~40 с): один поворот в середине («но самое странное было дальше» своими словами), без лишнего контекста.
+- ПЕТЛЯ: фраза-разгадка перед последней сценой повторяет образ/слова крючка, чтобы ролик пересматривали по кругу.
 - Последняя сцена — разгадка обещанной тайны + один вопрос зрителю для комментариев.
 - Живой разговорный тон, как рассказчик, а не учебник: короткие фразы, глаголы, конкретика (имена, цифры, места).
 - Запрещены штампы ИИ: «It's not X, it's Y», «In a world», «delve», «Let's dive in», «buckle up», «game-changer», риторические «Imagine…».
-SEO: title — главный ключ (имя объекта/события) в начале, до 55 символов, с интригой, без кликбейт-лжи; description — первая строка
-с ключом и интригой, потом 1–2 предложения сути; tags — 10–12: конкретные (имена, модели, годы) + широкие (history, military history)."""
+SEO (аудит ниши 05.12): title — главный ключ (имя объекта/события; слово для поиска — tank, submarine, pilot, Rome — в первых 3 словах),
+25–55 символов, с интригой, без кликбейт-лжи, без «#shorts» и без года в начале (год — только если он и есть крючок);
+description — 1 предложение с главной поисковой фразой и интригой; tags — 5–8: имя объекта, объект+год, поисковая фраза."""
 
 
 SRC_CHARS = 6000   # 03.12 экономия: 6000 символов статьи хватает на 100-секундный шортс (было 9000)
@@ -388,9 +394,10 @@ def script(topic: str, st: dict, src: dict | None = None, motion: bool = False, 
 (например {{"label": "{'barrel length' if st['lang'] == 'en' else 'длина ствола'}", "value": "{'20 meters' if st['lang'] == 'en' else '20 метров'}"}}); в остальных сценах fact не пиши.
 label и value карточки — ТОЛЬКО на языке озвучки ({lang}): это надпись на кадре, зритель канала её читает.
 Название — про тему ролика целиком (главное имя/событие темы в начале), а не про одну деталь из середины.
+Название (05.12, по данным канала и ниши): 25–55 символов, «Имя/событие: парадокс или вопрос» с конкретной цифрой или деталью (как «Pig War 1859: One Dead Pig Nearly Started a War», «This Jet Shot Itself Down. How?»). Хорошо работает вопрос «Why…?» или «…. Why?» (хиты ниши: «This tank used to hit itself. Why?» 2,9 млн). Запрещены скучные слова Explained, Story of, History of, Everything — такие ролики на канале не смотрят. Превью (thumb): 2–4 слова шока/вопроса, не повторяй название. Первая фраза озвучки — сам парадокс, без вступлений.
 Верни ТОЛЬКО JSON:
-{{"title": "название ролика (до 70 символов, интригующее, но честное — без преувеличений и неправды)", "thumb": "текст на превью, 2–4 слова",
-"description": "описание для YouTube, 2–3 предложения", "tags": ["..."], "mood": "одно слово под тему для музыки: epic (техника, сила, битва), triumph (победа, рекорд, подвиг), dark (война, катастрофа, зло), tense (погоня, напряжение, тайная операция), mystery (загадка, нераскрытое, шпионы), sad (трагедия, гибель, потеря), funny (курьёз, нелепая история), calm (изобретение, наука, природа)",
+{{"title": "название ролика (25–55 символов, парадокс/вопрос, честное — без преувеличений и неправды)", "thumb": "текст на превью, 2–4 слова",
+"description": "описание для YouTube, 1 предложение с главной поисковой фразой", "tags": ["..."], "mood": "одно слово под тему для музыки: epic (техника, сила, битва), triumph (победа, рекорд, подвиг), dark (война, катастрофа, зло), tense (погоня, напряжение, тайная операция), mystery (загадка, нераскрытое, шпионы), sad (трагедия, гибель, потеря), funny (курьёз, нелепая история), calm (изобретение, наука, природа)",
 "scenes": [{{"text": "текст озвучки", "queries": ["...", "..."], "prompt": "...", "fact": {{"label": "...", "value": "..."}}}}]}}"""
     if st["lang"] == "en" and st.get("seo", True):   # SEO-агент: реальные запросы зрителей YouTube по теме
         try:
@@ -439,10 +446,17 @@ def topics(n: int = 10) -> str:
 
 
 # ---------- озвучка ----------
+CTA_RE = re.compile(r"subscribe|like and|подпиш|лайк", re.I)
+
+
 async def _tts(text: str, voice: str, rate: str, path: Path) -> list[dict]:
     import edge_tts
     words, audio = [], bytearray()
-    c = edge_tts.Communicate(text, voice, rate=rate, pitch=PITCH.get(voice, "+0Hz"), boundary="WordBoundary")
+    pitch = PITCH.get(voice, "+0Hz")
+    if CTA_RE.search(text):   # 05.12 хозяин: «лайк и подпишись» — чуть энергичнее остального ролика
+        rate = f"{int(rate.strip('%+') or 0) + 6:+d}%"
+        pitch = f"{int(pitch.strip('Hz+') or 0) + 4:+d}Hz"
+    c = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch, boundary="WordBoundary")
     async for ch in c.stream():
         if ch["type"] == "audio":
             audio.extend(ch["data"])
@@ -1043,6 +1057,10 @@ def make(topic: str, visual: str | None = None, engine: str | None = None) -> di
     st = style()
     if engine:   # 04.12 mcp-apps: «ролик про X в блендере» — движок на один раз
         st = dict(st, engine=engine)
+    if st.get("engine") == "blender" and visual in (None, "motion"):   # 05.12: танки → кино-рецепт Firefly (blender_fast)
+        import blender_engine
+        if blender_engine.firefly_topic(topic):
+            return blender_engine.firefly(topic, bg=False)
     topic = en_topic(topic)   # 03.12: «11 сентября, как это всё происходило» → английская тема для англ. канала
     vis = visual or st.get("visual", "photo")
     if vis == "auto":   # правило хозяина: моушн+3D — только про технику; войны, события, люди, спорт — фото-стиль
@@ -1050,8 +1068,8 @@ def make(topic: str, visual: str | None = None, engine: str | None = None) -> di
         log(f"стиль по теме: {'моушн (техника)' if vis == 'motion' else 'фото (событие/люди)'}")
     story = vis == "story"     # «story» — 3D-история: несколько моделей, действие, ✓/✗ (странные правдивые истории войны)
     motion = vis in ("motion", "story")   # «motion» — моушн-графика (core/motion.py)
-    if motion:   # моушн-шортс: 60–100 с (по умолчанию ~85)
-        st = dict(st, seconds=st.get("motion_seconds", 85))
+    if motion:   # моушн-шортс: 05.12 — как все Shorts, ~40 с (было 60–100)
+        st = dict(st, seconds=min(st.get("motion_seconds") or SHORT_SEC, SHORT_SEC))
     d = OUT / (slug(topic) + ("_story" if story else "_motion" if motion else ""))
     d.mkdir(parents=True, exist_ok=True)
     sf = d / "script.json"
@@ -1126,11 +1144,15 @@ def make(topic: str, visual: str | None = None, engine: str | None = None) -> di
     voice_f = d / "voice.wav"
     editor.run([editor.FF, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(voice_f)])
     if motion:
-        if st.get("engine") == "blender":   # 04.12 mcp-apps: Blender-движок (core/blender_engine.py), судья тот же
+        import ue_video
+        if st.get("engine") == "unreal" or (st.get("unreal_vehicles") and ue_video.kind(topic + " " + sc.get("title", "")) in ("air", "ship")):
+            # 05.12 mcp-apps: техника в Unreal (core/ue_video.py), запасной — Blender; прочее — как было
+            import ue_video as mo
+        elif st.get("engine") == "blender":   # 04.12 mcp-apps: Blender-движок (core/blender_engine.py), судья тот же
             import blender_engine as mo
         else:
             import motion as mo
-        log(f"голос готов: {t / 60:.1f} мин. Моушн-графика ({'Blender' if st.get('engine') == 'blender' else 'three.js'})…")
+        log(f"голос готов: {t / 60:.1f} мин. Моушн-графика ({'Unreal/Blender' if mo.__name__ == 'ue_video' else 'Blender' if mo.__name__ == 'blender_engine' else 'three.js'})…")
         r = mo.build(sc, durs, voice_f, words, d, mood=sc.get("mood", st["mood"]), subs=st["subs"],
                      title=sc.get("thumb") or sc["title"])
         credits = r.get("credits", [])
@@ -1180,11 +1202,26 @@ CTA = {"en": "👍 Like & subscribe — a new history story every day. What stor
        "uz": "👍 Layk bosing va obuna bo'ling — har kuni yangi tarix. Keyingi video nima haqida bo'lsin? Izohda yozing!"}
 
 
+def _niche(sc: dict, motion: bool = False) -> str:
+    """Нишевый хэштег (аудит 05.12): всего 3–5 — #history #shorts + ниша + конкретный объект."""
+    if motion:
+        return "#militaryhistory"
+    t = (sc.get("topic", "") + " " + sc.get("title", "") + " " + " ".join(sc.get("tags", []))).lower()
+    for rx, h in ((r"\brom(e|an)", "#ancientrome"), (r"egypt|pharaoh|pyramid", "#ancientegypt"),
+                  (r"ancient|bronze age|greek|maya|babylon", "#ancienthistory"), (r"cold war|soviet|kgb|cia", "#coldwar"),
+                  (r"ww2|ww ii|world war (ii|2|two)|nazi|hitler|1939|194[0-5]", "#ww2history"),
+                  (r"myster|vanish|unsolved|disappear|unexplained", "#historymystery")):
+        if re.search(rx, t):
+            return h
+    return "#weirdhistory"
+
+
 def _hashtag(sc: dict) -> str:
     """Третий хэштег по теме ролика (первый конкретный тег): YouTube показывает до трёх над названием."""
     for t in sc.get("tags", []):
         h = re.sub(r"[^A-Za-z0-9]", "", t.title())
-        if 3 < len(h) <= 28 and h.lower() not in ("shorts", "history", "militaryhistory"):
+        if 3 < len(h) <= 28 and h.lower() not in ("shorts", "history", "militaryhistory", "weirdhistory", "ww2history",
+                                                     "coldwar", "historymystery", "ancientrome", "ancientegypt", "ancienthistory"):
             return " #" + h
     return ""
 
@@ -1206,12 +1243,12 @@ def _finish(sc: dict, d: Path, r: dict, credits: list, st: dict, t: float, t0: f
     tags = ", ".join(sc.get("tags", [])[:15])
     sc["upload"] = {"file": r["video"], "thumb": r["thumb"], "title": sc["title"][:90],
                     "description": (sc.get("description", "") + "\n\n" + CTA.get(st.get("lang", "en"), CTA["en"])
-                                    + ("\n\n#shorts #history" + _hashtag(sc) if st["fmt"] == "9:16" else "")
+                                    + ("\n\n#history #shorts " + _niche(sc, motion) + _hashtag(sc) if st["fmt"] == "9:16" else "")
                                     + ("\n\nSource: " + sc["source"] if sc.get("source") else "")
                                     + ("\n\n" + editor.MUSIC_CREDIT if getattr(editor, "LAST_MUSIC", None) else "")
                                     + (("\n\n" if motion else "\n\nImages: ") + _credits_text(credits, 4800 - len(sc.get("description", "")) - 700)
                                        if credits else ""))[:4800],
-                    "tags": sc.get("tags", [])[:12]}
+                    "tags": sc.get("tags", [])[:8]}
     sf.write_text(json.dumps(sc, ensure_ascii=False, indent=1), encoding="utf-8")
     cred = "\n".join(f"• {c}" for c in dict.fromkeys(credits))
     (d / "publish.md").write_text(
@@ -1658,8 +1695,8 @@ def seo_refresh(apply: bool = False) -> str:
                     "Улучши SEO готового ролика YouTube Shorts про историю. Факты не меняй и не добавляй, без кликбейт-лжи.\n"
                     f"Сейчас title: {up['title']}\nСейчас description: {body}\nСейчас tags: {', '.join(up.get('tags', []))}\n"
                     f"Люди реально ищут на YouTube: {'; '.join(kw)}\n"
-                    "Правила: title до 60 символов, главный поисковый ключ в начале, интрига сохраняется; description — 2–3 предложения, "
-                    "в первой строке ключ; tags — 10–12, подходящие поисковые фразы + широкие. Фразы не про этот ролик (игры, песни, фильмы) не бери. "
+                    "Правила: title 25–55 символов, без года в начале и без #shorts, главный поисковый ключ в первых 3 словах, интрига сохраняется; "
+                    "description — 1 предложение с ключом; tags — 5–8, подходящие поисковые фразы + широкие. Фразы не про этот ролик (игры, песни, фильмы) не бери. "
                     'Язык английский. Верни ТОЛЬКО JSON: {"title": "...", "description": "...", "tags": ["..."]}', max_tokens=900)
             j = None
             for _ in range(2):
@@ -1674,7 +1711,7 @@ def seo_refresh(apply: bool = False) -> str:
                 out.append(f"{vid}: мозг не ответил, пропуск")
                 continue
             new = {"title": j["title"][:90], "description": (j["description"].strip() + ("\n\n" + tail if tail else ""))[:4800],
-                   "tags": [re.sub(r"[<>,]", "", t)[:60] for t in j["tags"]][:12]}
+                   "tags": [re.sub(r"[<>,]", "", t)[:60] for t in j["tags"]][:8]}
             sc["seo_new"] = new
             sf.write_text(json.dumps(sc, ensure_ascii=False, indent=1), encoding="utf-8")
         if not apply:
@@ -2198,7 +2235,7 @@ if __name__ == "__main__":
     try:
         if cmd == "make":
             r = make(arg, "story" if "--story" in sys.argv else "motion" if "--motion" in sys.argv else None,
-                     engine="blender" if "--blender" in sys.argv else None)
+                     engine="unreal" if "--unreal" in sys.argv else "blender" if "--blender" in sys.argv else None)
             msg = f"Ролик про историю готов: {r['title']} ({r['minutes']} мин)" + ("" if r["qc"]["ok"] else " — есть замечания")
         elif cmd == "style":
             s = analyze([a for a in sys.argv[2:] if not a.startswith("--")])

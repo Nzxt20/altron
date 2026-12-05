@@ -30,7 +30,8 @@ TZ = dt.timezone(dt.timedelta(hours=5))   # Ташкент
 SLOTS_UTC = ["13:00", "15:00", "17:00", "19:00", "21:00"]   # 18/20/22/00/02 Ташкента — утро-вечер США
 KINDS = ["photo", "motion", "photo", "motion", "photo"]       # хозяин 02.12: 2 моушн-3D (техника) + 3 фото в день
 RU = {"plan": "план", "making": "делаю", "ready": "готово", "uploaded": "выложено", "published": "опубликовано",
-      "error": "ошибка", "postponed": "отложено"}
+      "error": "ошибка", "postponed": "отложено",
+      "hold": "ждёт «да» хозяина"}   # hold: готов, но выкладка только после его «да» (tick не трогает)
 MAX_UPLOADS_24H = 5   # YouTube API: 10 000 ед./сутки, загрузка = 1600 → не больше 6; держим 5 с запасом
 log = H.log
 
@@ -87,8 +88,103 @@ def export_ui(m: dict | None = None) -> None:
 
 
 # ---------- план ----------
-CATS = ["танк", "самолёт/вертолёт", "корабль/подлодка", "загадка истории", "необычное событие", "шпионы/побег/ограбление",
-        "катастрофа и выживание", "древний мир", "изобретение с поворотом", "забытая битва с курьёзом"]
+# 05.12 анализ канала: техника (2 моушн в день) берёт ~790 просмотров в среднем, истории ~360, но лучшие истории —
+# курьёзы/парадоксы (Pig War 1370, Mary Celeste 593). Общие «Explained / History of» (Civil War 56, Stalingrad 392) — провал.
+# Поэтому 3 фото-слота в день делим по рубрикам с весами; веса раз в неделю правит mix_review() по реальным просмотрам.
+STORY = {   # ключ: (по-русски для карты, что просить у мозга)
+    "bizarre": ("курьёз", "bizarre true events and absurd accidents of history (like the Pig War 1859, the Great Emu War, "
+                          "the Dancing Plague 1518, a war started over a bucket)"),
+    "mystery": ("загадка", "unsolved mysteries, vanishings and unexplained finds (like Mary Celeste, Flight 19, the Dyatlov Pass)"),
+    "survival": ("выживание", "disasters and impossible survival stories (one person survives against all odds)"),
+    "spies": ("шпионы/побег", "spies, double agents, daring escapes and heists (like Operation Mincemeat, the Alcatraz escape)"),
+    "ancient": ("древний мир", "strange secrets of the ancient world (Rome, Egypt, Greece, China, Maya): weird laws, "
+                               "lost technology, shocking customs"),
+}
+STORY_W0 = {"bizarre": 0.28, "mystery": 0.24, "survival": 0.18, "spies": 0.16, "ancient": 0.14}
+MIX_F = H.MEM / "videomap_mix.json"
+CATS = [v[0] for v in STORY.values()] + ["техника"]
+
+
+def mix() -> dict:
+    try:   # 05.12: суточный агент роста (core/yt_growth.py) — микс, крючки недели, шаблон названия
+        g = json.loads((H.MEM / "growth.json").read_text(encoding="utf-8"))
+        if set(g.get("w", {})) == set(STORY) and time.time() - g.get("ts", 0) < 3 * 86400:
+            return g
+    except (OSError, ValueError):
+        pass
+    try:
+        w = json.loads(MIX_F.read_text(encoding="utf-8"))
+        if set(w.get("w", {})) == set(STORY):
+            return w
+    except (OSError, ValueError):
+        pass
+    return {"w": dict(STORY_W0), "updated": 0}
+
+
+def _cat_key(label: str) -> str:
+    """Старые метки карты («Нерешенные тайны», «Побеги и кражи», «Танк»…) → ключ рубрики."""
+    low = (label or "").lower()
+    for k, rx in (("mystery", r"загад|тайн|нерешен"), ("bizarre", r"курь|стран|событ|забыт|битв"),
+                  ("survival", r"выжив|катастроф"), ("spies", r"шпион|побег|ограб|краж"), ("ancient", r"древн")):
+        if re.search(rx, low):
+            return k
+    if low in STORY:
+        return low
+    return "other"
+
+
+def _counts(n: int, w: dict) -> dict:
+    """Сколько тем каждой рубрики из n — по весам, минимум 1 на рубрику, если n позволяет."""
+    keys = sorted(w, key=lambda k: -w[k])
+    c = {k: (1 if n >= len(keys) else 0) for k in keys}
+    left = n - sum(c.values())
+    tot = sum(w.values()) or 1
+    raw = {k: left * w[k] / tot for k in keys}
+    for k in keys:
+        c[k] += int(raw[k])
+    for k in sorted(keys, key=lambda k: -(raw[k] - int(raw[k])))[:n - sum(c.values())]:
+        c[k] += 1
+    return c
+
+
+def mix_review(force: bool = False) -> str:
+    """Раз в неделю: средние просмотры по рубрикам (ролики старше суток) → новые веса для фото-тем.
+    Половина — базовые веса (чтобы рубрика не умерла от 1–2 неудачных роликов), половина — по данным; минимум 8 %."""
+    st = mix()
+    if not force and time.time() - st.get("updated", 0) < 7 * 86400:
+        return ""
+    try:
+        import yt_dash
+        d = yt_dash.served()
+        h = next(c for c in d["channels"] if c.get("key") == "hist" and not c.get("error"))
+        views = {v["id"]: v.get("views") or 0 for v in h["videos"] if v.get("privacy") == "public"}
+    except Exception as e:  # noqa: BLE001
+        return f"разбор рубрик: нет данных ({str(e)[:80]})"
+    old = (_now() - dt.timedelta(days=1)).date().isoformat()
+    agg: dict[str, list] = {}
+    for it in items(load()):
+        vid = re.search(r"(?:youtu\.be/|v=|shorts/)([\w-]{11})", it.get("url") or "")
+        if it["status"] == "published" and vid and vid.group(1) in views and it["date"] <= old:
+            k = "tech" if it["kind"] == "motion" else _cat_key(it.get("cat", ""))
+            agg.setdefault(k, []).append(views[vid.group(1)])
+    avg = {k: sum(v) / len(v) for k, v in agg.items()}
+    known = {k: avg[k] for k in STORY if len(agg.get(k, [])) >= 2}
+    w = dict(STORY_W0)
+    if known:
+        top = max(known.values()) or 1
+        for k in STORY:
+            data = known.get(k, top * 0.5) / top          # рубрики без данных — середнячок
+            w[k] = round(max(0.08, 0.5 * STORY_W0[k] / max(STORY_W0.values()) + 0.5 * data), 3)
+        tot = sum(w.values())
+        w = {k: round(v / tot, 3) for k, v in w.items()}
+    st = {"w": w, "updated": time.time(), "date": time.strftime("%F"),
+          "avg": {k: round(v) for k, v in avg.items()}, "n": {k: len(v) for k, v in agg.items()}}
+    MIX_F.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+    msg = ("разбор рубрик: " + ", ".join(f"{STORY.get(k, ('техника' if k == 'tech' else 'прочее',))[0]} {round(v)} ({len(agg[k])})" for k, v in
+                                          sorted(avg.items(), key=lambda x: -x[1]))
+           + " → веса " + ", ".join(f"{STORY[k][0]} {int(v * 100)}%" for k, v in w.items()))
+    log(msg)
+    return msg
 
 
 def _done_titles() -> list[str]:
@@ -111,7 +207,11 @@ def _analytics() -> str:
         d = yt_dash.served()
         h = next(c for c in d["channels"] if c.get("key") == "hist" and not c.get("error"))
         vids = sorted([v for v in h["videos"] if v.get("privacy") == "public"], key=lambda v: -(v.get("views") or 0))
-        return "; ".join(f"{v['title']} — {v.get('views', 0)} views" for v in vids[:12])
+        best = "; ".join(f"{v['title']} — {v.get('views', 0)} views" for v in vids[:10])
+        old = (dt.date.today() - dt.timedelta(days=1)).isoformat()
+        flop = [v for v in vids if (v.get("date") or "9") <= old][-5:]
+        return best + (" || FLOPS (avoid this style): " + "; ".join(f"{v['title']} — {v.get('views', 0)}" for v in flop)
+                       if flop else "")
     except Exception:  # noqa: BLE001
         return ""
 
@@ -127,23 +227,53 @@ def _dup(t: str, seen: list[set]) -> bool:
 
 
 def _ask(n: int, kind: str, avoid: list[str], hint: str) -> list[dict]:
-    what = ("ONE specific military machine each (tank, fighter jet, bomber, helicopter, battleship, submarine, artillery) "
-            "with a surprising story, flaw or secret. The machine name comes first, e.g. 'M1 Abrams: ...'."
-            if kind == "motion" else
-            "strong history stories, NOT about a single machine: unsolved mysteries, bizarre true events, spies, escapes and "
-            "heists, disasters and survival, ancient world secrets, inventions with a twist, forgotten battles with a twist. "
-            "Mix the categories evenly. Concrete names, places and years.")
-    raw = H.brain(f"Plan {n} topics for viral English YouTube Shorts (60-100 s) on the channel 'History Shorts': {what}\n"
-                  + (f"What already gets views on the channel (do more of what works): {hint}\n" if hint else "")
+    if kind == "motion":
+        what = ("ONE specific military machine each (tank, fighter jet, bomber, helicopter, battleship, submarine, artillery) "
+                "with a surprising paradox, flaw, accident or secret mechanism (like 'This tank hit itself. Why?', "
+                "'They knocked on a dead tank. And it answered.'). The machine name comes first, e.g. 'M1 Abrams: ...'. "
+                'Use "cat": "техника".')
+    else:
+        cnt = _counts(n, mix()["w"])
+        what = ("strong history stories, NOT about a single machine or a whole war. Exactly this mix: "
+                + "; ".join(f"{c} x {STORY[k][1]} (\"cat\": \"{k}\")" for k, c in cnt.items() if c)
+                + ". One person, one object or one strange moment, with concrete names, places and years. "
+                  "No broad overviews ('the history of X', 'X explained').")
+    g = mix()
+    if g.get("hooks"):
+        what += " Hook formulas of the week (from channel + competitor data): " + " | ".join(g["hooks"])
+    if g.get("comp"):
+        what += " Fresh competitor hits: " + "; ".join(f"{c['t']} ({c['v']})" for c in g["comp"][:6])
+    try:   # 05.12: проверенные идеи из аудита ниши (поисковые подсказки YouTube) — брать первыми, если подходят
+        seeds = json.loads((H.MEM / "seed_topics.json").read_text(encoding="utf-8")).get("seeds", [])
+        seeds = [x for x in seeds if not _dup(re.split(r"\s[—–-]\s", x, maxsplit=1)[-1], [_head_keys(t) for t in avoid])]
+        if seeds:
+            what += " Researched ideas that match real YouTube searches — use the ones that fit this request first: " + " | ".join(seeds[:20])
+    except (OSError, ValueError):
+        pass
+    raw = H.brain(f"Plan {n} topics for viral English YouTube Shorts (30-45 s, one paradox, no long context) on the channel 'History Shorts': {what}\n"
+                  + (f"Channel data — what gets views (do more like this) and what flops: {hint}\n" if hint else "")
                   + "Every topic must be distinct, well documented (Wikipedia article exists), with a hook. Do NOT repeat or "
                     "overlap these done topics: " + "; ".join(avoid[-150:])
-                  + '\nReturn ONLY a JSON array of objects {"t": "Topic: short hook (with year)", "cat": "category in Russian, 1-2 words"}.',
-                  max_tokens=6000, chain="story_check")
+                  # 05.12 хозяин: «бомбезные» идеи — крючок-загадка, как «This jet shot itself down. How?»
+                  + "\nMake them BOMBASTIC: each hook is a short shocking paradox or mystery the viewer must stay to resolve "
+                    "(e.g. 'This jet shot itself down. How?', 'Pig War 1859: One dead pig nearly started a war', "
+                    "'The pope they put on trial after death'). Niche hits 05.12 (yt-dlp): 'This tank used to hit itself. Why?' 2.9M, "
+                    "'Why England Banned Peasants from Wearing Pointy Shoes' 423K, 'Maus Tank: Outrun by a Jogging Soldier' 379K, "
+                    "'Why Did Rome Station 30,000 Troops on One Island' 1.1M. Hook = 4-9 words with a concrete number or detail. "
+                    "Real, verifiable, little-known facts; no clickbait lies."
+                  + '\nReturn ONLY a JSON array of objects {"t": "Topic: short hook (with year)", "cat": "<key>"}.',
+                  max_tokens=6000, chain="story")   # идеи — сильной моделью Anthropic (Sonnet), проверки остаются дешёвыми
     try:
         got = H.parse_json(raw)
     except Exception:  # noqa: BLE001
         got = [{"t": json.loads(f'"{x}"')} for x in re.findall(r'"t"\s*:\s*"((?:[^"\\\n]|\\.){10,})"', raw or "")]
-    return [g for g in got if isinstance(g, dict) and isinstance(g.get("t"), str) and len(g["t"]) > 8]
+    out = []
+    for g in got:
+        if isinstance(g, dict) and isinstance(g.get("t"), str) and len(g["t"]) > 8:
+            k = _cat_key(str(g.get("cat", "")))
+            g["cat"] = "техника" if kind == "motion" else STORY.get(k, (str(g.get("cat", ""))[:30],))[0]
+            out.append(g)
+    return out
 
 
 def plan(start: str = "", days: int = 30, per_day: int = 5, keep_done: bool = True) -> dict:
@@ -198,6 +328,9 @@ def plan(start: str = "", days: int = 30, per_day: int = 5, keep_done: bool = Tr
             row.append(it)
         m["days"][day] = [r for r in row if r["topic"]]
     m["reserve"] = pools   # запасные темы — на замену упавшим
+    for it in items(old):   # «hold» (ждут «да» хозяина) переживают перепланировку
+        if it.get("status") == "hold":
+            m["days"].setdefault(it["date"], []).append(it)
     if ready:   # готовых больше, чем моушн-мест в первый день, — не теряем их
         m["leftover_ready"] = [str(x) for x in ready]
     if pend:    # отложенные теперь ведёт карта — старый повтор выкладки их не трогает
@@ -353,7 +486,7 @@ def tick() -> bool:
     # 2) собрать следующий ролик: за сутки до публикации (не раньше), строго по порядку времени
     if not 7 <= dt.datetime.now(TZ).hour < 24:
         return True
-    horizon = now + dt.timedelta(hours=30)
+    horizon = now + dt.timedelta(hours=72)   # 05.12: делать заранее (~3 дня запаса), чтобы каждый день было 5 готовых
     todo = sorted((it for it in items(m) if it["status"] == "plan" or (it["status"] == "error" and it.get("tries", 0) < 2
                                                                             and time.time() - _ts(it.get("started")) > 3600)),
                   key=lambda x: x["time"])
@@ -361,6 +494,71 @@ def tick() -> bool:
     if nxt:
         _bg("make", nxt["id"])
     return True
+
+
+def relayout(from_date: str = "") -> str:
+    """05.12 хозяин: «каждый день по 5». Ровно 5 роликов в сутки (UTC-дата), по слотам SLOTS_UTC, без дыр:
+    сначала готовые/отложенные, потом упавшие (пересборка), потом план. Выложенное и hold не двигает."""
+    from_date = from_date or (_now() + dt.timedelta(hours=2)).date().isoformat()
+    m = load()
+    per = m.get("per_day", 5)
+    busy: dict[str, set] = {}
+    for t in _taken(m):
+        busy.setdefault(t[:10], set()).add(t)
+    for it in items(m):
+        if it["status"] not in ("uploaded", "published"):
+            busy.get(it["time"][:10], set()).discard(it["time"])
+    order = {"ready": 0, "postponed": 0, "error": 1, "plan": 2}
+    q = sorted((it for it in items(m) if it["status"] in order and not (it["status"] == "error" and it.get("tries", 0) >= 2)),
+               key=lambda x: (order[x["status"]], x["time"]))
+    d = dt.date.fromisoformat(from_date)
+    moved = 0
+    while q:
+        day = d.isoformat()
+        taken = busy.get(day, set())
+        free = [f"{day}T{s}:00Z" for s in SLOTS_UTC if f"{day}T{s}:00Z" not in taken]
+        for t in free[:max(0, per - len(taken))]:
+            if not q:
+                break
+            it = q.pop(0)
+            if it["time"] != t:
+                it["time"], moved = t, moved + 1
+            it["date"] = day
+        d += dt.timedelta(days=1)
+    days: dict[str, list] = {}
+    for it in items(m):
+        days.setdefault(it.get("date") or it["time"][:10], []).append(it)
+    m["days"] = {k: sorted(v, key=lambda x: x["time"]) for k, v in sorted(days.items())}
+    save(m)
+    return f"Расписание: по {per} в день с {from_date}, перенесено {moved}."
+
+
+def refresh_ideas(from_date: str = "", to_date: str = "9999") -> str:
+    """05.12 хозяин: новые «бомбезные» темы для ещё не начатых роликов (status=plan) с from_date. Готовое не трогает."""
+    from_date = from_date or (dt.date.today() + dt.timedelta(days=1)).isoformat()
+    m = load()
+    todo = [it for it in items(m) if it["status"] == "plan" and from_date <= it["date"] <= to_date]
+    if not todo:
+        return "Нет запланированных тем для обновления."
+    avoid = _done_titles() + [it["topic"] for it in items(m) if it not in todo]
+    seen = [_head_keys(t) for t in avoid]
+    hint = _analytics()
+    n = 0
+    for kind in ("motion", "photo"):
+        need = [it for it in todo if it["kind"] == kind]
+        pool: list[dict] = []
+        for _ in range(4):
+            if len(pool) >= len(need):
+                break
+            for g in _ask(min(40, len(need) - len(pool) + 5), kind, avoid + [p["t"] for p in pool], hint):
+                if not _dup(g["t"], seen):
+                    seen.append(_head_keys(g["t"]))
+                    pool.append(g)
+        for it, g in zip(need, pool):
+            it.update(topic=g["t"], cat=str(g.get("cat", ""))[:30], note=f"новая идея {time.strftime('%d.%m')}")
+            n += 1
+    save(m)
+    return f"Обновил {n} тем с {from_date}."
 
 
 def _ts(s: str | None) -> float:
@@ -510,6 +708,12 @@ if __name__ == "__main__":
             msg = make_item(a[1])
         elif cmd == "tick":
             msg = f"tick: {tick()}"
+        elif cmd == "relayout":
+            msg = relayout(a[1] if len(a) > 1 else "")
+        elif cmd == "mix":
+            msg = mix_review(force=True)
+        elif cmd == "ideas":
+            msg = refresh_ideas(a[1] if len(a) > 1 else "")
         elif cmd == "ui":
             export_ui()
             msg = "ui/videomap.js обновлён"

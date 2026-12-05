@@ -24,7 +24,8 @@ OUT = ROOT / "videos" / "blender"
 
 APP = {"blender": ("Blender", r"бл[еэ]ндер\w*|blender\w*"),
        "resolve": ("DaVinci Resolve", r"р[еэ]золв\w*|давинч\w*|davinci|resolve"),
-       "ae": ("After Effects", r"афт[еэ]р\s*[эе]ффект\w*|after\s*effects|\bae\b")}
+       "ae": ("After Effects", r"афт[еэ]р\s*[эе]ффект\w*|after\s*effects|\bae\b"),
+       "unreal": ("Unreal Engine", r"анр[иеэ]л\w*|unreal\w*|\bue\s?5\b")}
 VERB = r"(сделай|создай|нарисуй|отрендери|построй|собери|анимируй|смоделируй|sdelay|otrenderi)"
 CODE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.S)
 
@@ -183,13 +184,32 @@ def command(text: str, state: dict) -> str | None:
         return r
     if not k:
         return None
+    if k == "unreal":   # 05.12: Unreal Engine 5.8 на SSD — клип танка с движущимися гусеницами
+        if re.search(r"статус|работает|подключ|проверь", low) and not re.search(VERB, low):
+            return mcp("unreal", "ue_status", {})[:600]
+        if re.search(VERB + r"|ролик|клип|видео|танк", low):
+            import app_mcp
+            m2 = re.search(r"(\d+)\s*(с|сек)", low)
+            return app_mcp.u_tank_clip({"seconds": int(m2.group(1)) if m2 else 8})
+        if re.search(r"(открой|запусти|включи)", low):
+            import ue_engine
+            subprocess.Popen([str(ue_engine.EDITOR), str(ue_engine.PROJ)], start_new_session=True)
+            return "Открываю Unreal Engine (проект Альтрона)."
+        return None
     # ролик истории на Blender
     m = re.search(r"(ролик|шортс|видео)\w*\s+(про|о|об)\s+(.+?)\s+(в|на|через)\s+бл[еэ]ндер\w*", low)
     if k == "blender" and m:
-        import history_channel
         topic = t[m.start(3):m.end(3)]
+        import blender_engine   # 05.12: танки Firefly/Sherman/Tiger — кино-рецепт чата Firefly, пресет style.json (fast)
+        if blender_engine.firefly_topic(topic):
+            return blender_engine.firefly(topic)
+        import history_channel
         history_channel._bg("make", topic, "--motion", "--blender")
         return f"Делаю ролик про «{topic}» на Blender: сценарий, голос, 3D-рендер, судья VIDEO_GUIDE. Это долго — сообщу."
+    if k == "blender" and re.search(r"пробник|проб\w*\s+рол|черновик", low):   # 05.12: 10-с пробник Firefly
+        _bg(lambda: (lambda r: f"{r['total_min']} мин, {r['video']}" + ("" if not r["judge"] else " — судья: замечания"))(
+            __import__("blender_fast").probe("draft", 2)), "Пробник Blender")
+        return "Делаю 10-секундный пробник в Blender (черновое качество, ~5 мин). Сообщу."
     if re.search(r"статус|работает|подключ|связь|проверь", low) and not re.search(VERB, low):
         tool = {"blender": "blender_info", "resolve": "resolve_status", "ae": "ae_status"}[k]
         return mcp(k, tool, {})[:600]

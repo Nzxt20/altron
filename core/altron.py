@@ -21,6 +21,10 @@ import yaml
 import owner as OWN  # noqa: E402  — хозяин, город, магазин, пути из config.yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+try:   # 06.12: IPv4 первым — сломанный IPv6 добавлял ~5 с к каждому новому соединению с облаком
+    import net_v4  # noqa: F401
+except Exception:  # noqa: BLE001
+    pass
 CFG = yaml.safe_load((ROOT / "config" / "config.yaml").read_text(encoding="utf-8"))
 MEM = ROOT / "memory"
 NOTES, KNOW, OWNER = MEM / "notes", MEM / "knowledge", MEM / "owner"

@@ -64,6 +64,7 @@ def key_path() -> Path | None:
 
 
 _WARM = {"t": 0.0}
+LAST_USAGE: dict = {}   # 06.12: токены последнего запроса (кэш: cache_read_input_tokens)
 
 
 def prewarm() -> None:
@@ -132,6 +133,13 @@ def stream(msgs: list[dict], model: str = "claude-haiku-5-5", max_tokens: int = 
         body["thinking"] = off
     if system:
         body["system"] = system
+        first = next((m["content"] for m in msgs if m["role"] == "system"), "")
+        if len(first) > 4000 and system.startswith(first):
+            # 06.12: первая системная часть (характер, правила; ~10 тыс. символов) одинакова между запросами —
+            # кэш Anthropic: первое слово после паузы 5–6 с → ~1 с, и дешевле. Время/память — во втором блоке, без кэша.
+            rest = system[len(first):].lstrip("\n")
+            body["system"] = [{"type": "text", "text": first, "cache_control": {"type": "ephemeral"}}] + \
+                ([{"type": "text", "text": rest}] if rest else [])
     with _HTTP["c"].stream("POST", URL, json=body, timeout=timeout or httpx.Timeout(60, connect=5, read=12),
                            headers={"x-api-key": k, "anthropic-version": "2023-06-01"}) as r:
         if r.status_code == 400 and "thinking" in body:   # модель не принимает такой «thinking» — без него
@@ -147,6 +155,9 @@ def stream(msgs: list[dict], model: str = "claude-haiku-5-5", max_tokens: int = 
             if not line.startswith("data: "):
                 continue
             ev = json.loads(line[6:])
+            if ev.get("type") == "message_start":
+                LAST_USAGE.clear()
+                LAST_USAGE.update((ev.get("message") or {}).get("usage") or {})
             if ev.get("type") == "content_block_delta":
                 d = (ev.get("delta") or {}).get("text") or ""
                 if d:

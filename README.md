@@ -5,6 +5,12 @@
 Альтрон слушает, отвечает голосом и в окне чата, помнит разговоры, ставит напоминания, ищет в интернете,
 работает с файлами, почтой, календарём и Telegram. Думает через Claude (ключ Anthropic); без интернета — через Ollama, если её поставить.
 
+## Новости
+
+- **07.12.2026 — Unreal Engine.** К Альтрону можно подключить Unreal Engine 5 и рендерить в нём 3D-ролики про технику:
+  самолёты, корабли, подлодки, танки. Подключение идёт через MCP-сервер `unreal`; такие же серверы есть для Blender,
+  DaVinci Resolve и After Effects. Как установить и подключить — [docs/UNREAL.md](docs/UNREAL.md).
+
 ## Установка на новый Mac
 
 Проще всего — открыть папку в Claude Code и сказать «установи Альтрона» (инструкция для Claude — в [CLAUDE.md](CLAUDE.md)).
@@ -91,3 +97,5 @@ It starts the chat window (http://127.0.0.1:7777) and always-on listening at log
 On first run Altron asks your name, city, language (ru/uz/en) and formal/informal address; say «зови меня …» / "call me …" to rename.
 Settings: `config/config.yaml`. API keys are optional — put them in `config/*.key` or `keys/<Service>/`; missing keys only
 disable the feature that needs them. The UI and most commands are in Russian.
+
+New: Altron can drive Unreal Engine 5 (plus Blender, DaVinci Resolve and After Effects) through its own MCP servers and render 3D vehicle videos unattended — see [docs/UNREAL.md](docs/UNREAL.md) (Russian).

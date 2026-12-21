@@ -16,4 +16,4 @@ Speech recognition runs on your Mac. Brain: local (Ollama) or your own Anthropic
 Free, MIT, macOS 14+ on Apple Silicon. One-line install:
 `curl -fsSL https://raw.githubusercontent.com/Nzxt20/altron/main/install.sh | bash`
 
-GitHub: https://github.com/Nzxt20/altron — 55‑second demo video in the README. Feedback very welcome.
+GitHub: https://github.com/Nzxt20/altron — demo GIF in the README. Feedback very welcome.

@@ -7,7 +7,7 @@
 **Description (≤260):**
 Say “Altron, …” and your Mac does it: settings, apps, windows, files, answers. A pill in the notch shows it listening and working. Asks before risky steps, Touch ID for deletes. Runs offline with a local model, or with your own Anthropic/OpenAI key. MIT.
 
-**Gallery:** docs/img/social.png, docs/img/demo.gif, docs/img/notch-states.png, docs/img/mini-chat.png, docs/img/touch-id.png, docs/promo-en.mp4
+**Gallery:** docs/img/social.png, docs/img/demo.gif, docs/img/notch-states.png, docs/img/mini-chat.png, docs/img/touch-id.png (final promo film — to be added)
 
 **First comment (maker):**
 Hi PH! I built Altron because I wanted to talk to my Mac the way I talk to a person — short, in my own language, without opening anything.

@@ -2,7 +2,7 @@
 
 <h1 align="center">Altron 3.0</h1>
 <p align="center"><b>Your personal voice AI for Mac.</b><br>Say it — Altron understands and does it, right in your MacBook's notch.</p>
-<p align="center"><a href="docs/promo.mp4">Watch the 40‑second film</a> · <a href="docs/presentation.html">Presentation</a> · <a href="CHANGELOG.md">What's new</a> · <a href="#по-русски">По-русски</a></p>
+<p align="center"><a href="docs/promo-en.mp4">▶ Watch the film</a> (<a href="docs/promo-ru.mp4">по‑русски</a>) · <a href="docs/presentation.html">Presentation</a> · <a href="CHANGELOG.md">What's new</a> · <a href="#по-русски">По-русски</a></p>
 
 ## What's new in 3.0
 
@@ -60,7 +60,7 @@ Or open the folder in Claude Code and say “install Altron” ([CLAUDE.md](CLAU
 - **Сначала спрашивает:** «да / нет» голосом, удаление — только по Touch ID.
 - **Интерфейс V3:** чёлка‑пилюля, медный нейрон без лагов, мини‑чат в строке меню.
 - **4153 навыка**, ответы из Stack Exchange, курс ЦБ.
-- Ролик — [docs/promo.mp4](docs/promo.mp4), презентация — [docs/presentation.html](docs/presentation.html), список изменений — [CHANGELOG.md](CHANGELOG.md).
+- Ролик — [docs/promo-ru.mp4](docs/promo-ru.mp4) (English — [docs/promo-en.mp4](docs/promo-en.mp4)), презентация — [docs/presentation.html](docs/presentation.html), список изменений — [CHANGELOG.md](CHANGELOG.md).
 
 > 🥚 Привет с первого Мака — [.easter-egg.md](.easter-egg.md) · 🧠 Самообучение для ИИ‑агентов — [AGENTS.md](AGENTS.md)
 

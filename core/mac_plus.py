@@ -18,6 +18,7 @@ import datetime as dt
 import json
 import os
 import re
+import sys
 import shutil
 import subprocess
 import threading
@@ -1209,6 +1210,14 @@ def mode_off(state: dict | None, why: str = "") -> bool:
     was = bool(state) and bool(state.pop("pilot_until", None))
     if state:
         state.pop("pilot_wait", None)
+    if was:   # 22.12 ревью 3.0.3 #1: выход из режима снимает ожидающее «да/нет» — позднее случайное «да» не выполнит старое
+        state.pop("pending", None)
+        try:
+            import shell_agent
+            if shell_agent.STATE.get("pending"):
+                shell_agent.STATE["pending"] = None
+        except Exception:  # noqa: BLE001
+            pass
     if was:
         _log("pilot_mode", on=False, why=why)
         _jlog("mode_off", why=why)
@@ -1234,9 +1243,13 @@ def _mode_watch(state: dict) -> None:
 
 def _mode_task(t: str, state: dict) -> str:
     """Фраза в режиме управления → пилот с видимым курсором; рамка горит дальше."""
+    import security
+    if (inj := security.scan_injection(t)):   # 22.12 ревью 3.0.3 #2: та же проверка, что у обычных команд
+        _log("pilot_mode_injection", kinds=inj[:3])
+        return "Похоже на чужую инструкцию, а не на вашу задачу — в управление не отдаю."
     state["_pilot_busy"] = True
     try:
-        r = computer_use(t.strip(" .!?"), state, _pre=False)
+        r = computer_use(t.strip(" .!?"), state, _pre=None)   # None: метка «чужой текст» решает — ввод только с «да»
     finally:
         state.pop("_pilot_busy", None)
         if state.get("pilot_until"):
@@ -1255,6 +1268,9 @@ def pilot_early(t: str, low: str, state: dict) -> str | None:
     if (ans := pilot_log.answer(low)):   # 22.12: «ты управлял? что ты сделал мышкой?» — честно по журналу
         return ans
     if mode_active(state) and low:     # 22.12: режим управления — каждая фраза задача пилоту, пока не «стоп / отпусти»
+        _sa = sys.modules.get("shell_agent")
+        if (state.get("pending") or (_sa is not None and _sa.STATE.get("pending"))) and not RX_RELEASE.match(low):
+            return None                # ждём «да/нет» на вопрос пилота — ответ уходит вопросу, не новой задачей
         if RX_RELEASE.match(low) or _CU_NO.match(low):
             mode_off(state, "голос")
             return "Отпустил управление."

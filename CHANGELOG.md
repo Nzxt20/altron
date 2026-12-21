@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.0.4 — 2026-12-22
+
+Security fixes for the “take control” mode.
+
+- **No stale “yes”.** Leaving control mode (“stop”, “let go”, 60 s of silence) cancels any open yes/no question, and while Altron waits for your yes/no in control mode, the answer goes to that question — not to a new task.
+- **Control mode checks for external text.** A task in control mode goes through the same injection check as normal commands; text that looks like someone else's instruction is refused, and the “external text” mark again decides whether your “yes” is needed.
+
+## 3.0.4 — по‑русски
+
+- **Без старого «да»:** выход из режима управления («стоп», «отпусти», 60 с тишины) снимает открытый вопрос «да/нет»; пока пилот ждёт ответа, «да/нет» уходит этому вопросу, а не новой задаче.
+- **Проверка чужого текста:** задача в режиме управления проходит ту же проверку, что обычные команды — похожее на чужую инструкцию не выполняется, метка «чужой текст» снова решает, нужно ли ваше «да».
+
 ## 3.0.3 — 2026-12-22
 
 - **“Take control” mode, finished.** A glowing frame around the screen, “Controlling Mac” in the notch, the cursor glides

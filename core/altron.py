@@ -2266,7 +2266,8 @@ def handle(text: str, fallback=None) -> str | None:
         try:   # 22.12 v3.0.1: один раз на версию — «Кстати, вышло обновление… Установить?»
             import update_check as _upd
             import security as _sec
-            _nudge = None if _sec.is_tainted() else _upd.voice_nudge()
+            _busy = _sec.is_tainted() or getattr(__import__("shell_agent"), "STATE", {}).get("pending")
+            _nudge = None if _busy else _upd.voice_nudge()
             if _nudge:
                 r = r.rstrip() + " " + _nudge
         except Exception as e:  # noqa: BLE001
@@ -2516,7 +2517,8 @@ def _handle(text: str, fallback=None) -> str | None:
     try:   # 22.12 v3.0.1: «да/нет» на «вышло обновление, установить?» и «обнови себя» (core/update_check.py)
         import update_check as _upd
         import security as _sec
-        if not STATE.get("_routing") and not STATE.get("_agent") and not _sec.is_tainted():   # не из чужого текста/агента
+        _other_q = STATE.get("pending") or getattr(__import__("shell_agent"), "STATE", {}).get("pending")   # «да» — тому вопросу
+        if not STATE.get("_routing") and not STATE.get("_agent") and not _sec.is_tainted() and not _other_q:   # не из чужого текста/агента
             _ur = _upd.reply(t)
             if _ur:
                 return _ur

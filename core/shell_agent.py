@@ -386,6 +386,19 @@ def zone_ok(cmd: str, cwd: str) -> bool:
     return True
 
 
+TOUCH_WORDS = {"ru": ("Альтрон хочет удалить", "Не удалять"), "uz": ("Altron o‘chirmoqchi", "O‘chirmaslik"),
+               "en": ("Altron wants to delete", "Don’t delete")}
+
+
+def touch_words() -> tuple[str, str]:
+    """Окно Touch ID — на языке Альтрона (owner.language), а не зашито по-русски."""
+    try:
+        import owner
+        return TOUCH_WORDS.get(owner.language()[:2], TOUCH_WORDS["ru"])
+    except Exception:  # noqa: BLE001
+        return TOUCH_WORDS["ru"]
+
+
 def touch_ok(reason: str) -> tuple[bool, str]:
     """Окно Touch ID «Альтрон хочет удалить: …». Пароль Мака не принимается. (принято, почему нет)."""
     if os.environ.get("ALTRON_SELFTEST") and not os.environ.get("ALTRON_TOUCH_TEST"):
@@ -393,7 +406,8 @@ def touch_ok(reason: str) -> tuple[bool, str]:
     if not TOUCH_BIN.exists():
         return False, "помощник Touch ID не собран (bin/altron-touchid)"
     try:
-        r = subprocess.run([str(TOUCH_BIN), f"Альтрон хочет удалить: {reason}"[:200]], capture_output=True, text=True, timeout=75)
+        why, cancel = touch_words()
+        r = subprocess.run([str(TOUCH_BIN), f"{why}: {reason}"[:200], cancel], capture_output=True, text=True, timeout=75)
     except subprocess.TimeoutExpired:
         return False, "время вышло"
     if r.returncode == 0:

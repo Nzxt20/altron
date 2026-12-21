@@ -313,7 +313,9 @@ def _computer_use(task: str, state: dict | None = None, hist: list | None = None
                 import mac_fast
                 mac_fast.status("пробую иначе: смотрю на экран")
                 _log("pilot_escalate", task=task[:160], why=(r or "")[:80])
-                return cu_claude.run(task, state, hist, len(hist))
+                import security
+                return cu_claude.run(task, state, hist, len(hist),   # ревью: та же метка «чужой текст» и проверка
+                                     pre=security.is_tainted() if _pre is None else bool(_pre))
         return r
     finally:
         if mode_active(state):       # 22.12: режим управления — рамка горит, пока не «отпусти»
@@ -426,7 +428,7 @@ def _cu_loop(task: str, state: dict | None = None, hist: list | None = None, ste
                 def go(m=m, rest=rest):
                     _click_mark(m)
                     hist.append(f"нажал «{m['label']}»")
-                    return f"Нажал «{m['label'][:30]}». " + computer_use(task, state, hist, rest, False)
+                    return f"Нажал «{m['label'][:30]}». " + computer_use(task, state, hist, rest, pre)   # ревью: «да» — только на этот шаг
                 return guard.ask(state, f"нажать «{m['label'][:40]}» в {app}", go, risk="high")
             _click_mark(m)
             desc = f"нажал «{m['label'][:30]}»"
@@ -442,7 +444,7 @@ def _cu_loop(task: str, state: dict | None = None, hist: list | None = None, ste
                 def go_t(txt=txt, rest=rest):
                     mac_ui.type_text(txt)
                     hist.append(f"ввёл «{txt[:20]}»")
-                    return f"Ввёл «{txt[:20]}». " + computer_use(task, state, hist, rest, False)
+                    return f"Ввёл «{txt[:20]}». " + computer_use(task, state, hist, rest, pre)   # ревью: «да» — только на этот шаг
                 return guard.ask(state, f"напечатать «{txt[:40]}» в {app}", go_t, risk="high")
             mac_ui.type_text(txt)
             desc = f"ввёл «{txt[:20]}»"
@@ -454,7 +456,7 @@ def _cu_loop(task: str, state: dict | None = None, hist: list | None = None, ste
                 def go_k(k=k, c=c, rest=rest):
                     mac_ui.press(k, cmd=c)
                     hist.append(f"клавиша {k}")
-                    return f"Нажал {k}. " + computer_use(task, state, hist, rest, False)
+                    return f"Нажал {k}. " + computer_use(task, state, hist, rest, pre)   # ревью: «да» — только на этот шаг
                 return guard.ask(state, f"нажать {'⌘' if c else ''}{k} в {app}", go_k, risk="high")
             mac_ui.press(k, cmd=c)
             desc = f"клавиша {k}"
@@ -1265,6 +1267,8 @@ def pilot_early(t: str, low: str, state: dict) -> str | None:
     Голое «бери управление» → «Что сделать?», и следующая фраза (до 2 мин) — задача для мыши."""
     low = _PFX.sub("", low.strip(" .!?"))
     import pilot_log
+    if pilot_log.asks(low) and getattr(A._TLS, "public", False):   # ревью 3.0.4: группа/посторонние — журнал не отдаём
+        return "Это личное — расскажу только хозяину."
     if (ans := pilot_log.answer(low)):   # 22.12: «ты управлял? что ты сделал мышкой?» — честно по журналу
         return ans
     if mode_active(state) and low:     # 22.12: режим управления — каждая фраза задача пилоту, пока не «стоп / отпусти»

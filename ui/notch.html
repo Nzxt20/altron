@@ -32,13 +32,14 @@ body{font-family:var(--a-font);-webkit-font-smoothing:antialiased;color:var(--a-
 <svg id="mut" viewBox="0 0 24 24" fill="none" stroke="#858B98" stroke-width="2" stroke-linecap="round" aria-label="Микрофон выключен"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 11.6 5.3M12 18v3M4 3l16 18"/></svg>
 <button id="stop" type="button" aria-label="Остановить" title="Остановить (Esc)"><i></i></button>
 <script src="altron-motion.js"></script>
+<script src="notch-lang.js"></script>
 <script>
 (() => {
 const $ = s => document.querySelector(s), bg = $('#bg'), g = bg.getContext('2d'), nv = $('#nv'), stEl = $('#st'), stop = $('#stop'), key = $('#key'), mut = $('#mut');
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const say = m => { try { webkit.messageHandlers.notch.postMessage(m); } catch (e) {} };
-// V3: подписи на языке системы (RU / UZ / EN)
-const LANG = (navigator.language || 'ru').slice(0, 2);
+// подписи на языке Альтрона (ui/notch-lang.js пишет core/owner.write_ui_lang), иначе системы
+const LANG = (window.ALTRON_LANG || navigator.language || 'ru').slice(0, 2);
 const LABELS = {
   ru: {listen: 'Слушаю…', think: 'Думаю…', speak: 'Говорю…', act: 'Делаю…', done: 'Готово', error: 'Не получилось', stop: 'Остановить', mute: 'Слух выключен'},
   uz: {listen: 'Tinglayapman…', think: 'O‘ylayapman…', speak: 'Gapiryapman…', act: 'Bajaryapman…', done: 'Tayyor', error: 'Bo‘lmadi', stop: 'To‘xtatish', mute: 'Eshitish o‘chiq'},

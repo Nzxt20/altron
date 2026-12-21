@@ -2052,7 +2052,7 @@ def build_messages(text: str, history: list[dict] | None = None, agent: dict | N
             context += "\n\nИз прошлых разговоров:\n" + "\n".join(past)
     try:   # 22.12 hub: мозг знает, что пилот делал мышью/клавиатурой (раньше «нет, только словами», хотя управлял)
         import pilot_log
-        if pilot_log.asks(text) or pilot_log.lines():
+        if pilot_log.asks(text):        # ревью 3.0.4: журнал — только на вопрос о действиях, не в каждый ответ
             context = pilot_log.brain_block() + ("\n\n" + context if context else "")
     except Exception:  # noqa: BLE001
         pass

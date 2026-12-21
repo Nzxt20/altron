@@ -46,7 +46,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict>
   <key>CFBundleName</key><string>Altron</string>
   <key>CFBundleDisplayName</key><string>Altron Chat</string>
-  <key>CFBundleIdentifier</key><string>uz.My Shop.altron.chat</string>
+  <key>CFBundleIdentifier</key><string>app.altron.chat</string>
   <key>CFBundleExecutable</key><string>AltronChat</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>

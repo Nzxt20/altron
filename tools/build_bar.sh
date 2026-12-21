@@ -23,7 +23,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict>
   <key>CFBundleName</key><string>Altron Bar</string>
   <key>CFBundleDisplayName</key><string>Altron Bar</string>
-  <key>CFBundleIdentifier</key><string>uz.My Shop.altron.bar</string>
+  <key>CFBundleIdentifier</key><string>app.altron.bar</string>
   <key>CFBundleExecutable</key><string>AltronBar</string>
   <key>CFBundleIconFile</key><string>AltronBar</string>
   <key>CFBundlePackageType</key><string>APPL</string>

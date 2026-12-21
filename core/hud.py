@@ -452,6 +452,7 @@ def main() -> None:  # noqa: C901
     # красные нейроны на «губе» под ней. Работа — чёлка пружиной раздвигается: нейроны слева, состояние справа,
     # ответ выезжает вниз. Фон в чёлке всегда чёрный (в любой теме).
     NEW, NLIP, NWW, NWH, NCHAT = 86.0, 9.0, 560.0, 190.0, 34.0
+    VNW = 186.0                                            # 22.12: ширина виртуальной чёлки (как у MacBook Pro 14")
 
     def ngeo() -> tuple:
         """(центр x окна, ширина чёлки, высота чёлки, полуширина фигуры, низ фигуры) в точках окна (от левого верха)."""
@@ -675,13 +676,17 @@ def main() -> None:  # noqa: C901
             s0 = K.NSScreen.screens()[0]
             nh = float(s0.safeAreaInsets().top)
             lft, rgt = s0.auxiliaryTopLeftArea(), s0.auxiliaryTopRightArea()
-            if nh <= 0 or lft is None or rgt is None or lft.size.width <= 0 or rgt.size.width <= 0:
-                return None
-            x0, x1 = lft.origin.x + lft.size.width, rgt.origin.x
             f = s0.frame()
-            if x1 - x0 < 40:
-                return None
-            return ((x0 + x1) / 2, f.origin.y + f.size.height, x1 - x0, nh)
+            if nh > 0 and lft is not None and rgt is not None and lft.size.width > 0 and rgt.size.width > 0:
+                x0, x1 = lft.origin.x + lft.size.width, rgt.origin.x
+                if x1 - x0 >= 40:
+                    return ((x0 + x1) / 2, f.origin.y + f.size.height, x1 - x0, nh)
+            # 22.12 (хозяин): Mac без выреза (Mac mini, внешний монитор) — виртуальная чёлка по центру строки меню,
+            # та же пилюля-зона, что на MacBook. Размер совпадает с Altron Mini (mini/main.swift notchGeo).
+            mb = f.origin.y + f.size.height - (s0.visibleFrame().origin.y + s0.visibleFrame().size.height)
+            if not 18 <= mb <= 44:
+                mb = float(K.NSStatusBar.systemStatusBar().thickness()) or 24.0
+            return (f.origin.x + f.size.width / 2, f.origin.y + f.size.height, VNW, round(mb))
         except Exception:  # noqa: BLE001
             return None
 

@@ -565,9 +565,15 @@ final class NotchCtl: NSObject, WKScriptMessageHandler {
 
     /// вырез на главном экране (со строкой меню): центр, верх, ширина, высота — или nil
     func notchGeo() -> Geo? {
-        guard let s = NSScreen.screens.first, s.safeAreaInsets.top > 0,
-              let l = s.auxiliaryTopLeftArea, let r = s.auxiliaryTopRightArea, r.minX - l.maxX > 40 else { return nil }
-        return Geo(cx: (l.maxX + r.minX) / 2, top: s.frame.maxY, nw: r.minX - l.maxX, nh: s.safeAreaInsets.top)
+        guard let s = NSScreen.screens.first else { return nil }
+        if s.safeAreaInsets.top > 0, let l = s.auxiliaryTopLeftArea, let r = s.auxiliaryTopRightArea, r.minX - l.maxX > 40 {
+            return Geo(cx: (l.maxX + r.minX) / 2, top: s.frame.maxY, nw: r.minX - l.maxX, nh: s.safeAreaInsets.top)
+        }
+        // 22.12 (хозяин): Mac без выреза (Mac mini, внешний монитор) — виртуальная чёрная чёлка по центру строки меню.
+        // Размер совпадает с core/hud.py notch_geo (VNW = 186, высота — строка меню).
+        var mb = s.frame.maxY - s.visibleFrame.maxY
+        if mb < 18 || mb > 44 { mb = NSStatusBar.system.thickness > 0 ? NSStatusBar.system.thickness : 24 }
+        return Geo(cx: s.frame.midX, top: s.frame.maxY, nw: 186, nh: mb.rounded())
     }
     func layout() {
         geo = notchGeo()

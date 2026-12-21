@@ -172,8 +172,11 @@ def _key(combo: str, repeat: int = 1) -> None:
 
 
 # ---------- безопасность ----------
-def check(name: str, inp: dict, typed: bool, spot: bool = False) -> str | None:
+def check(name: str, inp: dict, typed: bool, spot: bool = False, pre: bool = False) -> str | None:
     """None — можно; иначе причина остановиться и спросить «да»/отказать. Только по правилам, не по модели."""
+    if pre and name in ("type", "key"):   # ревью: был чужой текст (экран/файл/сеть) — каждый ввод и клавиша только с «да»
+        return "ask:" + (f"напечатать «{str(inp.get('text', ''))[:40]}»" if name == "type" else f"нажать {inp.get('text', '')}") + \
+            " (до этого был чужой текст)"
     import mac_plus
     import screen
     if name in ("left_click", "double_click", "triple_click", "right_click", "middle_click"):
@@ -269,12 +272,12 @@ STEP_SAY = {"left_click": "нажимаю", "double_click": "нажимаю дв
             "wait": "жду…"}
 
 
-def run(task: str, state: dict | None = None, hist: list | None = None, step0: int = 0) -> str:
+def run(task: str, state: dict | None = None, hist: list | None = None, step0: int = 0, pre: bool = False) -> str:
     """Задача целиком. Ответ — итог по-русски. Чёлка в конце — всегда «idle» (21.12: висела «шаг 5: wait»)."""
     if DRY:
         return "Claude computer use (тест)."
     try:
-        return _run(task, state, hist, step0)
+        return _run(task, state, hist, step0, pre)
     finally:
         try:
             import hud
@@ -283,7 +286,7 @@ def run(task: str, state: dict | None = None, hist: list | None = None, step0: i
             pass
 
 
-def _run(task: str, state: dict | None = None, hist: list | None = None, step0: int = 0) -> str:
+def _run(task: str, state: dict | None = None, hist: list | None = None, step0: int = 0, pre: bool = False) -> str:
     import guard
     import mac_hands
     import mac_fast
@@ -323,7 +326,7 @@ def _run(task: str, state: dict | None = None, hist: list | None = None, step0: 
                 return mac_hands.HALT
             if A.cancelled():
                 return "Остановлено."
-            why = check(name, inp, typed, spot)
+            why = check(name, inp, typed, spot, pre)
             if why and why.startswith("no:"):
                 return why[3:]
             if why:
@@ -331,7 +334,7 @@ def _run(task: str, state: dict | None = None, hist: list | None = None, step0: 
 
                 def go(name=name, inp=inp):
                     do(name, inp)
-                    return f"Сделал: {what}. " + run(task, state, (hist or []) + [what], n + 1)
+                    return f"Сделал: {what}. " + run(task, state, (hist or []) + [what], n + 1, pre)   # «да» — на один шаг
                 return guard.ask(state, what, go, risk="high")
             n += 1
             if name != "screenshot":

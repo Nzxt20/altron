@@ -4,14 +4,18 @@ set -e
 cd "$(dirname "$0")"
 APP="$HOME/Applications/Altron Mini.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-swiftc -O -o "$APP/Contents/MacOS/AltronMini" main.swift -framework Cocoa -framework WebKit -framework Carbon
+# 3.0.5: путь к папке Альтрона — тот, откуда собираем (в публичной копии в исходнике стоит заглушка)
+ROOTDIR="$(cd .. && pwd -P)"; SRC="$(mktemp -d)/main.swift"
+sed "s|^let ROOT = \".*\"|let ROOT = \"$ROOTDIR\"|" main.swift > "$SRC"
+grep -q "^let ROOT = \"$ROOTDIR\"" "$SRC" || { echo "build.sh: не подставился ROOT"; exit 1; }
+swiftc -O -o "$APP/Contents/MacOS/AltronMini" "$SRC" -framework Cocoa -framework WebKit -framework Carbon
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleName</key><string>Altron Mini</string>
   <key>CFBundleDisplayName</key><string>Altron Mini</string>
-  <key>CFBundleIdentifier</key><string>uz.My Shop.altron.mini</string>
+  <key>CFBundleIdentifier</key><string>app.altron.mini</string>
   <key>CFBundleExecutable</key><string>AltronMini</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
@@ -23,5 +27,5 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 VER="$(cat "$(cd "$(dirname "$0")/.." && pwd)"/VERSION 2>/dev/null || echo 1.0)"; /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VER" -c "Add :CFBundleVersion string $VER" "$APP/Contents/Info.plist" 2>/dev/null || true
 # V3: постоянное правило подписи (по идентификатору, а не по хешу) — macOS помнит разрешение на диск между сборками
-codesign --force -s - -r='designated => identifier "uz.My Shop.altron.mini"' "$APP" >/dev/null 2>&1 || codesign --force -s - "$APP" >/dev/null 2>&1 || true
+codesign --force -s - -r='designated => identifier "app.altron.mini"' "$APP" >/dev/null 2>&1 || codesign --force -s - "$APP" >/dev/null 2>&1 || true
 du -sh "$APP"

@@ -95,6 +95,19 @@ def language() -> str:
     return _s("language", "ru")
 
 
+def write_ui_lang() -> str:
+    """Чёлка (ui/notch.html) подписывает «Думаю…/Готово» на языке Альтрона, не системы: ui/notch-lang.js."""
+    lang = (language() or "ru")[:2]
+    p = Path(__file__).resolve().parent.parent / "ui" / "notch-lang.js"
+    txt = f'window.ALTRON_LANG = "{lang if lang.isalpha() else "ru"}";\n'
+    try:
+        if not p.exists() or p.read_text(encoding="utf-8") != txt:
+            p.write_text(txt, encoding="utf-8")
+    except OSError:
+        pass
+    return lang
+
+
 LANG_NAMES = {"ru": "русский", "uz": "узбекский", "en": "английский", "kk": "казахский", "tr": "турецкий", "ky": "киргизский",
               "tg": "таджикский", "az": "азербайджанский", "uk": "украинский", "de": "немецкий"}
 

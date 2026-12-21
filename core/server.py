@@ -1697,6 +1697,10 @@ if __name__ == "__main__":
                 except Exception:  # noqa: BLE001
                     pass
     threading.Thread(target=_stop_watch, daemon=True, name="stop-watch").start()
+    try:
+        __import__("owner").write_ui_lang()   # чёлка — на языке Альтрона
+    except Exception:  # noqa: BLE001
+        pass
     threading.Thread(target=__import__("hud").step_watch, daemon=True, name="hud-step-watch").start()   # 21.12: шаг пилота не висит
     threading.Thread(target=warm_brain, daemon=True).start()
     threading.Thread(target=__import__("update_check").loop, daemon=True, name="update-check").start()   # 22.12 v3.0.1

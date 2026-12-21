@@ -101,8 +101,12 @@ if [ -n "$CLT" ]; then
   swiftc -O core/aec/aec.swift -o core/aec/aec 2>/dev/null && say "  эхоподавление: ok" || say "  эхоподавление: пропущено"
   clang -fobjc-arc -framework Foundation -F/System/Library/PrivateFrameworks -framework CoreBrightness \
     core/kbd/kbd.m -o core/kbd/kbd 2>/dev/null && say "  подсветка клавиатуры: ok" || say "  подсветка клавиатуры: пропущено"
+  # чёлка-пилюля и мини-чат в строке меню — приложение ~/Applications/Altron Mini.app (mini/main.swift)
+  if /bin/sh mini/build.sh >> logs/install-mini.log 2>&1; then say "  чёлка и пилюля (Altron Mini.app): ok"
+  else say "  Altron Mini.app не собрался — смотрите logs/install-mini.log"; fi
 else
-  say "  нет Command Line Tools — пропущено, Альтрон работает и без них (эхоподавление: xcode-select --install)"
+  say "  нет Command Line Tools — пропущено: эхоподавление и ЧЁЛКА С ПИЛЮЛЕЙ (Altron Mini.app)."
+  say "  Поставьте их одной командой: xcode-select --install — и запустите ./install.sh ещё раз."
 fi
 
 # ---------- 6. Модели слуха (распознавание речи на этом Mac, ~2 ГБ один раз) ----------
@@ -219,6 +223,11 @@ EOF
   i=0; while [ $i -lt 90 ] && ! /usr/bin/curl -s -m 2 -o /dev/null "$URL/api/status"; do sleep 1; i=$((i+1)); done
   if /usr/bin/curl -s -m 2 -o /dev/null "$URL/api/status"; then
     say "  окно чата работает: $URL"
+    MINI="$HOME/Applications/Altron Mini.app"
+    if [ -d "$MINI" ]; then
+      pkill -f "Altron Mini.app/Contents/MacOS" 2>/dev/null || true
+      sleep 1; open -g -a "$MINI" && say "  чёлка и пилюля: запущены (наверху экрана, по центру)"
+    fi
     [ -n "$ALTRON_NO_OPEN" ] || open "$URL"
     say "  слух включён 24/7. macOS спросит доступ к микрофону для «Альтрон» — нажмите «Разрешить»."
   else

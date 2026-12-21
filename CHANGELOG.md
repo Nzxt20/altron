@@ -1,5 +1,27 @@
 # Changelog
 
+## 3.0.5 — 2026-12-22
+
+**The notch pill now reaches GitHub installs.**
+
+- **Altron Mini.app is built and started by the installer.** Before, installs from GitHub never got the notch app — only the old small chat in the top‑left corner. The installer now builds `~/Applications/Altron Mini.app` (needs Command Line Tools; if they are missing it says so: `xcode-select --install`, then run `./install.sh` again).
+- **Updates keep it current.** After an update Altron rebuilds Altron Mini.app and restarts it. If you update from 3.0.4 or older, the new version builds the app on its first start.
+- **Virtual notch on Macs without one** (Mac mini, iMac, external display): the same pill sits at the top centre of the menu bar.
+- **The old corner chat hides** while Altron Mini shows the notch.
+- **Fixed:** the app's bundle id in the public build (`app.altron.mini`), and Altron Mini now finds the Altron folder it was built from.
+- **Security:** the pilot journal reaches the brain only as data, is scrubbed of secrets, private to you (0600) and never shown in group chats; in control mode every typed text or key of a task from external text needs your “yes”.
+
+> On 3.0.4 or older? Update as usual (“Altron, update yourself”) or run `cd ~/Altron && git pull && ./install.sh`.
+
+## 3.0.5 — по‑русски
+
+- **Чёлка и пилюля теперь и у установивших с GitHub:** установщик собирает и запускает `~/Applications/Altron Mini.app` (нужны Command Line Tools; нет — подскажет `xcode-select --install`).
+- **Обновление держит её свежей:** после обновления Альтрон пересобирает Altron Mini.app; при переходе со старой версии новая соберёт приложение при первом запуске.
+- **Виртуальная чёлка на Маках без чёлки** (Mac mini, iMac, внешний монитор) — та же пилюля сверху по центру.
+- **Старый угловой чат прячется**, когда чёлку показывает Altron Mini.
+- **Исправлено:** идентификатор приложения в публичной сборке (`app.altron.mini`); Altron Mini находит папку Альтрона, из которой собран.
+- **Безопасность:** журнал пилота идёт в мозг только как данные, без секретов, доступен только вам (0600) и не показывается в группах; в режиме управления каждый ввод по задаче из чужого текста ждёт вашего «да».
+
 ## 3.0.4 — 2026-12-22
 
 Security fixes for the “take control” mode.

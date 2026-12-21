@@ -210,8 +210,38 @@ def check(force: bool = False, fetch=None, notify=None) -> dict:
     return status()
 
 
+MINI_APP = Path.home() / "Applications" / "Altron Mini.app"
+
+
+def ensure_mini() -> str:
+    """3.0.5: чёлка и пилюля — Altron Mini.app. Нет приложения или оно старше VERSION → собрать и запустить.
+    Нужен после обновления со старой версии (её установщик Mini не собирал). Исходную копию не трогаем."""
+    if dev_copy() or not (ROOT / "mini" / "build.sh").exists():
+        return "skip"
+    try:
+        import plistlib
+        have = plistlib.loads((MINI_APP / "Contents" / "Info.plist").read_bytes()).get("CFBundleShortVersionString", "")
+    except Exception:  # noqa: BLE001
+        have = ""
+    if have and _vt(have) >= _vt(current()):
+        return "ok"
+    if not shutil.which("swiftc"):
+        _notify("Для чёлки и пилюли Альтрона нужны Command Line Tools: в Терминале xcode-select --install")
+        return "no-swiftc"
+    if _run(["/bin/sh", "mini/build.sh"], 600).returncode != 0:
+        return "build-failed"
+    subprocess.run(["pkill", "-f", "Altron Mini.app/Contents/MacOS"], capture_output=True)
+    time.sleep(1)
+    subprocess.Popen(["open", "-g", "-a", str(MINI_APP)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return "built"
+
+
 def loop() -> None:
-    """Фон сервера: через минуту после запуска и дальше раз в 12 ч."""
+    """Фон сервера: чёлка (Altron Mini.app) на месте; через минуту — проверка, дальше раз в 12 ч."""
+    try:
+        ensure_mini()
+    except Exception:  # noqa: BLE001
+        pass
     time.sleep(60)
     while True:
         try:
@@ -357,11 +387,26 @@ def install(a: dict, restart: bool = True) -> bool:
         r = _run([py, "core/selftest.py", "--fast"], 900)
         if r.returncode:
             raise RuntimeError("самопроверка не прошла: " + (r.stdout or r.stderr)[-200:])
-        st = _load(); st["result"] = {"ok": True, "from": old, "to": current(), "t": time.time()}; _save(st)
+        # 22.12: пересобрать пилюлю и чёлку (Altron Bar / Altron Mini) — не обязательно, ошибка не откатывает обновление
+        try:
+            _run(["/bin/sh", "tools/build_apps.sh"], 600)
+            if restart:
+                mini = Path.home() / "Applications" / "Altron Mini.app"   # новая сборка чёлки — перезапустить
+                if mini.exists():
+                    subprocess.Popen(["/bin/sh", "-c", "pkill -f 'Altron Mini.app/Contents/MacOS'; sleep 1; open -g \"$0\"", str(mini)],
+                                     start_new_session=True)
+        except Exception:  # noqa: BLE001
+            pass
+        mini = ""
+        if (ROOT / "mini" / "build.sh").exists() and shutil.which("swiftc"):   # 3.0.5: чёлка/пилюля — пересобрать Altron Mini.app
+            mini = "ok" if _run(["/bin/sh", "mini/build.sh"], 600).returncode == 0 else "не собрался"
+        st = _load(); st["result"] = {"ok": True, "from": old, "to": current(), "t": time.time(), "mini": mini}; _save(st)
         _notify(f"Альтрон обновлён до {short(current())}. Перезапускаюсь.")
         if restart:   # служба altron.sh --service поднимет процессы заново
+            relaunch = ("; pkill -f 'Altron Mini.app/Contents/MacOS'; sleep 1; open -g -a \"$HOME/Applications/Altron Mini.app\""
+                        if mini == "ok" else "")
             subprocess.Popen(["/bin/sh", "-c", f"sleep 3; pkill -TERM -f '{py} -u core/listen.py'; "
-                              f"pkill -TERM -f '{py} -u core/server.py'"], start_new_session=True)
+                              f"pkill -TERM -f '{py} -u core/server.py'" + relaunch], start_new_session=True)
         return True
     except Exception as e:  # noqa: BLE001 — откат
         try:

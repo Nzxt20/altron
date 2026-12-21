@@ -53,8 +53,8 @@ def stranger(audio: np.ndarray, barge: bool = False) -> bool:
     return True
 
 
-OK_SHORT = re.compile(r"^(да|нет|ага|угу|давай|ещё|еще|подробнее|дальше|продолжай|понятно|спасибо|ладно|"
-                      r"ha|yo'q|xo'p|rahmat|davom et)\W*$", re.I)
+OK_SHORT = re.compile(r"^(да|нет|ага|угу|давай|ещё|еще|подробнее|дальше|продолжай|понятно|спасибо|ладно|спи|spi|uxla|"
+                      r"ha|xa|ха|ҳа|ok|ок|yo'q|xo'p|rahmat|davom et)\W*$", re.I)
 
 
 def plausible(r: dict, ears, lang: str | None) -> str:
@@ -64,18 +64,24 @@ def plausible(r: dict, ears, lang: str | None) -> str:
     words = re.findall(r"\w+", heard.lower())
     if not words:
         return "пусто"
-    if r.get("nsp", 0) > 0.5 or r.get("lp", 0) < CFG.get("follow_min_lp", -0.85):
-        return f"неуверенно lp={r.get('lp')} nsp={r.get('nsp')}"
     # хвост эха сразу после своей речи — только без эхоподавления (с ним эха нет, а защита съедала
     # быстрые ответы хозяина: «Слушаешь меня?» сразу после «дзинь»)
     if not VO.AEC.alive and VO.ECHO.played_until() and \
             ears.t_start < VO.ECHO.played_until() + CFG.get("echo_guard", 0.8):
         return "сразу после своей речи"
+    try:   # 21.12: «Да, выполняй.» на вопрос «Выполнить? да / нет» — ответ хозяина, а не эхо вопроса;
+        import shell_agent as _SA   # hub: и короткое «да»/«ҳа» с низкой уверенностью Whisper (не тишина: nsp ≤ 0.5)
+        if (_SA.STATE.get("pending") or A.STATE.get("pending")) and _SA.answer(heard) and r.get("nsp", 0) <= 0.5:
+            return ""
+    except Exception:  # noqa: BLE001
+        pass
+    if r.get("nsp", 0) > 0.5 or r.get("lp", 0) < CFG.get("follow_min_lp", -0.85):
+        return f"неуверенно lp={r.get('lp')} nsp={r.get('nsp')}"
     if not re.search(r"[а-яё]", heard, re.I) and lang != "uz" and r["lang"] != "uz" and len(words) <= 2:
         return "одиночное слово не по-русски"
     import voice_asr
-    prompt_words = set(re.findall(r"\w+", voice_asr.PROMPT["ru"].lower()))
-    if all(w in prompt_words for w in words):      # «хозяин», «хозяин, Альтрон» — Whisper повторил подсказку
+    head = set(re.findall(r"\w+", (voice_asr._OWN + "Альтрон").lower()))   # audit2112 #15: только начало подсказки,
+    if all(w in head for w in words) or voice_asr.prompt_echo(heard):      # не бренды из словаря («YouTube Shorts»)
         return "эхо подсказки Whisper"
     echo = VO.ECHO.recent_words()
     if len(words) > 4 and sum(w in echo for w in words) / len(words) >= 0.6:
@@ -110,6 +116,8 @@ def fuzzy_stop(heard: str) -> bool:
 
 def is_stop(heard: str, echo_words: set[str]) -> bool:
     """Стоп-слово, которого Альтрон сам сейчас не произносил (иначе это эхо). Свой «стоп» = эхо."""
+    if not VO.ECHO.active(tail=3.0):   # audit #185: свой голос молчит >3 с — эха нет, «стоп» хозяина работает
+        echo_words = set()
     if any(w.lower() not in echo_words for w in STOP_WORDS.findall(heard)):
         return True
     return fuzzy_stop(heard) and not any(w in echo_words for w in re.findall(r"\w+", heard.lower()))

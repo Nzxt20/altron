@@ -35,11 +35,13 @@ def online(timeout: float = 1.0) -> bool:
 
 
 def is_offline() -> bool:
-    """Свежий флаг (сторож обновляет его каждые 5 с)."""
+    """Свежий флаг (сторож обновляет его каждые 5 с) или быстрый сторож этого процесса (21.12 opt: ≤1 с, TLS)."""
     try:
-        return time.time() - FLAG.stat().st_mtime < 30
+        if time.time() - FLAG.stat().st_mtime < 30:
+            return True
     except OSError:
-        return False
+        pass
+    return egress_down()
 
 
 def _model() -> str:
@@ -181,6 +183,152 @@ def start(log=print) -> None:
     if not online():
         FLAG.write_text(str(time.time()))
     threading.Thread(target=_loop, args=(log,), daemon=True, name="netwatch").start()
+
+
+# ---------- быстрый сторож _egress (21.12 opt, hub: «нет сети» — за ≤1 с, без ожидания таймаутов облака) ----------
+# Главный сторож (_loop) проверяет раз в 5 с с повтором 2,5 с — отказ сети он видит через 5–15 с, и всё это время голос
+# ждал таймауты Claude/Groq (журнал 21.12 00:35: «нет первого слова за 6,5 с», ответ через 16,7 с). Этот сторож живёт в
+# процессе голоса: каждые 0,2 с параллельно TCP к трём адресам по IP (без DNS — он сам виснет без сети) за 0,4 с
+# (обычное соединение ~0,1 с).
+# Две неудачи подряд (≤1 с, вторая проба сразу за первой) — «сети нет»; одна удача — сеть вернулась (облако снова первым, без перезапуска).
+EGRESS: dict = {"run": False, "up": True, "fails": 0, "changed": 0.0, "checked": 0.0}
+EGRESS_HOSTS = (("1.1.1.1", 443), ("8.8.8.8", 443), ("9.9.9.9", 443))
+_KICK = threading.Event()   # «проверь сейчас» — голос начал отвечать после тишины (сторож тогда спит до 2 с)
+
+
+def _egress_probe(timeout: float = 0.4, all_hosts: bool = True) -> bool:
+    """all_hosts=False — одно соединение к очередному адресу (сеть есть, бережём чужие серверы);
+    True — ко всем трём параллельно (подтвердить отказ)."""
+    import concurrent.futures as cf
+
+    def one(hp) -> bool:
+        try:
+            with socket.create_connection(hp, timeout=timeout):
+                return True
+        except socket.timeout:
+            EGRESS["slow"] = True      # 21.12 opt: таймаут — канал медленный/забит (загрузка), а не «сети нет»
+            return False
+        except OSError:
+            return False
+    EGRESS["slow"] = False
+    if not all_hosts:
+        EGRESS["rr"] = (EGRESS.get("rr", 0) + 1) % len(EGRESS_HOSTS)
+        return one(EGRESS_HOSTS[EGRESS["rr"]])
+    with cf.ThreadPoolExecutor(max_workers=len(EGRESS_HOSTS)) as ex:
+        futs = [ex.submit(one, hp) for hp in EGRESS_HOSTS]
+        for f in cf.as_completed(futs, timeout=timeout + 0.3):
+            try:
+                if f.result():
+                    return True
+            except Exception:  # noqa: BLE001
+                pass
+    return False
+
+
+def _egress_tick(log=None) -> None:
+    try:   # сеть есть и неудач не было — одно соединение; иначе — три адреса параллельно
+        # 21.12 opt (hub, «Бисмарк»): при загрузке 4,9 ГБ по точке доступа соединение за 0,4 с не успевало — сторож
+        # объявлял «сети нет» и через секунду «вернулась» (10:29, 6 раз за минуту). Повторная проба ждёт дольше (1,5 с).
+        ok = _egress_probe(timeout=0.4 if EGRESS["fails"] == 0 else 1.5,
+                           all_hosts=not (EGRESS["up"] and EGRESS["fails"] == 0))
+    except Exception:  # noqa: BLE001
+        ok = False
+    EGRESS["checked"] = time.time()
+    if ok:
+        if not EGRESS["up"] and log:
+            log("egress: сеть вернулась — облако снова первым")
+        if not EGRESS["up"]:
+            EGRESS["changed"] = time.time()
+        EGRESS.update(up=True, fails=0)
+        return
+    EGRESS["fails"] += 1
+    # отказ соединения (нет маршрута/адаптера) — 2 неудачи подряд, как было (≤1 с); только таймауты (забитый канал) — 3
+    if EGRESS["up"] and EGRESS["fails"] >= (3 if EGRESS.get("slow") else 2):
+        EGRESS.update(up=False, changed=time.time())
+        if log:
+            log("egress: сети нет — офлайн сразу, без ожидания облака")
+
+
+def start_egress(log=None, every: float = 0.2) -> None:
+    """Запустить быстрый сторож в этом процессе (один раз). В самопроверке и при ALTRON_NO_EGRESS (набор аудита
+    глушит сеть) — не стартует и офлайн не включает: состояние там только явной подменой EGRESS в тесте."""
+    if EGRESS["run"] or os.environ.get("ALTRON_SELFTEST") or os.environ.get("ALTRON_NO_EGRESS"):
+        return
+    EGRESS["run"], EGRESS["log"] = True, log
+
+    def loop() -> None:
+        while EGRESS["run"]:
+            t0 = time.time()
+            _egress_tick(log)
+            if tls_bad() and EGRESS["up"]:
+                tls_kick(log)   # TLS висело — проверяем раз в ~2 с, вернулось — облако снова первым
+            # первая неудача — сразу повтор, без паузы: «сети нет» за ≤1 с (пауза 0,2 + две пробы по 0,4 с)
+            if EGRESS["up"] and EGRESS["fails"] in (1, 2):
+                continue
+            try:   # часто — пока идёт разговор (слух трогает cache/live.flag), в тишине — раз в 2 с
+                talk = time.time() - (ROOT / "cache" / "live.flag").stat().st_mtime < 120
+            except OSError:
+                talk = False
+            _KICK.wait(max(0.05, (every if talk or not EGRESS["up"] else 2.0) - (time.time() - t0)))
+            _KICK.clear()
+    threading.Thread(target=loop, daemon=True, name="egress").start()
+
+
+# ---- TLS-проба (hub, ночь 21.12 00:35: TCP открывался, а TLS/чтение висели — TCP-сторож этого не видит) ----
+# Лёгкий HEAD на api.anthropic.com без ключа, таймаут 1,5 с; любой HTTP-ответ = связь есть. Не постоянно: только после
+# сбоя голосового запроса или когда первого слова нет 2 с (tls_kick). Не прошла — «сети нет» до следующей удачной пробы
+# (её делает быстрый сторож раз в ~2 с), но не дольше 60 с без подтверждения.
+TLS: dict = {"bad_until": 0.0, "last": 0.0, "busy": False}
+
+
+def _tls_probe(timeout: float = 1.5) -> bool:
+    try:
+        with httpx.Client(timeout=httpx.Timeout(timeout, connect=min(1.0, timeout))) as c:
+            c.head("https://api.anthropic.com/")
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _tls_run(log=None) -> None:
+    try:
+        ok = _tls_probe()
+        TLS["last"] = time.time()
+        if ok:
+            if TLS["bad_until"] and log:
+                log("egress: TLS снова отвечает — облако первым")
+            TLS["bad_until"] = 0.0
+        else:
+            if not TLS["bad_until"] and log:
+                log("egress: TCP есть, а TLS к облаку висит — офлайн сразу")
+            TLS["bad_until"] = time.time() + 60
+    finally:
+        TLS["busy"] = False
+
+
+def tls_kick(log=None) -> None:
+    """Проверить TLS в фоне (не чаще раза в 2 с; в самопроверке и при ALTRON_NO_EGRESS — ничего)."""
+    if os.environ.get("ALTRON_SELFTEST") or os.environ.get("ALTRON_NO_EGRESS"):
+        return
+    if TLS["busy"] or time.time() - TLS["last"] < 2:
+        return
+    TLS["busy"] = True
+    threading.Thread(target=_tls_run, args=(log or EGRESS.get("log"),), daemon=True, name="tls-probe").start()
+
+
+def tls_bad() -> bool:
+    return TLS["bad_until"] > time.time()
+
+
+def egress_kick() -> None:
+    """Разбудить сторож немедленной проверкой, если последняя была дольше 0,5 с назад (не ждёт результата)."""
+    if EGRESS["run"] and time.time() - EGRESS["checked"] > 0.5:
+        _KICK.set()
+
+
+def egress_down() -> bool:
+    """True — быстрый сторож запущен, свеж (≤4 с: в тишине он проверяет раз в 2 с) и видит, что сети нет."""
+    return bool(EGRESS["run"] and not EGRESS["up"] and time.time() - EGRESS["checked"] < 4) or tls_bad()
 
 
 if __name__ == "__main__":

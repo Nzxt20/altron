@@ -152,6 +152,10 @@ input[type=text]{flex:1;min-width:200px;height:40px;background:#151517;border:1p
 #xterm{flex:1;min-height:0;padding:4px 0 0 8px}
 #agentLog{flex:1;overflow-y:auto;padding:10px 14px;font:12.5px/1.55 var(--mono);color:#c9d1c9}
 #agentLog .a pre.term{margin:6px 0}
+#runX{flex:1;min-height:0;padding:4px 0 0 8px}
+.tbar .stop{color:#ff8a8a;border:1px solid rgba(255,107,107,.35);border-radius:6px;padding:3px 10px;display:inline-flex;align-items:center;gap:6px}
+.tbar .stop:hover{background:rgba(255,107,107,.12);color:#fff}
+.tbar .stop i{width:7px;height:7px;border-radius:2px;background:currentColor}
 .warn{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;background:rgba(232,160,92,.12);border-bottom:1px solid rgba(232,160,92,.35);font-size:13px;color:#f0c08f}
 .warn code{font:12.5px var(--mono);background:#1b1b1e;padding:2px 6px;border-radius:5px;color:#fff}
 .warn .btn{padding:4px 12px}
@@ -237,7 +241,7 @@ aside .status{display:none!important}
 .phead button svg{width:15px;height:15px}
 .list{padding:2px 8px 8px}
 .ptitle{gap:8px;padding:7px 8px;border-radius:9px;font-size:13.5px;color:#d0d0d5;transition:background .15s}
-.ptitle .arr{width:10px;font-size:15px;line-height:1;color:#5d5d63;text-align:center}
+.ptitle .arr{width:10px;font-size:15px;line-height:1;color:#8e8e93;text-align:center}
 .ptitle .ic{width:16px;height:16px;display:grid;place-items:center;color:#8b8b91;flex:none}
 .ptitle .ic svg{width:15px;height:15px}
 .proj.cur>.ptitle .ic{color:#ff6a5e}
@@ -249,7 +253,7 @@ aside .status{display:none!important}
 .pchats .item:hover{background:rgba(255,255,255,.04);color:#e4e4e8}
 .pchats .item.on{background:linear-gradient(90deg,rgba(255,50,40,.16),rgba(255,50,40,.02));color:#fff}
 .pchats .item.on::before{content:"";position:absolute;left:-9px;top:7px;bottom:7px;width:2px;border-radius:2px;background:#ff3b30;box-shadow:0 0 8px #ff3b30}
-.pchats .more,.pchats .none{font-size:12px;color:#66666c;padding:5px 10px}
+.pchats .more,.pchats .none{font-size:12px;color:#9a9aa2;padding:5px 10px}
 .pchats .more:hover{color:#d0d0d5}
 /* низ: карточка профиля, меню «Ещё» всплывает вверх */
 .nav.navx{position:relative;border-top:1px solid rgba(255,255,255,.06);padding:10px}
@@ -318,12 +322,12 @@ aside .status{display:none!important}
 <body>
 <div class="a-bg"><i></i><i></i><i></i><b class="vox"></b></div>
 <aside id="side">
-  <div class="brand"><canvas id="logo" width="52" height="52"></canvas><b>ALTRON</b><span class="badge">AI</span></div>
+  <div class="brand"><canvas id="logo" width="84" height="84"></canvas><b>ALTRON</b><span class="badge">AI</span></div>
   <button class="newchat" id="newChat" title="Новый чат в выбранной папке"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>Новый чат</button>
   <label class="sbox"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg><input type="text" class="search" id="search" placeholder="Поиск"></label>
   <div class="phead">Проекты <button id="openFolder" title="Добавить папку или репозиторий GitHub"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6M9 13h6"/></svg></button></div>
   <div class="list" id="chatList"></div>
-  <details class="nav navx"><summary><span class="ava" id="ownAva">А</span><span class="who2"><b id="ownName">Altron</b><small id="plan">Altron</small></span><svg class="gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></summary><div id="nav">
+  <details class="nav navx"><summary><span class="ava" id="ownAva">А</span><span class="who2"><b id="ownName">Altron</b><small id="plan" hidden>Altron</small></span><svg class="gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></summary><div id="nav">
     <button data-v="mem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>Память</button>
     <button data-v="know"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 5h11a3 3 0 0 1 3 3v12H7a3 3 0 0 1-3-3z"/><path d="M8 9h7M8 13h5"/></svg>Знания</button>
     <button data-v="learn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 4v12M6 10l6 6 6-6M4 20h16"/></svg>Учёба</button>
@@ -331,23 +335,22 @@ aside .status{display:none!important}
     <button data-v="log"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Журнал</button>
     <button data-v="set"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/></svg>Настройки</button>
   </div></details>
-  <div class="status" id="status">…</div>
 </aside>
 <main>
   <div class="top" id="top">
-    <button class="icon" id="toggle" title="Панель"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
+    <button class="icon" id="toggle" title="Панель" aria-label="Показать или скрыть панель"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
     <canvas id="mini" width="60" height="60"></canvas>
     <div class="ttl" id="ttl"></div>
     <span class="where" id="where" title="Папка проекта"></span>
     <button class="tbtn" id="termBtn" title="Терминал в папке проекта (Ctrl+`)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>Терминал</button>
-    <button class="tbtn" id="hearBtn" title="Слух Альтрона: слушает ли он «Альтрон…» через микрофон Mac"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Микрофон</span></button>
+    <button class="tbtn" id="hearBtn" title="Слух Альтрона: слушает ли он «Альтрон…» через микрофон Mac"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg><span>Слух</span></button>
     <a class="tbtn" href="/dashboard" target="_blank" title="Дашборд: состояние Альтрона и Mac"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 20V10M12 20V4M19 20v-7"/></svg>Дашборд</a>
     <button class="mode" id="modeBtn" title="Офлайн — думаю на этом Mac. Умный — облачные модели">Офлайн</button>
   </div>
   <section class="view on" id="chat">
     <div class="empty" id="empty">
       <canvas id="core" width="800" height="800"></canvas>
-      <div class="hudcap" id="hudcap">A · L · T · R · O · N &nbsp;—&nbsp; нейроядро активно</div><div class="learned" id="learned"></div>
+      <div class="hudcap" id="hudcap">&nbsp;</div><div class="learned" id="learned"></div>
       <h1 id="hello">Чем займёмся?</h1>
       <p>Я думаю на этом Mac. Ничего не уходит в интернет.</p>
       <div class="chips">
@@ -360,11 +363,11 @@ aside .status{display:none!important}
     <div class="scroll" id="scroll" hidden><div class="thread" id="thread"></div></div>
     <div class="composer">
       <div class="box">
-        <button class="icon mic" id="mic" title="Говорить (или удерживайте пробел)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+        <button class="icon mic" id="mic" title="Сказать фразу в чат (или удерживайте пробел)" aria-label="Сказать фразу в чат"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
         <textarea id="input" rows="1" placeholder="Напишите Альтрону…"></textarea>
-        <button class="icon voice" id="voiceBtn" title="Отвечать голосом"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 10v4h4l5 4V6L8 10zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/></svg></button>
-        <button class="send stopbtn" id="stop" title="Остановить (Esc)" hidden><svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button>
-        <button class="send" id="send" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+        <button class="icon voice" id="voiceBtn" title="Отвечать голосом" aria-label="Отвечать голосом"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 10v4h4l5 4V6L8 10zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/></svg></button>
+        <button class="send stopbtn" id="stop" title="Остановить (Esc)" aria-label="Остановить" hidden><svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button>
+        <button class="send" id="send" disabled title="Отправить (Enter)" aria-label="Отправить"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
       </div>
       <div class="hint"><select id="model" title="Модель"></select> · Альтрон учится на каждом разговоре и может ошибаться.</div>
     </div>
@@ -378,23 +381,30 @@ aside .status{display:none!important}
   <section class="view" id="rep"><div class="page"><h2>Отчёты</h2><div class="sub">Отчёты по MacBook и сводки.</div><div id="repList"></div></div></section>
   <section class="view" id="log"><div class="page"><h2>Журнал</h2><div class="sub">Что Альтрон делал сегодня.</div><div id="evList"></div></div></section>
   <section class="view" id="set"><div class="page"><h2>Настройки</h2><div class="sub">&nbsp;</div>
-    <div class="sw"><div>Умный режим<small>Облачные бесплатные модели через FreeLLMAPI. Текст уходит в интернет.</small></div><input type="checkbox" id="setSmart"></div>
-    <div class="sw"><div>Подсветка клавиатуры в такт голосу<small>Клавиатура MacBook мигает, когда Альтрон говорит.</small></div><input type="checkbox" id="setKbd" checked></div></div></section>
+    <div class="sw"><div>Умный режим<small>Облачные бесплатные модели через FreeLLMAPI. Текст уходит в интернет.</small></div><input type="checkbox" id="setSmart" aria-label="Умный режим"></div>
+    <div class="sw"><div>Язык интерфейса<small>Кнопки и подсказки. Ответы Альтрона — на языке вопроса.</small></div><select id="setLang" aria-label="Язык интерфейса" style="background:var(--panel,#1c1c1e);color:inherit;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font:inherit"><option value="">Как в системе</option><option value="ru">Русский</option><option value="uz">O‘zbekcha</option><option value="en">English</option></select></div>
+    <script>(() => { const s = document.getElementById('setLang'); s.value = localStorage.getItem('altron_lang') || ''; s.onchange = () => { s.value ? localStorage.setItem('altron_lang', s.value) : localStorage.removeItem('altron_lang'); location.reload(); }; })();</script>
+    <div class="sw"><div>Подсветка клавиатуры в такт голосу<small>Клавиатура MacBook мигает, когда Альтрон говорит.</small></div><input type="checkbox" id="setKbd" checked aria-label="Подсветка клавиатуры в такт голосу"></div>
+    <div class="sub" id="appVer" style="margin-top:32px;opacity:.45;font-size:12px">Altron</div>
+    <script>fetch('/api/version').then(r => r.json()).then(v => { document.getElementById('appVer').textContent = v.name; }).catch(() => {});</script></div></section>
   <div id="termPanel" hidden>
     <div id="termGrip"></div>
     <div class="tbar">
-      <button class="tab on" data-t="sh">Терминал</button>
-      <button class="tab" data-t="ag">Шаги агента</button>
+      <button class="tab on" role="tab" data-t="sh">Терминал</button>
+      <button class="tab" role="tab" data-t="run" title="Вывод команд агента, серверов и программ (Ctrl+C — стоп)">Запуски</button>
+      <button class="tab" role="tab" data-t="ag">Шаги агента</button>
       <span class="cwd" id="termCwd"></span>
+      <button class="x stop" id="runStop" hidden title="Остановить команду агента и запущенные программы"><i></i><span>Стоп</span></button>
       <button class="x" id="termRestart" title="Перезапустить оболочку">Заново</button>
       <button class="x" id="termClose" title="Скрыть терминал">✕</button>
     </div>
     <div class="warn" id="termWarn" hidden></div>
     <div id="xterm"></div>
+    <div id="runX" hidden></div>
     <div id="agentLog" hidden><div class="sub" style="font-family:var(--sans)">Здесь появятся команды, которые Альтрон сам выполняет в терминале (например, «склонируй … и поставь»).</div></div>
   </div>
 </main>
-<div class="modal" id="folderDlg" hidden><div class="dlg">
+<div class="modal" id="folderDlg" role="dialog" aria-modal="true" aria-label="Добавить папку или репозиторий" hidden><div class="dlg">
   <h3>Добавить папку или репозиторий</h3>
   <div class="sub">Путь к папке или ссылка на GitHub (github.com/user/repo — склонирую в ~/Altron-code). Чаты, терминал и агент работают в ней. Можно и голосом: «склонируй репо … », «работай в папке …».</div>
   <div class="row" style="margin-top:0"><input type="text" id="folderPath" list="folderHints" placeholder="~/Projects/my-app или github.com/user/repo" autocomplete="off"><datalist id="folderHints"></datalist></div>
@@ -404,6 +414,7 @@ aside .status{display:none!important}
 </div></div>
 <div id="scene"><div class="win"><button class="x" title="Закрыть (Esc)">✕</button><iframe title="Сцена"></iframe></div></div>
 <script src="/ui/altron-motion.js"></script>
+<script src="/ui/altron-i18n.js"></script>
 <script src="/vendor/xterm.js"></script>
 <script src="/vendor/xterm-addon-fit.js"></script>
 <script>
@@ -440,18 +451,28 @@ function wireAudio(){
 }
 document.addEventListener('pointerdown', wireAudio, {once: true});
 document.addEventListener('keydown', wireAudio, {once: true});
-const orbState = () => ({mode, level, freq: mode === 'speak' && aAn ? (aAn.getByteFrequencyData(aBuf), aBuf) : null});
-const draws = [AM.neural($('#core'), orbState, {r:.29, n:600}), AM.neural($('#mini'), orbState, {r:.3, n:70}), AM.neural($('#logo'), orbState, {r:.3, n:70})];
+// V4: окно живёт вместе с голосом — когда само молчит, нейрон показывает состояние голоса (то же, что чёлка)
+let vmode = 'idle';
+setInterval(async () => { if (document.hidden) return; try { const h = await (await fetch('/api/hud')).json();
+  vmode = h.st === 'listen' ? (h.speech ? 'listen' : 'idle') : h.st === 'act' ? 'think' : ['think', 'speak'].includes(h.st) ? h.st : 'idle'; } catch (e) { vmode = 'idle'; } }, 900);
+const orbState = () => { const m = mode === 'idle' ? vmode : mode; return {mode: m, level: mode === 'idle' && vmode !== 'idle' ? Math.max(level, .25) : level, freq: mode === 'speak' && aAn ? (aAn.getByteFrequencyData(aBuf), aBuf) : null}; };
+const draws = [AM.neural($('#core'), orbState, {r:.29, n:600, copper:1, gl:1, max:8000}), AM.neural($('#mini'), orbState, {r:.3, n:70, copper:1}), AM.neural($('#logo'), orbState, {r:.36, n:80, copper:1})];   // V3: медь по ТЗ, логотип — чёткий микро-нейрон
+const drawCv = [$('#core'), $('#mini'), $('#logo')];
 let micLvl = null;  // громкость микрофона во время записи
 // голос из «слуха» (listen.py) → свечение в такт: опрос /api/vox (быстро, пока звучит; редко, пока тишина)
 let voxV = 0, voxAt = 0;
 (function voxPoll(){
   fetch('/api/vox').then(r => r.json()).then(d => { if (d.now - d.t < .35){ voxV = d.lv; voxAt = performance.now(); } })
-    .catch(() => {}).finally(() => setTimeout(voxPoll, performance.now() - voxAt < 1500 ? 70 : 300));
+    .catch(() => {}).finally(() => setTimeout(voxPoll, document.hidden ? 2000 : performance.now() - voxAt < 1500 ? 70 : 300));   // 21.12 #228
 })();
 const rootStyle = document.documentElement.style; let glow = 0;
 const t0 = performance.now();
+let lastDraw = 0;
 (function frame(now){
+  // V3 (аудит 21.12: GPU 85% в покое): в покое 24 кадра/с, при голосе и речи — полные
+  // 22.12 лаги: окно не в фокусе (видно, но работаешь в другой программе) — 15 кадров/с; в фокусе — 24; голос и речь — полные
+  if (mode === 'idle' && performance.now() - voxAt > 300 && now - lastDraw < (document.hasFocus() ? 41 : 66)){ requestAnimationFrame(frame); return; }
+  lastDraw = now;
   const t = (now - t0)/1000;
   const target = mode === 'speak' && env ? (env[Math.min(Math.floor(audio.currentTime/envStep), env.length-1)] || 0)
              : mode === 'listen' ? (micLvl ? .12 + micLvl()*.88 : .3 + .2*Math.sin(t*7)) : mode === 'think' ? .25 + .1*Math.sin(t*4) : .05 + .04*Math.sin(t*1.1);
@@ -459,33 +480,43 @@ const t0 = performance.now();
   level += (Math.max(target, ext) - level)*(mode === 'speak' || ext ? .5 : .08);
   const g = (mode === 'speak' || ext) ? level : 0; glow += (g - glow)*.35;
   rootStyle.setProperty('--vox', glow.toFixed(3));
-  draws.forEach(d => d(t));
+  draws.forEach((d, i) => { if (drawCv[i] && drawCv[i].offsetParent !== null) d(t); });   // 21.12 #228: скрытые холсты не считаем
   requestAnimationFrame(frame);
 })(t0);
 function setMode(m){ mode = m; $('#mini').classList.toggle('on', m !== 'idle' || !$('#scroll').hidden); }
 function md(src){
   const blocks = []; src = esc(src).replace(/```(\w*)\n?([\s\S]*?)```/g, (_, l, c) => (blocks.push(l === 'terminal' ? `<pre class="term"><span class="tb">● ● ● Терминал Альтрона</span><code>${c.replace(/^(\$ .*)$/gm,'<b>$1</b>')}</code></pre>` : `<pre><button class="cpy" type="button">Копировать</button><code>${c}</code></pre>`), `\u0000${blocks.length-1}\u0000`));
-  const inline = s => s.replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>').replace(/(^|[\s(])_([^_]+)_/g,'$1<i>$2</i>')
-                       .replace(/(https?:\/\/[^\s<)]+)/g,'<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
-  let html = '', list = null;
+  // 21.12 #207-209: таблицы, [текст](адрес), ####, *курсив*, ~~зачёркнутый~~, цитаты, линии; ссылка без точки/запятой в конце; <ol start>
+  const A = (u, t) => `<a href="${u}" target="_blank" rel="noopener noreferrer">${t}</a>`;
+  const inline = s => s.replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>').replace(/(^|[\s(])_(.+?)_(?![\p{L}\p{N}_])/gu,'$1<i>$2</i>')
+                       .replace(/(^|[\s(])\*([^*\s](?:[^*]*[^*\s])?)\*(?![\p{L}\p{N}*])/gu,'$1<i>$2</i>').replace(/~~([^~]+)~~/g,'<s>$1</s>')
+                       .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<)]*[^\s<).,;:!?»])/g, (m, t, u, b) => u ? A(u, t) : A(b, b));
+  const cells = l => l.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+  let html = '', list = null, tbl = [];
+  const flushT = () => { if (!tbl.length) return; const rows = tbl.map(cells), hd = rows[1] && rows[1].every(c => /^:?-{2,}:?$/.test(c)); tbl = [];
+    html += '<table>' + (hd ? '<thead><tr>' + rows[0].map(c => `<th>${inline(c)}</th>`).join('') + '</tr></thead>' : '') + '<tbody>' + rows.slice(hd ? 2 : 0).map(r => '<tr>' + r.map(c => `<td>${inline(c)}</td>`).join('') + '</tr>').join('') + '</tbody></table>'; };
   for (const line of src.split('\n')){
+    if (/^\s*\|.*\|\s*$/.test(line)){ if (list){ html += `</${list}>`; list = null; } tbl.push(line); continue; }
+    flushT();
     const m = line.match(/^\s*([-*•]|\d+[.)])\s+(.*)/);
-    if (m){ const tag = /\d/.test(m[1]) ? 'ol' : 'ul'; if (list !== tag){ if (list) html += `</${list}>`; html += `<${tag}>`; list = tag; } html += `<li>${inline(m[2])}</li>`; continue; }
+    if (m){ const tag = /\d/.test(m[1]) ? 'ol' : 'ul', n = parseInt(m[1], 10); if (list !== tag){ if (list) html += `</${list}>`; html += tag === 'ol' && n > 1 ? `<ol start="${n}">` : `<${tag}>`; list = tag; } html += `<li>${inline(m[2])}</li>`; continue; }
+    const q = line.match(/^\s*&gt;\s?(.*)/);
+    if (q){ if (list !== 'blockquote'){ if (list) html += `</${list}>`; html += '<blockquote>'; list = 'blockquote'; } else html += '<br>'; html += inline(q[1]); continue; }
     if (list){ html += `</${list}>`; list = null; }
-    const h = line.match(/^(#{1,3})\s+(.*)/);
-    if (h) html += `<h3>${inline(h[2])}</h3>`; else if (line.trim()) html += `<p>${inline(line)}</p>`;
+    const h = line.match(/^(#{1,6})\s+(.*)/);
+    if (h) html += `<h3>${inline(h[2])}</h3>`; else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) html += '<hr>'; else if (line.trim()) html += `<p>${inline(line)}</p>`;
   }
-  if (list) html += `</${list}>`;
+  flushT(); if (list) html += `</${list}>`;
   return html.replace(/\u0000(\d+)\u0000/g, (_, i) => blocks[i]);
 }
-let chatId = null, busy = false, voiceOn = false, exam = null;
+let chatId = null, busy = false, voiceOn = false, exam = null, voiceOnce = false;
 const thread = $('#thread');
 function showThread(){ $('#empty').hidden = true; $('#scroll').hidden = false; $('#top').classList.add('line'); setMode(mode); }
 function showEmpty(){ $('#empty').hidden = false; $('#scroll').hidden = true; thread.innerHTML = ''; $('#top').classList.remove('line'); $('#ttl').textContent = ''; setMode(mode); }
 function addUser(text){ const d = document.createElement('div'); d.className = 'u'; d.textContent = text; thread.append(d); }
 function addAI(text){
   const d = document.createElement('div'); d.className = 'a';
-  d.innerHTML = '<div class="who"><span class="av"></span><b>Altron</b></div><div class="body"></div><div class="tools"><button data-a="copy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><span>Копировать</span></button><button data-a="say"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 10v4h4l5 4V6L8 10zM16 9a4 4 0 0 1 0 6"/></svg><span>Озвучить</span></button></div>';
+  d.innerHTML = '<div class="who"><span class="av"></span><b>Альтрон</b></div><div class="body"></div><div class="tools"><button data-a="copy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><span>Копировать</span></button><button data-a="say"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 10v4h4l5 4V6L8 10zM16 9a4 4 0 0 1 0 6"/></svg><span>Озвучить</span></button></div>';
   d.querySelector('.body').innerHTML = text ? md(text) : '<span class="caret"></span>';
   d.dataset.raw = text || '';
   d.querySelector('[data-a=copy]').onclick = e => { navigator.clipboard.writeText(d.dataset.raw); const t = e.currentTarget.querySelector('span'); t.textContent = 'Скопировано'; setTimeout(() => t.textContent = 'Копировать', 1400); };
@@ -495,24 +526,27 @@ function addAI(text){
 document.addEventListener('click', e => { const b = e.target.closest('.cpy'); if (!b) return;
   navigator.clipboard.writeText(b.parentNode.querySelector('code').innerText); b.textContent = 'Скопировано'; setTimeout(() => b.textContent = 'Копировать', 1400); });
 const toBottom = () => { const s = $('#scroll'); s.scrollTop = s.scrollHeight; };
-async function send(text){
+const atBottom = () => { const s = $('#scroll'); return s.scrollHeight - s.scrollTop - s.clientHeight < 120; };
+async function send(text, rid){   // №144: rid — id запроса; «Повторить» шлёт тот же, сервер не выполняет команду второй раз
+  rid = (typeof rid === 'string' && rid) || (Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
   text = (text ?? $('#input').value).trim(); if (!text || busy) return;
-  const sayLast = /^(озвучь|прочитай|прочти|скажи|ответь)(\s+(это|его|ответ|вслух|голосом|мне))*[.!]?$/i.test(text);
+  // 21.12 #215: «ответь», «скажи мне» — обычные сообщения; озвучить прошлый ответ — только «озвучь (это)» / «прочитай (это) вслух»
+  const sayLast = /^(озвучь(\s+(это|его|ответ))?|(прочитай|прочти)(\s+(это|его|ответ))?\s+вслух)[.!]?$/i.test(text);
   const last = [...thread.querySelectorAll('.a')].pop();
-  if (sayLast && last && last.dataset.raw){ $('#input').value = ''; grow(); speakText(last.dataset.raw); return; }
-  const wantVoice = /голос(ом|ом\s|\b)|вслух|озвуч/i.test(text);
+  if (sayLast && last && last.dataset.raw){ voiceOnce = false; $('#input').value = ''; grow(); speakText(last.dataset.raw); return; }
+  const wantVoice = voiceOnce || /^(ответь|скажи|расскажи|прочитай|прочти)(?=\s)[^.!?]*\s(голосом|вслух)[.!?]?$/i.test(text); voiceOnce = false;   // 21.12 #214/#215
   $('#input').value = ''; grow(); busy = true; $('#send').disabled = true;
   showThread(); addUser(text); const ai = addAI(''); toBottom(); setMode('think'); audio.pause();
   if (exam){ try { const r = await api('/api/exam/answer', {exam_id: exam.id, index: exam.i, answer: text});
       exam = r.next == null ? null : {id: r.exam_id, i: r.next}; ai.dataset.raw = r.reply; ai.querySelector('.body').innerHTML = md(r.reply); cardsFix(ai, r.reply);
       if (voiceOn) play(r.voice); }
     catch (e){ exam = null; broken(ai, text, ''); }          // 03.12 fresh: ошибка не оставляет окно «занятым» навсегда
-    finally { busy = false; setMode('idle'); stopShow(); $('#send').disabled = !$('#input').value.trim(); toBottom(); }
+    finally { busy = false; setMode('idle'); stopShow(); $('#send').disabled = !$('#input').value.trim(); toBottom(); voiceFlush(); }
     return; }
-  let raw = '', finished = false, used = '';
+  let raw = '', finished = false, used = '', why = '';
   try {
   ctl = new AbortController(); stopShow();
-  const res = await fetch('/api/send', {method:'POST', signal: ctl.signal, headers:{'Content-Type':'application/json'}, body: JSON.stringify({text, chat_id: chatId, speak: voiceOn || wantVoice, model: pickModel(), project: chatId ? null : curProj, mode: window.curMode ? curMode() : undefined, folder: chatId ? null : (window.CM && CM.newFolder) || null})});
+  const res = await fetch('/api/send', {method:'POST', signal: ctl.signal, headers:{'Content-Type':'application/json'}, body: JSON.stringify({text, chat_id: chatId, speak: voiceOn || wantVoice, model: pickModel(), project: chatId ? null : curProj, mode: window.curMode ? curMode() : undefined, folder: chatId ? null : (window.CM && CM.newFolder) || null, rid})});
   if (!res.ok) throw new Error('HTTP ' + res.status);
   const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
   while (true){
@@ -522,28 +556,41 @@ async function send(text){
       const line = buf.slice(0, i); buf = buf.slice(i + 2);
       if (!line.startsWith('data: ')) continue;
       const ev = JSON.parse(line.slice(6));
-      if (ev.chat_id && !chatId) chatId = ev.chat_id;
-      if (ev.title) $('#ttl').textContent = ev.title;
+      if (ev.chat_id && !chatId && ai.isConnected) chatId = ev.chat_id;   // 21.12 #202: ушли в другой/новый чат — номер старого не подхватываем
+      if (ev.title && ai.isConnected) $('#ttl').textContent = ev.title;
       if (ev.status && !raw){ ai.querySelector('.body').innerHTML = `<span class="status">${esc(ev.status)} <b>${esc(ev.secs)} с</b></span><span class="caret"></span>`; toBottom(); }
       if (ev.model) used = ev.model;
-      if (ev.delta){ raw += ev.delta; ai.querySelector('.body').innerHTML = md(raw) + '<span class="caret"></span>'; toBottom(); }
+      if (ev.delta){ raw += ev.delta; const now = performance.now();   // 21.12 #210: не чаще ~8 раз в секунду и вниз — только если и так внизу
+        if (now - (ai._p || 0) > 120){ ai._p = now; const st = atBottom(); ai.querySelector('.body').innerHTML = md(raw) + '<span class="caret"></span>'; if (st) toBottom(); } }
       if (ev.done){ const m = raw.match(/^\[exam:(\d+)\]\s*/); if (m){ exam = {id: m[1], i: 0}; raw = raw.slice(m[0].length); }
-        ai.dataset.raw = raw; ai.querySelector('.body').innerHTML = md(raw) + (used ? `<span class="mdl">${esc(modelName(used))}</span>` : ''); cardsFix(ai, raw); if (ev.voice) play(ev.voice); if (ev.project){ curProj = ev.project; loadChats(); } finished = true; }
+        const st = atBottom(); ai.dataset.raw = raw; ai.querySelector('.body').innerHTML = md(raw) + (used ? `<span class="mdl">${esc(modelName(used))}</span>` : ''); cardsFix(ai, raw); if (ev.voice) play(ev.voice); if (ev.project){ curProj = ev.project; loadChats(); } finished = true; if (st) toBottom(); }
     }
   }
-  } catch(e){ /* обрыв связи — покажем кнопку повтора ниже */ }
+  } catch(e){ /* обрыв связи — покажем кнопку повтора ниже */ if (/^HTTP \d/.test(e.message || '')) why = 'Сервер ответил ошибкой (' + e.message.slice(5) + ').'; }
+  if (finished && !raw.trim() && !ai.querySelector('.body .card, .body img, .body audio, .body video, .body iframe')){ finished = false; why = 'Пустой ответ.'; }   // 21.12 окна: пустой ответ — не пустой пузырь
+  if (finished && /Выполнить\?[*\s]*«?да»?\s*\/\s*«?нет»?/i.test(raw)) askBtns(ai);   // 21.12: вопрос «Выполнить? да / нет» — кнопки
   if (!finished && ctl && ctl.signal.aborted){ ai.dataset.raw = raw; ai.querySelector('.body').innerHTML = (raw ? md(raw) : '') + '<div class="broken">Остановлено.</div>'; }
-  else if (!finished) broken(ai, text, raw);
+  else if (!finished) broken(ai, text, raw, why, rid);
   ctl = null;
-  busy = false; stopShow(); $('#send').disabled = !$('#input').value.trim(); if (mode === 'think') setMode('idle'); loadChats(); toBottom();
+  busy = false; stopShow(); $('#send').disabled = !$('#input').value.trim(); if (mode === 'think') setMode('idle'); loadChats(); voiceFlush();
 }
 let ctl = null;
+// 21.12 (хозяин: «говорю да — не отвечает»): под вопросом агента — «Выполнить» / «Отмена», шлют «да» / «нет» в этот же чат
+function askBtns(ai){ const b = ai.querySelector('.body'); if (!b || b.querySelector('.askyn')) return;
+  const w = document.createElement('div'); w.className = 'askyn';
+  w.innerHTML = '<button class="btn" data-a="да">Выполнить</button> <button class="btn" data-a="нет">Отмена</button>';
+  w.onclick = e => { const a = e.target.dataset.a; if (!a || busy) return; w.remove(); send(a); };
+  b.appendChild(w); }
+// nb129 21.12: фраза, сказанная голосом во время ответа, не теряется — ждёт и уходит сразу после ответа (с ответом вслух)
+let voiceQ = [];
+function voiceSend(t){ if (busy){ voiceQ.push(t); micHint('Отвечу следом: «' + t.slice(0, 40) + '»'); return; } voiceOnce = true; send(t); }
+function voiceFlush(){ if (!busy && voiceQ.length) setTimeout(() => { if (!busy && voiceQ.length) voiceSend(voiceQ.shift()); }, 0); }
 function stopShow(){ $('#stop').hidden = !(busy || !audio.paused); }
 function stopAll(){ if (ctl) ctl.abort(); audio.pause(); fetch('/api/stop', {method:'POST'}).catch(() => {}); setMode('idle'); stopShow(); }
-function broken(ai, text, raw){
+function broken(ai, text, raw, why, rid){
   ai.querySelector('.body').innerHTML = (raw ? md(raw) : '') +
-    '<div class="broken">Связь прервалась. <button class="retry">Повторить</button></div>';
-  ai.querySelector('.retry').onclick = () => { const u = ai.previousElementSibling; ai.remove(); if (u) u.remove(); send(text); };
+    '<div class="broken">' + esc(why || 'Связь прервалась.') + ' <button class="retry">Повторить</button></div>';
+  ai.querySelector('.retry').onclick = () => { const u = ai.previousElementSibling; ai.remove(); if (u) u.remove(); send(text, rid); };
   setMode('idle');
 }
 function grow(){ const t = $('#input'); t.style.height = '38px'; t.style.height = Math.min(200, t.scrollHeight) + 'px'; $('#send').disabled = busy || !t.value.trim(); }
@@ -581,17 +628,19 @@ async function micStart(){
       rec = null; $('#mic').classList.remove('rec'); setMode('think');
       let r = {};
       try { r = await api('/api/transcribe', fd, true); }
-      catch (e){ $('#input').placeholder = 'Не расслышал — сервер распознавания не ответил. Попробуйте ещё раз или напишите.'; }
+      catch (e){ r = null; micHint('Не расслышал — сервер распознавания не ответил. Попробуйте ещё раз или напишите.'); }
       finally { setMode('idle'); }
-      if (r && r.text){ voiceOn = true; $('#voiceBtn').classList.add('on'); send(r.text); } };
+      if (r && r.text){ voiceSend(r.text); }   // 21.12 #214 + nb129: при идущем ответе — в очередь, не теряем: голосом — только ответ на эту фразу, кнопку не трогаем
+      else if (r) micHint('Не расслышал — повторите, пожалуйста.'); };   // 21.12 #225
     rec.start(); $('#mic').classList.add('rec'); setMode('listen'); audio.pause();
     if (micStopWanted) setTimeout(micStop, 300);     // пробел отпустили, пока браузер включал микрофон
   } catch(e){ rec = null; alert(micError(e)); }
   finally { micStarting = false; }
 }
+function micHint(t){ const i = $('#input'), ph = i.placeholder; i.placeholder = t; setTimeout(() => { if (i.placeholder === t) i.placeholder = ph; }, 5000); }
 const micStop = () => { if (micStarting && !rec) { micStopWanted = true; return; } rec && rec.state === 'recording' && rec.stop(); };
 $('#mic').onclick = () => rec ? micStop() : micStart();
-addEventListener('keydown', e => { if (e.code === 'Space' && !['TEXTAREA','INPUT'].includes(document.activeElement.tagName) && !e.repeat){ e.preventDefault(); micStart(); } });
+addEventListener('keydown', e => { if (e.code === 'Space' && (!document.activeElement || document.activeElement === document.body) && !e.repeat){ e.preventDefault(); micStart(); } });   // 21.12 #201: только когда фокус ни на чём
 addEventListener('keyup', e => { if (e.code === 'Space' && (rec || micStarting)) micStop(); });
 let projects = [], curProj = localStorage.getItem('altron_proj') || 'general';
 const openSet = new Set(JSON.parse(localStorage.getItem('altron_open') || '["general"]'));
@@ -600,7 +649,9 @@ const projOf = id => projects.find(p => p.id === id) || projects[0];
 function setProj(id){ curProj = id; localStorage.setItem('altron_proj', id); const p = projOf(id); if (!p) return;
   $('#where').textContent = p.id === 'general' ? '' : '📁 ' + p.path.replace(/^\/Users\/[^/]+/, '~'); $('#where').title = p.path;
   openSet.add(id); saveOpen(); if (term.on) termOpen(); renderProjects(); }
-async function loadChats(){ const r = await api('/api/projects'); projects = r.projects;
+async function loadChats(){ let r; try { r = await api('/api/projects'); }
+  catch (e){ const b = $('#chatList'); if (!projects.length && b){ b.innerHTML = '<div class="group">Чаты не загрузились. <button class="btn">Повторить</button></div>'; b.querySelector('button').onclick = () => loadChats(); } return; }   // 21.12 #211
+  projects = r.projects;
   if (!projects.some(p => p.id === curProj)) curProj = 'general'; setProj(curProj); }
 function renderProjects(){
   const box = $('#chatList'), q = $('#search').value.trim().toLowerCase(); box.innerHTML = '';
@@ -641,11 +692,13 @@ function newChat(){ chatId = null; exam = null; view('chat'); showEmpty(); rende
 $('#newChat').onclick = newChat;
 $('#toggle').onclick = () => $('#side').classList.toggle('hide');
 function view(v){ $$('.view').forEach(x => x.classList.toggle('on', x.id === v)); $$('#nav button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
-  ({mem: loadMem, know: loadNotes, rep: loadReps, log: loadLog})[v]?.(); }
-$$('#nav button').forEach(b => b.onclick = () => view(b.dataset.v));
-async function loadMem(){ const r = await api('/api/memory'), box = $('#memList'); box.innerHTML = r.facts.length ? '' : '<div class="sub">Пока пусто. Скажите «Запомни: …»</div>';
-  r.facts.forEach(f => { const d = document.createElement('div'); d.className = 'fact'; d.innerHTML = '<span></span><button title="Забыть">✕</button>'; d.firstChild.textContent = f;
-    d.lastChild.onclick = async () => { await api('/api/memory/delete', {text: f}); loadMem(); }; box.append(d); }); }
+  const L = ({mem: [loadMem, '#memList'], know: [loadNotes, '#noteList'], rep: [loadReps, '#repList'], log: [loadLog, '#evList']})[v];
+  if (L) L[0]().catch(e => { const b = $(L[1]); b.innerHTML = '<div class="sub">Не загрузилось: ' + esc(e.message || e) + ' <button class="btn">Повторить</button></div>'; b.querySelector('button').onclick = () => window.view(v); }); }   // 21.12 #211
+$$('#nav button').forEach(b => b.onclick = () => { view(b.dataset.v); const d = b.closest('details'); if (d) d.open = false; });   // 21.12 #220
+document.addEventListener('click', e => { const d = document.querySelector('details.nav'); if (d && d.open && !e.target.closest('details.nav')) d.open = false; });
+async function loadMem(){ const r = await api('/api/memory'), box = $('#memList'), L = r.all || r.facts; box.innerHTML = L.length ? '' : '<div class="sub">Пока пусто. Скажите «Запомни: …»</div>';
+  L.forEach(f => { const d = document.createElement('div'); d.className = 'fact'; d.innerHTML = '<span></span><button title="Забыть">✕</button>'; d.firstChild.textContent = f;
+    d.lastChild.onclick = async () => { if (!confirm('Забыть: «' + f.slice(0, 120) + '»?')) return; await api('/api/memory/delete', {text: f}); loadMem(); }; box.append(d); }); }   // 21.12 #212
 $('#memAdd').onclick = async () => { const v = $('#memNew').value.trim(); if (!v) return; $('#memNew').value = ''; await api('/api/chat', {text: 'запомни: ' + v}); loadMem(); };
 async function loadNotes(){ const r = await api('/api/notes'), box = $('#noteList'); box.innerHTML = r.notes.length ? '' : '<div class="sub">Пока ничего не изучено. Откройте «Учёба».</div>';
   r.notes.forEach(n => { const c = document.createElement('div'); c.className = 'card';
@@ -653,21 +706,23 @@ async function loadNotes(){ const r = await api('/api/notes'), box = $('#noteLis
     c.querySelector('.t').textContent = n.title; c.querySelector('.d').textContent = 'изучено ' + n.learned; c.querySelector('pre').textContent = n.text;
     const [o, rt, ex] = c.querySelectorAll('.btn'); o.onclick = () => c.classList.toggle('open');
     rt.onclick = () => { newChat(); send('перескажи ' + n.title); }; ex.onclick = () => { newChat(); send('экзамен ' + n.title); }; box.append(c); }); }
-async function studyGo(p){ $('#studyOut').innerHTML = '<div class="card">Изучаю… это может занять несколько минут.</div>'; const r = await p; $('#studyOut').innerHTML = ''; const c = document.createElement('div'); c.className = 'card'; c.textContent = r.reply; $('#studyOut').append(c); }
+async function studyGo(p){ $('#studyOut').innerHTML = '<div class="card">Изучаю… это может занять несколько минут.</div>'; let r;
+  try { r = await p; } catch (e){ $('#studyOut').innerHTML = ''; const c = document.createElement('div'); c.className = 'card'; c.textContent = 'Не получилось изучить: ' + (e.message || e); $('#studyOut').append(c); return; }   // 21.12 #211
+  $('#studyOut').innerHTML = ''; const c = document.createElement('div'); c.className = 'card'; c.textContent = r.reply; $('#studyOut').append(c); }
 $('#study').onclick = () => { const u = $('#url').value.trim(); if (u) studyGo(api('/api/study', {text: u})); };
 const drop = $('#drop'); drop.onclick = () => $('#file').click(); $('#file').onchange = e => upload(e.target.files[0]);
 drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); }; drop.ondragleave = () => drop.classList.remove('over');
 drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); upload(e.dataTransfer.files[0]); };
 function upload(f){ if (!f) return; const fd = new FormData(); fd.append('file', f); studyGo(api('/api/upload', fd, true)); }
-async function loadReps(){ const r = await api('/api/reports'), box = $('#repList'); box.innerHTML = '';
+async function loadReps(){ const r = await api('/api/reports'), box = $('#repList'); box.innerHTML = r.reports.length ? '' : '<div class="sub">Пока пусто.</div>';
   r.reports.forEach(x => { const c = document.createElement('div'); c.className = 'card open'; c.innerHTML = '<pre></pre>'; c.firstChild.textContent = x.text; box.append(c); }); }
-async function loadLog(){ const r = await api('/api/log'), box = $('#evList'); box.innerHTML = '';
-  r.log.forEach(e => { const d = document.createElement('div'); d.className = 'ev'; const {t, kind, ...rest} = e; d.innerHTML = `<b>${t.slice(11)}</b> ${kind} `; d.append(JSON.stringify(rest).slice(0,160)); box.append(d); }); }
+async function loadLog(){ const r = await api('/api/log'), box = $('#evList'); box.innerHTML = r.log.length ? '' : '<div class="sub">Сегодня пока пусто.</div>';
+  r.log.forEach(e => { const d = document.createElement('div'); d.className = 'ev'; const {t, kind, ...rest} = e; d.innerHTML = `<b>${esc(String(t).slice(11))}</b> ${esc(kind)} `; /* 21.12 #233: через esc */ d.append(JSON.stringify(rest).slice(0,160)); box.append(d); }); }
 // нейросеть растёт вместе с памятью Альтрона (brain.db на SSD): 600 нейронов + 0,15 на каждое знание
 let memSeen = null;
 function growBrain(s){
   if (s.memory == null) return;
-  const core = draws[0], target = Math.min(2200, 600 + Math.round(s.memory*.15));
+  const core = draws[0], target = Math.min(8000, 600 + Math.round(s.memory*.15));
   if (memSeen == null) core.grow(target - core.count(), false);
   else if (s.memory > memSeen){
     const n = s.memory - memSeen, k = core.grow(Math.max(6, Math.min(60, n*2), target - core.count()), true);
@@ -676,11 +731,11 @@ function growBrain(s){
     el.classList.add('on'); clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('on'), 6000);
   }
   memSeen = s.memory;
-  $('#hudcap').innerHTML = `A · L · T · R · O · N &nbsp;—&nbsp; ${core.count().toLocaleString('ru-RU')} нейронов · ${s.memory.toLocaleString('ru-RU')} знаний`;
+  $('#hudcap').innerHTML = `${core.count().toLocaleString('ru-RU')} нейронов · ${s.memory.toLocaleString('ru-RU')} знаний`;
 }
-async function status(){ const s = await api('/api/status').catch(() => null); if (!s) return; growBrain(s); if (s.owner && !window.OWNER){ window.OWNER = s.owner; $('#ownName').textContent = s.owner; $('#ownAva').textContent = s.owner[0].toUpperCase(); const h = new Date().getHours(); $('#hello').textContent = (h < 5 ? 'Доброй ночи' : h < 12 ? 'Доброе утро' : h < 18 ? 'Добрый день' : 'Добрый вечер') + ', ' + s.owner; }
+async function status(){ const s = await api('/api/status').catch(() => null); if (!s) return; growBrain(s); if (s.owner && !window.OWNER){ window.OWNER = s.owner; $('#ownName').textContent = s.owner; $('#ownAva').textContent = s.owner[0].toUpperCase(); const h = new Date().getHours(); $('#hello').textContent = greetWord() + ', ' + s.owner; }
   if ($('#plan')) $('#plan').textContent = (s.smart ? 'Умный режим' : 'Офлайн-режим');
-  $('#status').innerHTML = `<b>${esc(s.model)}</b> · ${s.smart ? 'умный' : 'офлайн'}<br>бат ${s.battery ?? '—'}%${s.charging ? '⚡' : ''} · цп ${Math.round(s.cpu)}% · озу ${Math.round(s.mem)}%<br>mac ${s.disk_free}Г · hdd ${s.ext_free ?? '—'}Г · знаний ${s.notes}`;
+  { const ep = document.querySelector('#empty>p'); if (ep) ep.textContent = s.smart ? 'Сейчас ответы идут через облачные модели.' : 'Я думаю на этом Mac. Ничего не уходит в интернет.'; }   // 21.12 #223
   $('#modeBtn').textContent = s.smart ? 'Умный' : 'Офлайн'; $('#modeBtn').classList.toggle('on', s.smart); $('#setSmart').checked = s.smart; $('#setKbd').checked = s.keyboard; }
 $('#modeBtn').onclick = async () => { await api('/api/settings', {smart: !$('#modeBtn').classList.contains('on')}); status(); };
 $('#setSmart').onchange = e => api('/api/settings', {smart: e.target.checked}).then(status);
@@ -697,6 +752,7 @@ async function folderOpen(path){ path = (path ?? $('#folderPath').value).trim();
 $('#openFolder').onclick = () => folderDlg(true);
 $('#folderCancel').onclick = () => folderDlg(false);
 $('#folderDlg').onclick = e => { if (e.target.id === 'folderDlg') folderDlg(false); };
+$('#folderDlg').addEventListener('keydown', e => { if (e.key === 'Escape') folderDlg(false); });   // 21.12 #235: Esc на всём окне
 $('#folderPath').addEventListener('input', e => hints(e.target.value));
 $('#folderPath').addEventListener('keydown', e => { if (e.key === 'Enter') folderOpen(); if (e.key === 'Escape') folderDlg(false); });
 $('#folderOk').onclick = () => folderOpen();
@@ -710,11 +766,11 @@ function termInit(){
   term.x = new Terminal({fontFamily: 'ui-monospace, "SF Mono", Menlo, monospace', fontSize: 13, cursorBlink: true, scrollback: 5000,
     theme: {background: '#0a0a0c', foreground: '#d6d6da', cursor: '#ff6b6b', selectionBackground: 'rgba(229,72,77,.35)'}});
   term.fit = new FitAddon.FitAddon(); term.x.loadAddon(term.fit); term.x.open($('#xterm'));
-  term.x.onData(d => termSend(d));
+  let q = Promise.resolve(); term.x.onData(d => { q = q.then(() => termSend(d)).catch(() => {}); });   // 21.12 #243: клавиши уходят по очереди
   new ResizeObserver(() => termFit()).observe($('#xterm'));
 }
 let fitT = null;
-function termFit(){ clearTimeout(fitT); fitT = setTimeout(() => { if (!term.on || !term.x || $('#xterm').hidden) return; try { term.fit.fit(); } catch(e){}
+function termFit(){ clearTimeout(fitT); fitT = setTimeout(() => { runFit(); if (!term.on || !term.x || $('#xterm').hidden) return; try { term.fit.fit(); } catch(e){}
   if (term.pid) api(`/api/term/${term.pid}/resize`, {cols: term.x.cols, rows: term.x.rows}); }, 80); }
 async function termSend(data, force){
   if (!term.pid) return;
@@ -741,12 +797,52 @@ async function termOpen(){
 function termShow(on){ term.on = on; $('#termPanel').hidden = !on; $('#termBtn').classList.toggle('on', on); localStorage.setItem('altron_term', on ? '1' : '');
   if (on){ termOpen(); agentPoll(); } else clearTimeout(term.agentT); }
 function termTab(t){ term.tab = t; $$('.tbar .tab').forEach(b => b.classList.toggle('on', b.dataset.t === t));
-  $('#xterm').hidden = t !== 'sh'; $('#agentLog').hidden = t !== 'ag';
+  $('#xterm').hidden = t !== 'sh'; $('#agentLog').hidden = t !== 'ag'; $('#runX').hidden = t !== 'run';
   if (t === 'ag') $('.tbar .tab[data-t=ag]').textContent = 'Шаги агента';
-  if (t === 'sh'){ termFit(); term.x && term.x.focus(); } }
+  if (t === 'run'){ $('.tbar .tab[data-t=run]').textContent = 'Запуски'; runInit(); setTimeout(runFit, 30); run.x.focus(); }
+  runState(); if (t === 'sh'){ termFit(); term.x && term.x.focus(); } }
+// ---------- 21.12: «Запуски» — живой вывод команд код-агента, серверов и программ (core/run_feed.py) ----------
+const run = {x: null, fit: null, es: null, seq: 0, st: {agent: '', runs: []}, pend: '', closed: false};
+function runInit(){
+  if (run.x) return;
+  run.x = new Terminal({fontFamily: 'ui-monospace, "SF Mono", Menlo, monospace', fontSize: 12.5, cursorBlink: false, scrollback: 8000,
+    allowTransparency: true, cursorStyle: 'underline', cursorInactiveStyle: 'none',
+    theme: {background: 'rgba(0,0,0,0)', foreground: '#d6d6da', cursor: 'rgba(0,0,0,0)', selectionBackground: 'rgba(229,72,77,.35)',
+            green: '#7ee2a8', red: '#ff7b7b', yellow: '#f0c08f', cyan: '#8fd3ff', blue: '#8fb3ff'}});
+  run.fit = new FitAddon.FitAddon(); run.x.loadAddon(run.fit); run.x.open($('#runX'));
+  run.x.attachCustomKeyEventHandler(e => { if (e.type === 'keydown' && e.ctrlKey && !e.metaKey && (e.code === 'KeyC' || /^[cс]$/i.test(e.key))){ runStop('last'); return false; } return true; });   // Ctrl+C — гасит последнее запущенное
+  new ResizeObserver(() => runFit()).observe($('#runX'));
+  run.x.write('\x1b[2mЗдесь живой вывод: команды код-агента, серверы и программы, которые он запускает. Ctrl+C или «Стоп» — остановить.\x1b[0m\r\n');
+  if (run.pend){ run.x.write(run.pend); run.pend = ''; }
+}
+function runFit(){ if (run.x && term.on && term.tab === 'run' && !$('#runX').hidden) try { run.fit.fit(); } catch(e){} }
+function runState(){ const s = run.st, n = s.runs.length + (s.agent ? 1 : 0);
+  $('#runStop').hidden = !n; $('#runStop span').textContent = n > 1 ? `Стоп · ${n}` : 'Стоп';
+  if (term.tab === 'run'){ const parts = (s.agent ? ['агент: ' + s.agent] : []).concat(s.runs.map(r => r.name + (r.url ? ' ' + r.url : '')));
+    $('#termCwd').textContent = parts.join(' · ') || 'ничего не запущено'; }
+  else $('#termCwd').textContent = $('#termCwd').title; }
+async function runStop(name){ const b = $('#runStop'); if (b.disabled) return; b.disabled = true; b.querySelector('span').textContent = 'Останавливаю…';
+  try { const r = await api('/api/runs/stop', name ? {name} : {}); run.st = {agent: r.agent, runs: r.runs}; } finally { b.disabled = false; runState(); } }
+function runFeed(){
+  if (run.es && run.es.readyState !== 2) return;
+  run.es = new EventSource('/api/runs/stream?since=' + run.seq);
+  run.es.onmessage = e => { const d = JSON.parse(e.data); if (d.seq) run.seq = d.seq;
+    if (d.runs) run.st = {agent: d.agent || '', runs: d.runs};
+    if (d.out){
+      if (run.x) run.x.write(d.out); else run.pend = (run.pend + d.out).slice(-200000);
+      const code = window.curMode && curMode() === 'code', fresh = d.out.includes('\x1b[36m$ ');   // новый запуск — заголовок «$ команда»
+      const typing = document.activeElement && document.activeElement.closest && document.activeElement.closest('#xterm');
+      if (!term.on && !run.closed && code){ termShow(true); termTab('run'); }
+      else if (term.on && term.tab !== 'run' && code && fresh && !typing) termTab('run');
+      else if (term.tab !== 'run') $('.tbar .tab[data-t=run]').textContent = 'Запуски •'; }
+    runState(); };
+  run.es.onerror = () => { run.es.close(); setTimeout(runFeed, 3000); };
+}
+$('#runStop').onclick = () => runStop();
+runFeed();
 $$('.tbar .tab').forEach(b => b.onclick = () => termTab(b.dataset.t));
 $('#termBtn').onclick = () => termShow(!term.on);
-$('#termClose').onclick = () => termShow(false);
+$('#termClose').onclick = () => { run.closed = true; termShow(false); };
 $('#termRestart').onclick = async () => { if (term.es) term.es.close(); term.es = null; await api(`/api/term/${curProj}/restart`, {}); term.pid = null; termOpen(); };
 addEventListener('keydown', e => { if (e.ctrlKey && e.key === '`'){ e.preventDefault(); termShow(!term.on); } });
 $('#termGrip').onmousedown = e => { const y0 = e.clientY, h0 = $('#termPanel').offsetHeight;
@@ -765,7 +861,7 @@ async function agentPoll(){
 
 // ---------- слух Альтрона (mic_off) ----------
 async function hear(set){ const r = set === undefined ? await api('/api/mic') : await api('/api/mic', {on: set});
-  $('#hearBtn').classList.toggle('on', r.on); $('#hearBtn').classList.toggle('off', !r.on); $('#hearBtn span').textContent = r.on ? 'Микрофон вкл' : 'Микрофон выкл';
+  $('#hearBtn').classList.toggle('on', r.on); $('#hearBtn').classList.toggle('off', !r.on); $('#hearBtn span').textContent = r.on ? 'Слух вкл' : 'Слух выкл';   // 21.12 #218: не путать с записью фразы (🎙 в поле)
   $('#hearBtn').title = r.on ? 'Альтрон слушает микрофон Mac. Нажмите, чтобы выключить' : 'Слух выключен. Нажмите, чтобы Альтрон снова слушал'; return r.on; }
 let hearClickT = 0;
 $('#hearBtn').onclick = async () => { hearClickT = Date.now(); const want = !$('#hearBtn').classList.contains('on');
@@ -774,9 +870,12 @@ $('#hearBtn').onclick = async () => { hearClickT = Date.now(); const want = !$('
 hear().catch(() => {}); setInterval(() => { if (Date.now() - hearClickT > 6000) hear().catch(() => {}); }, 5000);   // опрос не перебивает свежий клик
 if (localStorage.getItem('altron_term')) setTimeout(() => termShow(true), 300);
 status(); setInterval(status, 20000); loadChats();
-const h = new Date().getHours();
-$('#hello').textContent = (h < 5 ? 'Доброй ночи' : h < 12 ? 'Доброе утро' : h < 18 ? 'Добрый день' : 'Добрый вечер') + (window.OWNER ? ', ' + window.OWNER : '');
+function greetWord(){ const h = new Date().getHours(); return h < 5 ? 'Доброй ночи' : h < 12 ? 'Доброе утро' : h < 18 ? 'Добрый день' : 'Добрый вечер'; }   // V3 аудит: приветствие по текущему часу
+{ const greet = () => { $('#hello').textContent = greetWord() + (window.OWNER ? ', ' + window.OWNER : ''); };
+  setInterval(greet, 60000); addEventListener('focus', greet); document.addEventListener('visibilitychange', () => { if (!document.hidden) greet(); }); }
+$('#hello').textContent = greetWord() + (window.OWNER ? ', ' + window.OWNER : '');
 if (innerWidth < 860) $('#side').classList.add('hide');
+{ let narrow = innerWidth < 860; addEventListener('resize', () => { const n = innerWidth < 860; if (n !== narrow){ narrow = n; $('#side').classList.toggle('hide', n); } }); }   // 21.12 #242
 // 03.12 fresh: на узком экране боковая панель закрывается после выбора чата и по нажатию мимо неё
 document.addEventListener('click', e => { if (innerWidth >= 860 || $('#side').classList.contains('hide') || e.target.closest('#toggle')) return;
   const inSide = e.target.closest('#side'); if (!inSide || e.target.closest('[data-id], .newchat, .chat, .item')) setTimeout(() => $('#side').classList.add('hide'), 0); });
@@ -785,18 +884,437 @@ document.addEventListener('click', e => { if (innerWidth >= 860 || $('#side').cl
 { let sceneId = Date.now()/1000, sceneT = null;
   const box = $('#scene'), frame = box.querySelector('iframe');
   const hide = () => { box.classList.remove('on'); clearTimeout(sceneT); setTimeout(() => { if (!box.classList.contains('on')) frame.src = 'about:blank'; }, 600); };
-  window.showScene = url => { frame.src = url; box.classList.add('on'); clearTimeout(sceneT); sceneT = setTimeout(hide, 90000); };
+  // 20.12 ux2: окно сцены появляется только когда страница внутри загрузилась и не пустая
+  window.showScene = url => { clearTimeout(sceneT); const tok = box._tok = Date.now(); let done = false;
+    const on = () => { if (done || box._tok !== tok) return; done = true;
+      let empty = false; try { empty = !frame.contentDocument || !frame.contentDocument.body || !frame.contentDocument.body.innerText.trim(); } catch (e) {}
+      if (empty){ frame.src = 'about:blank'; return; }
+      box.classList.add('on'); };   // 21.12 #221: без автозакрытия через 90 с — закрывает ✕, Esc или клик мимо
+    fetch(url).then(r => { if (!r.ok || box._tok !== tok) return; frame.onload = () => setTimeout(on, 350); frame.src = url; }).catch(() => {}); };
   box.querySelector('.x').onclick = hide;
   box.onclick = e => { if (e.target === box) hide(); };
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && box.classList.contains('on')) hide(); });
   setInterval(() => fetch('/api/scene?since=' + sceneId).then(r => r.json()).then(sc => {
-    if (sc && sc.id){ sceneId = sc.id; showScene(sc.url); } }).catch(() => {}), 1500);
+    window.uxNet && uxNet(true);
+    if (sc && sc.id){ sceneId = sc.id; window.uxScene ? uxScene(sc) : showScene(sc.url); } }).catch(() => { window.uxNet && uxNet(false); }), 1500);
 }
 </script>
 <script src="/ui/codemode.js"></script>
 <script src="/ui/cards.js"></script>
 <script>/* 02.12 jarvis-mac: карточки/кнопки/графики из блока ```altron {json}``` в ответе */
+if (window.AltronCards) AltronCards.onSay = s => send(s);   // 21.12 #213: кнопка карточки — обычное сообщение в этот чат (видно, что ушло)
 function cardsFix(ai, raw){ try { if (!window.AltronCards || !/```altron/.test(raw || '')) return; const t = AltronCards.extract(raw); const b = ai.querySelector('.body');
   b.innerHTML = md(t.text); t.specs.forEach(s => b.appendChild(AltronCards.render(s))); } catch (e) { console.warn('cards', e); } }</script>
+
+<!-- 20.12: понятность и плавность (оформление и красные нейроны не меняются) -->
+<style id="ux1220">
+.tbtn{color:#b4b4bc;transition:color .15s,background .15s,border-color .15s,transform .12s}
+.tbtn:hover{color:#fff}.tbtn:active,.newchat:active,.send:active{transform:scale(.97)}
+.seg button{transition:color .15s,background .2s}
+.thread .a .body{font-size:16px;line-height:1.7;color:#ececf0}
+.thread .a .body p{margin:0 0 .8em}.thread .a .body p:last-child{margin-bottom:0}
+.thread .a .body table{border-collapse:collapse;margin:.2em 0 .9em;font-size:14.5px;display:block;overflow-x:auto}.thread .a .body th,.thread .a .body td{border:1px solid rgba(255,255,255,.12);padding:6px 10px;text-align:left;vertical-align:top}.thread .a .body th{font-weight:600}.thread .a .body blockquote{margin:0 0 .8em;padding-left:12px;border-left:2px solid rgba(255,255,255,.2);color:rgba(235,235,245,.75)}.thread .a .body hr{border:0;border-top:1px solid rgba(255,255,255,.12);margin:1em 0}
+.thread>div{animation:uxIn .26s cubic-bezier(.2,.7,.2,1) both}
+@keyframes uxIn{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}
+.thread .tools button{color:#9b9ba4;transition:color .15s}.thread .tools button:hover{color:#fff}
+.citem,.ptitle{transition:background .15s,color .15s}
+.composer .hint{color:#7c7c85}
+.composer .hint kbd{font:inherit;color:#a9a9b2;border:1px solid rgba(255,255,255,.12);border-radius:5px;padding:0 5px;margin:0 1px}
+#uxKeys{display:block;margin-top:5px;white-space:nowrap}
+@media (max-width:980px){#uxKeys{display:none}}
+*::-webkit-scrollbar{width:8px;height:8px}*::-webkit-scrollbar-thumb{background:rgba(255,255,255,.10);border-radius:8px}
+*::-webkit-scrollbar-thumb:hover{background:rgba(255,90,80,.35)}*::-webkit-scrollbar-track{background:transparent}
+:focus-visible{outline:2px solid rgba(255,90,80,.55);outline-offset:2px}
+textarea:focus-visible,input:not([type=checkbox]):focus-visible{outline:none}
+@media (prefers-reduced-motion:reduce){.thread>div{animation:none}}
+</style>
+<!-- 20.12 ux2: сцена не всплывает сама, «Альтрон печатает», заметный «Стоп», состояния загрузки, понятные «Недавние» -->
+<style id="ux1220b">
+#uxChip{position:fixed;top:64px;right:18px;z-index:90;display:flex;align-items:center;gap:10px;padding:10px 12px 10px 14px;border-radius:14px;background:rgba(20,8,9,.92);border:1px solid rgba(255,90,80,.35);box-shadow:0 18px 50px -18px rgba(0,0,0,.9),0 0 40px -18px rgba(255,40,40,.6);color:#ececf0;font-size:13.5px;-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);animation:uxIn .25s both}
+#uxChip b{font-weight:600}#uxChip small{display:block;color:#8d8d96;font-size:11.5px;margin-top:1px}
+#uxChip .go{padding:6px 12px;border-radius:9px;background:linear-gradient(180deg,#ff4a3d,#b3121b);color:#fff;font-weight:600;font-size:13px}
+#uxChip .no{width:24px;height:24px;border-radius:50%;color:#9b9ba4}#uxChip .no:hover{color:#fff;background:rgba(255,255,255,.08)}
+/* ux3: левая панель и верх проще */
+#side .uxseg{display:flex;width:auto;margin:0 12px 10px;padding:3px;border-radius:12px}
+#side .uxseg button{flex:1;padding:7px 0;font-size:13.5px;border-radius:9px}
+.phead{padding:8px 12px 2px 18px;font-size:0;gap:0}
+.phead .uxfoldb{display:flex!important;width:auto!important;height:auto!important;flex:none;white-space:nowrap;align-items:center;justify-content:flex-start;gap:6px;border-radius:6px;background:none!important;font:600 10.5px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:#8d8d96;padding:6px 0;text-align:left}
+.uxfoldb:hover{color:#fff}.uxfoldb .arr{font-size:13px;transition:transform .15s;transform:rotate(90deg)}
+#chatList.uxfold .uxfoldb .arr{transform:none}
+#chatList.uxfold .tree,#chatList.uxfold .phead .phb,#chatList.uxfold .sec:not(:first-child):last-child{display:none}
+#uxMore{font-size:18px!important;line-height:1;padding:4px 11px}
+.top{position:relative}
+#uxMenu{position:absolute;right:12px;top:calc(100% + 6px);z-index:80;display:flex;flex-direction:column;gap:4px;min-width:230px;padding:8px;border-radius:14px;background:rgba(18,8,9,.96);border:1px solid rgba(255,255,255,.1);box-shadow:0 24px 60px -18px rgba(0,0,0,.9);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);animation:uxIn .16s both}
+#uxMenu[hidden]{display:none}
+#uxMenu .tbtn{font-size:13.5px!important;gap:9px!important;justify-content:flex-start;width:100%;padding:8px 10px!important;border-color:transparent;background:none}
+#uxMenu .tbtn:hover{background:rgba(255,255,255,.07)}
+#uxMenu .tbtn svg{margin:0}#uxMenu .tbtn span{font-size:13.5px!important}
+#uxMenu #where{padding:6px 10px;color:#8d8d96;font-size:12px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#uxMenu #where:empty{display:none}
+#uxDrop{position:fixed;inset:10px;z-index:110;display:grid;place-items:center;border-radius:20px;border:2px dashed rgba(255,90,80,.6);background:rgba(20,4,6,.78);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);pointer-events:none;text-align:center;color:#fff;animation:uxIn .15s both}
+#uxDrop b{display:block;font-size:22px;font-weight:600;margin-bottom:6px}#uxDrop small{color:#b4b4bc;font-size:14px}
+#uxOff{position:fixed;top:0;left:0;right:0;z-index:95;padding:7px 14px;text-align:center;font-size:13px;color:#ffd9d4;background:rgba(120,14,18,.92);border-bottom:1px solid rgba(255,90,80,.4);animation:uxIn .25s both}
+#uxOff i{display:inline-block;width:7px;height:7px;border-radius:50%;background:#ff6a5c;margin-right:8px;animation:uxPulse 1.1s infinite}
+@keyframes uxPulse{0%,100%{opacity:.35}50%{opacity:1}}
+/* «Альтрон печатает» */
+.uxTyping{display:inline-flex;align-items:center;gap:9px;color:#a9a9b2;font-size:14.5px}
+.uxTyping .d{display:inline-flex;gap:4px}.uxTyping .d i{width:6px;height:6px;border-radius:50%;background:#ff5a4e;animation:uxDot 1.1s infinite both}
+.uxTyping .d i:nth-child(2){animation-delay:.16s}.uxTyping .d i:nth-child(3){animation-delay:.32s}
+.uxTyping .t{font-variant-numeric:tabular-nums;color:#6f6f78;font-size:12.5px}
+@keyframes uxDot{0%,70%,100%{opacity:.25;transform:translateY(0)}35%{opacity:1;transform:translateY(-3px)}}
+.thread .a .body .status{display:inline-flex;align-items:center;gap:8px;color:#a9a9b2;font-size:14.5px}
+.thread .a .body .status::before{content:'';width:7px;height:7px;border-radius:50%;background:#ff5a4e;animation:uxPulse 1s infinite}
+.thread .a .body .status b{font-weight:400;color:#6f6f78;font-variant-numeric:tabular-nums}
+.uxTyping+.caret{display:none}
+/* «Стоп» — заметная кнопка с подписью, пока идёт ответ */
+#stop:not([hidden]){width:auto!important;border-radius:19px!important;padding:0 14px 0 9px;gap:5px;display:inline-flex!important;align-items:center;background:linear-gradient(180deg,#ff4a3d,#b3121b)!important;color:#fff!important;font:600 13.5px var(--sans,inherit);animation:uxStop 1.6s infinite}
+#stop:not([hidden])::after{content:'Стоп'}
+#stop:not([hidden])+#send{display:none}
+@keyframes uxStop{0%,100%{box-shadow:0 0 0 0 rgba(255,60,50,.55),0 8px 20px -8px rgba(255,40,40,.9)}60%{box-shadow:0 0 0 9px rgba(255,60,50,0),0 8px 20px -8px rgba(255,40,40,.9)}}
+/* загрузка чата и списка */
+#scroll.uxload .thread{min-height:220px;background:
+  linear-gradient(rgba(255,255,255,.055),rgba(255,255,255,.055)) right 0 top 18px/38% 34px no-repeat,
+  linear-gradient(rgba(255,255,255,.04),rgba(255,255,255,.04)) left 0 top 78px/82% 14px no-repeat,
+  linear-gradient(rgba(255,255,255,.04),rgba(255,255,255,.04)) left 0 top 104px/74% 14px no-repeat,
+  linear-gradient(rgba(255,255,255,.04),rgba(255,255,255,.04)) left 0 top 130px/55% 14px no-repeat;border-radius:10px;animation:uxPulse 1.2s infinite}
+#chatList:empty::before{content:'Загружаю чаты…';display:block;padding:18px;color:#9a9aa2;font-size:13px}
+.uxEmptyChat{margin:60px auto;text-align:center;color:#7c7c85;font-size:14px}
+/* «Недавние»: видно, из какой папки чат и когда */
+.sec .citem.uxr{position:relative;padding-bottom:17px}
+.sec .citem .uxw{position:absolute;bottom:4px;right:34px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:13px;color:#6c6c73;pointer-events:none}
+.sec>.shead .uxsub{letter-spacing:0;text-transform:none;font:400 10.5px var(--sans,inherit);color:#55555b}
+.top .tbtn,.top .mode{white-space:nowrap;flex:none}
+@media (max-width:1180px){.top .tbtn{font-size:0;gap:0;padding-left:9px;padding-right:9px}.top .tbtn svg{margin:0}.top .tbtn span{font-size:0}}
+@media (prefers-reduced-motion:reduce){#stop:not([hidden]),.uxTyping .d i,#scroll.uxload .thread{animation:none}}
+</style>
+<script>
+(function(){
+  const $ = s => document.querySelector(s);
+  // --- сеть: полоса «нет связи» ---
+  let bad = 0; window.uxNet = ok => { bad = ok ? 0 : bad + 1; let b = $('#uxOff');
+    if (bad >= 3 && !b){ b = document.createElement('div'); b.id = 'uxOff'; b.innerHTML = '<i></i>Нет связи с Альтроном — пробую снова…'; document.body.append(b); }
+    if (!bad && b) b.remove(); };
+  // --- сцена: сама открывается, только если попросили в этом окне или голосом; иначе — тихая плашка ---
+  let lastSend = 0, chipT = null;
+  const NAMES = {report: 'Отчёт за сутки', dashboard: 'Дашборд', videomap: 'Видеокарта'};
+  window.uxScene = sc => { if (!sc || !sc.url || sc.test) return;
+    const mine = Date.now() - lastSend < 60000, voice = /^(listen|greeter)\.py$/.test(sc.src || '');
+    if ((mine || voice) && document.visibilityState === 'visible') return showScene(sc.url);
+    const old = $('#uxChip'); if (old) old.remove(); clearTimeout(chipT);
+    const c = document.createElement('div'); c.id = 'uxChip';
+    c.innerHTML = '<div><b></b><small>готово — открыть на весь экран?</small></div><button class="go">Открыть</button><button class="no" title="Закрыть">✕</button>';
+    c.querySelector('b').textContent = NAMES[sc.kind] || 'Сцена';
+    c.querySelector('.go').onclick = () => { c.remove(); showScene(sc.url); };
+    c.querySelector('.no').onclick = () => c.remove();
+    document.body.append(c); chipT = setTimeout(() => c.remove(), 20000); };
+  // --- «Альтрон печатает» + отметка «я сам спросил» ---
+  const send0 = send;
+  send = function(){ lastSend = Date.now(); const p = send0.apply(this, arguments);
+    const n0 = document.querySelectorAll('#thread>.a').length, t0 = Date.now(); let body = null, done = false;
+    document.body.classList.add('uxbusy');
+    const tick = setInterval(() => { if (done) return clearInterval(tick);
+      if (!body){ const all = document.querySelectorAll('#thread>.a'), ai = all[all.length - 1]; const b = ai && ai.querySelector('.body');
+        if (!b || (all.length <= n0 && Date.now() - t0 < 400)) return; if (b.textContent.trim()) return clearInterval(tick);
+        body = b; b.insertAdjacentHTML('afterbegin', '<span class="uxTyping"><span class="d"><i></i><i></i><i></i></span>Думаю<span class="t"></span></span>'); }
+      const t = body.querySelector('.uxTyping .t'); if (!t) return clearInterval(tick);
+      const s = Math.round((Date.now() - t0) / 1000); if (s >= 3) t.textContent = s + ' с'; }, 120);
+    Promise.resolve(p).catch(() => {}).finally(() => { done = true; clearInterval(tick); document.body.classList.remove('uxbusy'); const t = body && body.querySelector('.uxTyping'); if (t) t.remove(); });
+    return p; };
+  // --- загрузка чата ---
+  const open0 = openChat;
+  openChat = function(){ const sc = $('#scroll'); const T = setTimeout(() => sc.classList.add('uxload'), 120);
+    const p = open0.apply(this, arguments);
+    Promise.resolve(p).catch(() => {}).finally(() => { clearTimeout(T); sc.classList.remove('uxload');
+      const th = $('#thread'); if (th && !th.children.length && !sc.hidden) th.innerHTML = '<div class="uxEmptyChat">В этом чате пока пусто — напишите первое сообщение.</div>'; });
+    return p; };
+  // --- «Недавние»: папка и время рядом с названием ---
+  const ago = iso => { const m = (Date.now() - new Date(iso).getTime()) / 60000; if (!(m >= 0)) return '';
+    return m < 1 ? 'сейчас' : m < 60 ? Math.round(m) + ' мин' : m < 1440 ? Math.round(m / 60) + ' ч' : Math.round(m / 1440) + ' дн'; };
+  const rp = renderProjects;
+  renderProjects = function(){ const r = rp.apply(this, arguments);
+    try { const by = {}; projects.forEach(p => p.chats.forEach(c => by[c.id] = {p, c}));
+      document.querySelectorAll('#chatList .sec').forEach(sec => { const hd = sec.querySelector('.shead'); if (!hd || !/Недавние/.test(hd.textContent)) return;
+        if (!hd.querySelector('.uxsub')){ const s = document.createElement('span'); s.className = 'uxsub'; s.textContent = '· из всех папок'; hd.insertBefore(s, hd.querySelector('.n')); }
+        hd.title = 'Пять последних чатов из всех папок — для быстрого возврата. Сами чаты лежат ниже, в своих папках.';
+        sec.querySelectorAll('.citem[data-id]').forEach(it => { const x = by[it.dataset.id]; if (!x || it.querySelector('.uxw')) return;
+          const w = document.createElement('span'); w.className = 'uxw'; w.textContent = x.p.name + (x.c.updated ? ' · ' + ago(x.c.updated) : '');
+          it.classList.add('uxr'); it.append(w); const tt = it.querySelector('.tt'); if (tt) w.style.left = tt.offsetLeft + 'px'; }); });
+    } catch (e) { console.warn('ux recent', e); }
+    return r; };
+  // --- 20.12 ux3: слева как в Claude — переключатель «Чат / Код» наверху, под ним короткий список; папки свёрнуты ---
+  try {
+    const seg = document.querySelector('.top .seg'), nc = document.querySelector('#side .newchat');
+    if (seg && nc){ seg.classList.add('uxseg'); nc.parentNode.insertBefore(seg, nc); }
+    const ph = document.querySelector('.phead');
+    if (ph && !ph.dataset.ux){ ph.dataset.ux = 1;
+      const lab = document.createElement('button'); lab.className = 'uxfoldb'; lab.innerHTML = '<span class="arr">›</span>Все чаты по папкам';
+      lab.title = 'Здесь лежат все чаты, разложенные по папкам и проектам';
+      if (ph.firstChild && ph.firstChild.nodeType === 3) ph.firstChild.remove(); ph.insertBefore(lab, ph.firstChild);
+      lab.onclick = () => { localStorage.setItem('altron_uxtree', localStorage.getItem('altron_uxtree') === '1' ? '0' : '1'); fold(); }; }
+    // редкие кнопки сверху — в меню «⋯»
+    const top = document.querySelector('.top'), hear = document.getElementById('hearBtn');
+    if (top && hear && !document.getElementById('uxMore')){
+      const more = document.createElement('button'); more.id = 'uxMore'; more.className = 'tbtn'; more.title = 'Ещё: папка проекта, дочерний чат, терминал, дашборд'; more.textContent = '⋯';
+      const menu = document.createElement('div'); menu.id = 'uxMenu'; menu.hidden = true;
+      [document.getElementById('where'), document.getElementById('forkBtn'), document.getElementById('termBtn'), top.querySelector('a.tbtn[href="/dashboard"]')].forEach(el => el && menu.append(el));
+      top.insertBefore(more, hear); top.append(menu);
+      more.onclick = e => { e.stopPropagation(); menu.hidden = !menu.hidden; };
+      document.addEventListener('click', e => { if (!menu.hidden && !(e.target.closest('#uxMenu') && e.target.closest('#where'))) menu.hidden = true; });
+      document.addEventListener('keydown', e => { if (e.key === 'Escape') menu.hidden = true; }); }
+  } catch (e) { console.warn('ux3', e); }
+  function fold(){ const box = document.getElementById('chatList'); if (!box) return;
+    const open = localStorage.getItem('altron_uxtree') === '1' || !!document.getElementById('search').value.trim();
+    box.classList.toggle('uxfold', !open); }
+  const rp3 = renderProjects; renderProjects = function(){ const r = rp3.apply(this, arguments); try { fold(); } catch (e) {} return r; };
+  try { renderProjects(); } catch (e) {}
+  // --- файл можно бросить в любое место окна: PDF, TXT, MD уходят в «Учёбу» ---
+  const hasFiles = e => e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files');
+  let veil = null, dragN = 0;
+  const veilOff = () => { dragN = 0; if (veil){ veil.remove(); veil = null; } };
+  const note = t => { const o = $('#uxChip'); if (o) o.remove(); const c = document.createElement('div'); c.id = 'uxChip'; c.innerHTML = '<div><b></b></div>'; c.querySelector('b').textContent = t; document.body.append(c); setTimeout(() => c.remove(), 5000); };
+  addEventListener('dragenter', e => { if (!hasFiles(e)) return; e.preventDefault(); dragN++;
+    if (!veil){ veil = document.createElement('div'); veil.id = 'uxDrop'; veil.innerHTML = '<div><b>Отпустите файл</b><small>PDF, TXT или MD — Альтрон изучит и сделает конспект</small></div>'; document.body.append(veil); } });
+  addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+  addEventListener('dragleave', e => { if (hasFiles(e) && --dragN <= 0) veilOff(); });
+  addEventListener('drop', e => { if (!hasFiles(e)) return; e.preventDefault(); veilOff();
+    if (e.target.closest && e.target.closest('#drop')) return;   // своя зона «Учёбы» разберётся сама
+    const f = e.dataTransfer.files[0]; if (!f) return;
+    if (!/\.(pdf|txt|md)$/i.test(f.name)) return note('Пока понимаю только PDF, TXT и MD');
+    if (!confirm('Изучить «' + f.name + '»? Конспект появится в «Учёбе».')) return;   // 21.12 #224: спрашиваем и не уводим из чата
+    try { upload(f); note('Изучаю «' + f.name + '» — результат в «Учёбе»'); } catch (err) { note('Не получилось принять файл'); } }, true);
+})();
+</script>
+<style id="ux1221min">
+/* пустой экран: один шрифт, минимум строк — нейроны, приветствие, тихая строка со счётом, три подсказки */
+.empty h1{order:2;font:600 28px/1.2 -apple-system,"SF Pro Display",sans-serif!important;letter-spacing:-.02em;margin-top:10px;text-shadow:none}
+.hudcap{order:3;font:400 13px/1.4 -apple-system,"SF Pro Text",sans-serif!important;letter-spacing:0!important;text-transform:none!important;color:rgba(235,235,245,.55)!important;opacity:1!important;text-shadow:none!important;margin:8px 0 0!important;font-variant-numeric:tabular-nums}
+.empty .learned,.empty>p{display:none!important}
+.empty .chips{order:4;flex-wrap:nowrap;margin-top:24px;max-width:none}
+.empty .chips .chip:nth-child(n+4){display:none}
+.empty .chip{font:500 13px -apple-system,sans-serif;padding:0 14px;height:34px;border-radius:999px;border:0;background:rgba(120,120,128,.2);color:rgba(255,255,255,.86);white-space:nowrap;transition:background-color .15s ease-out,transform .15s ease-out}
+.empty .chip:hover{background:rgba(120,120,128,.36)}.empty .chip:active{transform:scale(.96)}
+.composer .hint{font-size:0!important;margin-top:8px}
+.composer .hint #uxKeys{display:none!important}
+.composer .hint #model{font-size:12px}
+</style>
+<style id="ux1221font">
+/* один шрифт везде: без моноширинных разреженных надписей (кроме кода) */
+.brand b{font:600 15px -apple-system,"SF Pro Display",sans-serif!important;letter-spacing:.02em!important;text-transform:none}
+.brand .badge{display:none!important}
+.who b{font:600 12.5px -apple-system,sans-serif!important;letter-spacing:0!important;text-transform:none!important}
+.seg.uxseg button{font:500 13px -apple-system,sans-serif!important;letter-spacing:0!important;text-transform:none!important}
+.shead,.phead .uxfoldb{font:500 12px -apple-system,sans-serif!important;letter-spacing:0!important;text-transform:none!important;color:rgba(235,235,245,.5)!important}
+</style>
+<style id="ux1221gl">
+/* по руководствам (Anthropic frontend-design, Vercel interface guidelines): смелость в одном месте — красные нейроны; остальное тихо */
+html{color-scheme:dark}
+#thread.thread{max-width:720px}
+.a .body{max-width:66ch;text-wrap:pretty}.u{text-wrap:pretty}
+.empty h1,.hudcap{text-wrap:balance}
+.newchat{background:rgba(120,120,128,.16)!important;border:1px solid rgba(255,255,255,.08)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.06)!important;font-weight:500;transition:background-color .15s ease-out,transform .15s ease-out}
+.newchat:hover{background:rgba(120,120,128,.28)!important}.newchat:active{transform:scale(.98)}
+.seg.uxseg button.on{background:rgba(120,120,128,.34)!important;border-color:transparent!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.08)!important;color:#fff!important}
+.a .tools{opacity:0;transition:opacity .15s ease-out}.a:hover .tools,.a:focus-within .tools,.a:last-child .tools{opacity:.8}
+.a .who b{color:rgba(235,235,245,.6)}
+button:focus-visible,select:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:2px solid #ff8f85;outline-offset:2px}
+.composer .box:focus-within{box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 0 0 1px rgba(255,105,97,.45),0 10px 30px -12px rgba(0,0,0,.7)!important}
+.uxsub{display:none}
+@media (prefers-reduced-motion:reduce){*{transition-duration:.01ms!important;animation-duration:.01ms!important}}
+</style>
+<style id="ux1221light">
+/* светлая тема: белый фон, красные нейроны, лёгкий красноватый градиент. Вся страница переворачивается по яркости, оттенки сохраняются */
+html.light{filter:invert(1) hue-rotate(180deg);background:#000}
+html.light img,html.light video,html.light iframe,html.light .noinv{filter:invert(1) hue-rotate(180deg)}
+html.light #core{filter:saturate(1.6) contrast(1.15)}
+html.light .a-bg{opacity:.55}
+.mdl{font:400 12px -apple-system,sans-serif!important;color:rgba(235,235,245,.6)!important;letter-spacing:0}
+#uxTheme{width:34px;height:30px;border-radius:999px;display:grid;place-items:center;color:rgba(235,235,245,.7);border:1px solid rgba(255,255,255,.12);flex:none;transition:background-color .15s ease-out,transform .15s ease-out}
+#uxTheme:hover{background:rgba(120,120,128,.25)}#uxTheme:active{transform:scale(.96)}#uxTheme svg{width:16px;height:16px}
+#uxTheme .sun,html.light #uxTheme .moon{display:none}html.light #uxTheme .sun{display:block}
+</style>
+<script>
+(function(){ const K = 'altron_theme', tell = v => { try { webkit.messageHandlers.hud.postMessage({state: 'theme', text: v}); } catch (e) {} }, set = v => { document.documentElement.classList.toggle('light', v === 'light'); try { localStorage.setItem(K, v); } catch (e) {} tell(v); };
+  if (localStorage.getItem(K) === 'light') document.documentElement.classList.add('light');
+  tell(localStorage.getItem(K) === 'light' ? 'light' : 'dark');
+  const b = document.createElement('button'); b.id = 'uxTheme'; b.type = 'button'; b.title = 'Светлая / тёмная тема'; b.setAttribute('aria-label', b.title);
+  b.innerHTML = '<svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
+  b.onclick = () => set(document.documentElement.classList.contains('light') ? 'dark' : 'light');
+  const put = () => { const m = document.getElementById('uxMore'); if (m && m.parentNode){ m.parentNode.insertBefore(b, m); return true; } };
+  if (!put()){ let n = 0; const t = setInterval(() => { if (put() || ++n > 40) clearInterval(t); }, 150); }
+})();
+</script>
+<style id="ux1221night">
+/* светлая тема, доводка: цвета заданы «до переворота» — тёмное здесь = светлое на экране */
+html.light body:has(#empty[hidden]) .a-bg{opacity:.16}
+html.light body:has(.view.on:not(#chat)) .a-bg{opacity:0}
+html.light .composer .box{background:rgba(12,12,14,.66);border-color:rgba(255,255,255,.16);box-shadow:0 10px 30px -18px rgba(255,255,255,.35)}
+html.light #uxMenu{background:rgba(14,14,16,.98);border-color:rgba(255,255,255,.14);box-shadow:0 18px 44px -20px rgba(255,255,255,.45)}
+html.light pre{background:rgba(255,255,255,.055);border-color:rgba(255,255,255,.12)}
+.a :not(pre)>code{background:rgba(255,255,255,.09)!important;border-color:rgba(255,255,255,.07);color:#ececf0}
+html.light .drop{border-color:rgba(255,255,255,.26)}
+/* нейроны в светлой теме — чисто красные (без переворота в чёрно-коричневый) */
+html.light #core,html.light #logo,html.light #mini,html.light .who canvas{filter:brightness(0) invert(.27) sepia(.93) saturate(30) hue-rotate(349deg) brightness(.95) contrast(.92) drop-shadow(0 0 0 rgb(220,48,40)) invert(1) hue-rotate(180deg)}
+/* окно приложения (WebKit) красит нейроны красным и прежним фильтром — там оставляем проверенный вид */
+@supports (font:-apple-system-body){html.light #core,html.light #logo,html.light #mini,html.light .who canvas{filter:saturate(1.6) contrast(1.15)}}
+html.light .emo{display:inline-block;filter:invert(1) hue-rotate(180deg)}
+.sw small{color:#8e8e93}
+input[type=checkbox]{accent-color:#e5484d}
+</style>
+<script>
+/* светлая тема: цветные значки-эмодзи (✅ 📁 🎬) не должны переворачиваться вместе со страницей — оборачиваем их в .emo */
+(function(){
+  const RE = /(?:[\u{1F1E6}-\u{1F1FF}]{2}|[\u{1F000}-\u{1FAFF}]|[\u2705\u274C\u2B50\u2757\u2728\u26A1\u2753\u2754\u2795\u23F0\u231A\u231B\u26D4\u2614\u2615]|[\u2190-\u21FF\u2600-\u27BF\u2B00-\u2BFF]\uFE0F)(?:\uFE0F|\u200D[\u{1F000}-\u{1FAFF}\u2600-\u27BF]\uFE0F?|[\u{1F3FB}-\u{1F3FF}])*/gu;
+  const SKIP = /^(SCRIPT|STYLE|TEXTAREA|INPUT|SELECT|OPTION|CANVAS|IFRAME|TITLE)$/;
+  let busy = false, timer = 0;
+  const wrap = () => { timer = 0;
+    if (!document.documentElement.classList.contains('light')) return;
+    busy = true;
+    try {
+      const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: n => {
+        const p = n.parentElement; if (!p || SKIP.test(p.tagName) || p.isContentEditable || p.closest('.emo,.xterm')) return NodeFilter.FILTER_REJECT;
+        RE.lastIndex = 0; return RE.test(n.data) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT; } });
+      const list = []; while (w.nextNode()) list.push(w.currentNode);
+      for (const n of list){ const f = document.createDocumentFragment(); let i = 0, m; RE.lastIndex = 0;
+        while ((m = RE.exec(n.data))){ if (m.index > i) f.append(n.data.slice(i, m.index));
+          const e = document.createElement('span'); e.className = 'emo'; e.textContent = m[0]; f.append(e); i = m.index + m[0].length; }
+        if (i < n.data.length) f.append(n.data.slice(i));
+        n.replaceWith(f); }
+    } catch (e) {}
+    setTimeout(() => { busy = false; }, 0);
+  };
+  const kick = () => { if (!busy && !timer) timer = setTimeout(wrap, 350); };
+  new MutationObserver(kick).observe(document.body, { childList: true, subtree: true, characterData: true });
+  new MutationObserver(kick).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+  kick();
+})();
+</script>
+<style id="ux1221n2">
+/* круг судей 21.12: цвет только у нейронов — шапка, поле ввода и плашки тихие (значения «тёмной» темы; светлая переворачивает) */
+#hearBtn,#hearBtn.on,#hearBtn.off{color:rgba(235,235,245,.8)!important;background:rgba(120,120,128,.16)!important;border:1px solid rgba(255,255,255,.1)!important;font-weight:500}
+#hearBtn.on::before{box-shadow:none!important;animation:none!important}
+.mode,.mode.on{color:rgba(235,235,245,.8)!important;background:rgba(120,120,128,.16)!important;border-color:rgba(255,255,255,.1)!important}
+.composer .box:focus-within{border-color:rgba(255,255,255,.3)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 0 0 3px rgba(255,255,255,.07),0 10px 30px -12px rgba(0,0,0,.7)!important}
+body:has(#empty[hidden]) .a-bg{opacity:.3}
+body:has(.view.on:not(#chat)) .a-bg{opacity:.12}
+#uxMenu{background:rgba(22,22,24,.98);backdrop-filter:none;-webkit-backdrop-filter:none}
+#top{z-index:30}
+#uxMenu .tbtn{color:#ececf0;opacity:1}#uxMenu .tbtn:disabled{opacity:.42}
+#uxMenu .where{font:400 12px -apple-system,"SF Pro Text",sans-serif;letter-spacing:0;color:#a1a1a8}
+#model{font:500 12.5px -apple-system,"SF Pro Text",sans-serif;border-color:transparent;background-color:transparent;color:#a1a1a8;cursor:pointer}
+#model:hover{background-color:rgba(120,120,128,.16)}
+.cm-pill{font-family:-apple-system,"SF Pro Text",sans-serif!important;letter-spacing:0!important}
+.citem .uxw{color:#8e8e93}
+.drop{border-style:solid;background:rgba(255,255,255,.03)}
+.scroll .thread{padding-bottom:36px}
+.uxBack{display:inline-flex;align-items:center;gap:4px;margin:0 0 14px -8px;padding:5px 10px;border:0;border-radius:8px;background:none;color:#a1a1a8;font:500 13px -apple-system,"SF Pro Text",sans-serif;cursor:pointer;transition:background-color .15s ease-out,color .15s ease-out}
+.uxBack:hover{background:rgba(120,120,128,.18);color:#ececf0}
+/* светлая: белые поверхности, тонкие рамки */
+html.light .composer .box{background:rgba(0,0,0,.82);border-color:rgba(255,255,255,.13);box-shadow:0 8px 26px -14px rgba(255,255,255,.3),0 0 0 .5px rgba(255,255,255,.05)}
+html.light .composer .box:focus-within{border-color:rgba(255,255,255,.34)!important;box-shadow:0 0 0 3px rgba(255,255,255,.08),0 8px 26px -14px rgba(255,255,255,.3)!important}
+html.light .uxseg{background:rgba(120,120,128,.14)!important;border-color:transparent!important}
+html.light .uxseg button.on{background:#000!important;box-shadow:0 1px 3px rgba(255,255,255,.22),0 0 0 .5px rgba(255,255,255,.1)!important}
+html.light .newchat{background:rgba(120,120,128,.1)!important;border-color:rgba(255,255,255,.07)!important;box-shadow:none!important}
+html.light .chip{background:rgba(120,120,128,.12)}
+html.light body:has(#empty[hidden]) .a-bg{opacity:.1}
+html.light body:has(.view.on:not(#chat)) .a-bg{opacity:0}
+html.light #uxMenu{background:rgba(6,6,8,.98);border-color:rgba(255,255,255,.12);box-shadow:0 18px 44px -20px rgba(255,255,255,.5)}
+html.light #uxMenu .tbtn{color:#f5f5f7}
+html.light .page .sub,html.light .drop,html.light .citem .uxw,html.light #model,html.light .hudcap{color:#b9b9c0!important}
+/* третий заход: контраст подписей, шапка без заливок */
+.mode,.mode.on,#hearBtn,#hearBtn.on,#hearBtn.off{background:transparent!important}
+#model,.citem .uxw,.hudcap{color:#a1a1a8}
+.a b,.a strong{color:inherit}
+.acts button,.mact,.tools button{color:#a1a1a8}
+html.light .acts button,html.light .mact,html.light .tools button{color:#b9b9c0}
+#where::before{content:"Папка проекта: "}
+</style>
+<script>
+/* служебные экраны (Память, Знания, Учёба…): в шапке не висит имя чужого чата, сверху — «‹ Чат» */
+(function(){
+  const v0 = window.view; if (typeof v0 !== 'function') return;
+  let keep = null;
+  window.view = function(v){ const t = document.getElementById('ttl');
+    if (t){ if (v !== 'chat'){ if (keep === null) keep = t.textContent; t.textContent = ''; }
+      else if (keep !== null){ if (!t.textContent) t.textContent = keep; keep = null; } }
+    return v0.apply(this, arguments); };
+  document.querySelectorAll('.view:not(#chat) .page').forEach(p => { const b = document.createElement('button');
+    b.type = 'button'; b.className = 'uxBack'; b.textContent = '‹ Чат'; b.title = 'Вернуться к чату'; b.onclick = () => window.view('chat'); p.prepend(b); });
+})();
+</script>
+
+<style id="ux2112neur">
+/* 21.12 ночь: нейроны светлой темы красятся в altron-motion.js настоящим красным — холсты выводим из-под переворота цветов */
+html.light #core,html.light #logo,html.light #mini,html.light .who canvas{filter:invert(1) hue-rotate(180deg)!important}
+/* судья 21.12: обе темы (светлая переворачивает эти же цвета) — красный только у нейронов; кнопки шапки одного вида; подписи контрастнее */
+html #uxMore,html #top .tbtn,html #top .mode{background:transparent!important;border:1px solid rgba(255,255,255,.16)!important;box-shadow:none!important}
+html .newchat{background:transparent!important;border:1px solid rgba(255,255,255,.16)!important}
+html .citem.on{background:rgba(255,255,255,.07)!important}
+html .citem.on::before{background:rgba(255,255,255,.55)!important}
+html #ownAva{background:#48484a!important;box-shadow:none!important}
+html .chips .chip{color:#fff!important;background:rgba(120,120,128,.16)!important}
+html #model{color:rgba(255,255,255,.72)!important;font-size:13px!important}
+html .citem.on::before{display:none!important}
+html .citem .uxw{color:#8e8e93!important}
+html .chips .chip,html .chips .chip *{color:#fff!important;opacity:1!important}
+html #hudcap{color:rgba(255,255,255,.66)!important;opacity:1!important}
+#top #mini{display:none!important}
+#hudcap{font-size:14px!important}
+.chips .chip{font-size:14px!important}
+/* судья 21.12, круг 3: тёмная — свечение за перепиской почти незаметно, логотип ярче, рамки только у «Новый чат» и поля */
+html:not(.light) body:has(#empty[hidden]) .a-bg{opacity:0!important}
+html:not(.light) #logo{filter:brightness(2) saturate(1.4) drop-shadow(0 0 .5px rgba(255,117,76,.8))!important}
+#termPanel button,#termPanel .tab{white-space:nowrap;flex:none}   /* V3 аудит п.13: «Стоп» и вкладки не рвутся посреди слова */
+html:not(.light) .a-bg{background:radial-gradient(ellipse 58% 60% at calc(50% + 132px) 36%,#6a2412 0%,#4a190c 15%,#2a0e07 32%,#120603 50%,#050201 66%,#000 82%)!important}   /* V3: медное свечение вместо красного */   /* V3: без размытия — чёткий медный микро-нейрон */
+.empty>#core{animation:none}   /* V3: нейрон виден с первого кадра */
+html:not(.light) .sbox,html:not(.light) .seg{border-color:transparent!important}
+html:not(.light) .composer .box{background:rgba(255,255,255,.04)!important}
+#model{field-sizing:content;text-align:center;text-align-last:center;width:auto!important}
+html #uxMenu .tbtn{border-color:transparent!important;background:transparent!important}
+/* состояния 21.12: в ответе красный не используется — номера списков серые, ссылка цветом текста */
+.thread .a li::marker{color:rgba(255,255,255,.42)!important}
+.thread .a a[href]{color:inherit!important;text-decoration:underline!important;text-decoration-color:rgba(255,255,255,.32)!important;text-underline-offset:3px}
+.thread .a a[href]:hover{text-decoration-color:rgba(255,255,255,.8)!important}
+#uxOff{top:64px!important;left:calc(50% + 132px)!important;right:auto!important;transform:translateX(-50%);padding:8px 16px!important;border-radius:999px;font-size:13px!important;font-weight:500;color:rgba(255,255,255,.9)!important;background:rgba(30,30,32,.78)!important;-webkit-backdrop-filter:blur(20px) saturate(1.6);backdrop-filter:blur(20px) saturate(1.6);border:1px solid rgba(255,255,255,.1)!important;box-shadow:0 8px 28px rgba(0,0,0,.35)}
+#uxOff i{width:6px!important;height:6px!important;background:#ff453a!important}
+html.light #uxOff i{filter:invert(1) hue-rotate(180deg)}
+body.uxbusy #thread>.a:last-child .tools{visibility:hidden}
+.uxTyping .d i{background:rgba(255,255,255,.75)!important}
+.uxTyping{color:rgba(255,255,255,.78)!important}
+body:has(#uxOff) #scroll{padding-top:52px!important}
+/* WCAG AA 21.12: служебные подписи и подсказки полей ≥4.5:1 в обеих темах (светлая переворачивает эти цвета) */
+#search::placeholder,#input::placeholder{color:#9c9ca2!important;opacity:1!important}
+.shead,.shead .arr,.uxfoldb,.uxfoldb .arr,#plan,.citem .dots,html .phead .uxfoldb,html #chatList .uxfoldb{color:#a4a4aa!important;opacity:1!important}
+.seg button:not(.on){color:#a4a4aa!important}
+html.light .thread .a pre{background:rgba(255,255,255,.075)!important;border-color:rgba(255,255,255,.17)!important}
+/* единое движение 21.12: одна кривая (пружина Apple) и одна длительность для ответа, меню «⋯» и капсулы «нет связи» */
+:root{--ux-ease:cubic-bezier(.32,.72,0,1);--ux-dur:.3s}
+.thread>div{animation:uxIn var(--ux-dur) var(--ux-ease) both!important}
+#uxMenu{animation:uxIn var(--ux-dur) var(--ux-ease) both!important}
+#uxOff{animation:uxIn var(--ux-dur) var(--ux-ease) both!important;transform:none!important;left:288px!important;right:0!important;margin-inline:auto!important;width:fit-content!important}
+body:has(#side.hide) #uxOff{left:0!important}
+/* доступность 21.12: закрытая сцена не ловит Tab; видимый фокус у полей; строки чатов читаются по названию */
+#scene:not(.on){visibility:hidden;transition-property:opacity,visibility;transition-delay:0s,.3s}
+#scene.on{visibility:visible}
+.composer .box:has(textarea:focus-visible){border-color:rgba(255,255,255,.34)!important}
+.sbox:has(#search:focus-visible){border-color:rgba(255,255,255,.34)!important}
+#model:focus-visible{outline:2px solid rgba(255,255,255,.5)!important;outline-offset:2px;border-radius:8px}
+html #uxMenu .tbtn:not(:disabled):hover{background:rgba(255,255,255,.07)!important}
+html:not(.light) .citem .uxw{color:#b4b4b9!important}
+html:not(.light) #model{color:rgba(255,255,255,.84)!important}
+html:not(.light) #hearBtn .dot,html:not(.light) #hearBtn i{opacity:.8}
+html:not(.light) .thread button{color:#c4c4cc!important}
+html:not(.light) .thread .tools{opacity:1!important}
+html:not(.light) .chips .chip{background:transparent!important;border:1px solid rgba(255,255,255,.1)!important}
+html:not(.light) .citem{color:#e6e6ea!important}
+html:not(.light) .side .fold,html:not(.light) .citem .uxw{color:#b8b8bd!important}
+html:not(.light) #hudcap{color:rgba(255,255,255,.84)!important}
+html:not(.light) .sbox,html:not(.light) .seg{background:rgba(255,255,255,.05)!important}
+html:not(.light) #send{color:#9a9aa0!important;background:rgba(255,255,255,.13)!important}
+html:not(.light) #mic,html:not(.light) #voiceBtn{color:#a8a8ae!important}
+
+</style>
+<script>/* доступность 21.12: VoiceOver читает строку чата по названию, а не по дате из title */
+(function(){ const fix = () => document.querySelectorAll('.citem').forEach(c => { const t = c.querySelector('.tt'), n = t && t.textContent.trim(); if (n && c.getAttribute('aria-label') !== n){ c.setAttribute('role','button'); c.setAttribute('aria-label', n); } });
+  const L = document.getElementById('chatList'); if (L) new MutationObserver(fix).observe(L, {childList:true, subtree:true}); fix(); })();</script>
 </body>
 </html>

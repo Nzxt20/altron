@@ -41,6 +41,7 @@ PLUGIN_WORDS = re.compile(
     r"agent\w*|агент\w*|plugin\w*|плагин\w*|skill\w*|навык\w*|инструмент\w*)\b", re.I)
 ACTIVATE_WORDS = re.compile(r"\b(?:activate\w*|активир\w*|aktivir\w*|включи|vklyuch\w*|подключи|podklyuch\w*)\b", re.I)
 WATCH = re.compile(r"^\s*/?watch\b", re.I)
+MEDIA_WORDS = re.compile(r"видео|ролик|клип|фото|картинк|музык|песн|трек|файл|канал|шортс|рилс|video|photo|music|file|youtube|ютуб", re.I)
 
 README_NAMES = ("readme.md", "readme.rst", "readme.txt")
 LICENSE_NAMES = ("license", "license.md", "license.txt", "licence", "copying")
@@ -75,6 +76,8 @@ def is_plugin_install_request(text: str) -> bool:
     # YouTube from GitHub". Treat an install verb plus a GitHub source as an
     # install request; exact owner/repo is not required for discovery.
     has_github_source = bool(re.search(r"github|git\s*hub|гитхаб|гитхуб|гитхюб|гитхоб", text, re.I))
+    if not has_github_source and MEDIA_WORDS.search(text) and not re.search(r"plugin|плагин|skill|навык|\bmcp\b", text, re.I):
+        return False    # «загрузи видео через агента», «скачай ролик инструментом» — это про ролик, не про плагин (hunt-c HC4)
     return bool(PLUGIN_WORDS.search(text) or has_github_source)
 
 
@@ -608,6 +611,8 @@ def command(text: str, state: dict) -> str | None:
     read_only = bool(re.search(r"\b(?:прочитай|проверь|посмотри|read|inspect|изучи)\b", low))
 
     choice, choosing = _candidate_selection(stripped, state)
+    if not choosing and state.get("github_candidates"):
+        state.pop("github_candidates", None)   # номер — только сразу после списка; «2» через пять реплик не ставит чужой код (hunt-c HC6)
     if choosing:
         candidates = state.get("github_candidates") or []
         if choice is None or choice < 1 or choice > len(candidates):

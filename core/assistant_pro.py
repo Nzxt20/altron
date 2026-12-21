@@ -74,10 +74,15 @@ def _atomic(p: Path, text: str) -> None:
 
 
 def _num_fmt(x: float) -> str:
+    if isinstance(x, int):   # nb #56: целые считаем и печатаем точно (было float → «…635 264» вместо «…635 269»)
+        return f"{x:,}".replace(",", " ")
     if x != x or x in (math.inf, -math.inf):
         return "не число"
     if abs(x - round(x)) < 1e-9 and abs(x) < 1e15:
         return f"{int(round(x)):,}".replace(",", " ")
+    if abs(x) >= 1e15:   # nb #56: у float больше 15 цифр — мусор; говорим честно «примерно»
+        mant, ex = f"{x:.6e}".split("e")
+        return f"примерно {mant.rstrip('0').rstrip('.').replace('.', ',')}·10^{int(ex)}"
     return f"{x:,.4f}".rstrip("0").rstrip(".").replace(",", " ")
 
 
@@ -89,7 +94,8 @@ WORDNUM = {"ноль": 0, "один": 1, "одна": 1, "одну": 1, "два":
            "четырнадцать": 14, "пятнадцать": 15, "шестнадцать": 16, "семнадцать": 17, "восемнадцать": 18,
            "девятнадцать": 19, "двадцать": 20, "тридцать": 30, "сорок": 40, "пятьдесят": 50, "шестьдесят": 60,
            "семьдесят": 70, "восемьдесят": 80, "девяносто": 90, "сто": 100, "двести": 200, "триста": 300,
-           "четыреста": 400, "пятьсот": 500, "шестьсот": 600, "семьсот": 700, "восемьсот": 800, "девятьсот": 900}
+           "четыреста": 400, "пятьсот": 500, "шестьсот": 600, "семьсот": 700, "восемьсот": 800, "девятьсот": 900,
+           "полтора": 1.5, "полторы": 1.5}
 SCALE = {"тысяча": 1e3, "тысячи": 1e3, "тысяч": 1e3, "тыс": 1e3, "миллион": 1e6, "миллиона": 1e6, "миллионов": 1e6,
          "млн": 1e6, "миллиард": 1e9, "миллиарда": 1e9, "миллиардов": 1e9, "млрд": 1e9}
 
@@ -100,7 +106,7 @@ def _words_to_digits(s: str) -> str:
     out, i = [], 0
     while i < len(toks):
         t = toks[i]
-        if t.strip() and t in WORDNUM:
+        if t.strip() and (t in WORDNUM or t in ("тысяча", "миллион", "миллиард")):   # «тысяча двести» → 1200
             total, cur, j, last = 0.0, 0.0, i, i
             while j < len(toks):
                 w = toks[j]
@@ -108,7 +114,10 @@ def _words_to_digits(s: str) -> str:
                     j += 1
                     continue
                 if w in WORDNUM:
-                    cur += WORDNUM[w]
+                    v = WORDNUM[w]
+                    if (v >= 100 and cur % 1000 >= 100) or (10 <= v < 100 and cur % 100 >= 10) or (v < 10 and (cur % 10 or 10 <= cur % 100 < 20)):
+                        break   # 21.12 аудит #76: «сто сто», «два три» — два числа подряд, не складываем
+                    cur += v
                     last = j
                 elif w in SCALE and (cur or total == 0):
                     total += (cur or 1) * SCALE[w]
@@ -128,11 +137,16 @@ def _words_to_digits(s: str) -> str:
 
 def _to_expr(low: str) -> str | None:
     s = " " + low.lower().replace("ё", "е") + " "
+    if re.fullmatch(r"\s*(?:[а-я ]+\s)?(\d+)\s*!\s*", s):             # «5!» был 5; «2+3!» — это восклицание
+        s = re.sub(r"(\d+)\s*!", r"fact(\1)", s)
+    s = re.sub(r"факториал\w*\s+(?:от\s+|числа\s+)?(\d+)", r"fact(\1)", s)
     s = re.sub(r"[?!]+", " ", s)
     s = re.sub(r"\b(сколько будет|сколько получится|сколько это|посчитай мне|посчитай|вычисли|реши|а сколько|будет)\b", " ", s)
+    s = re.sub(r"факториал\w*\s+(?:от\s+|числа\s+)?(\S+)", r"факториал \1", s)
+    s = re.sub(r"\b\d{1,3}(?: \d{3})+\b", lambda m: m.group(0).replace(" ", ""), s)   # 1 000 000 (до слов: «сто сто» — не 100100)
     s = _words_to_digits(s)
+    s = re.sub(r"факториал\s+(\d+)", r"fact(\1)", s)
     s = re.sub(r"(?<=\d),(?=\d)", ".", s)
-    s = re.sub(r"(?<=\d) (?=\d{3}\b)", "", s)                      # 1 000 000
     s = re.sub(r"(\d+(?:\.\d+)?)\s*(тысяч\w*|тыс|миллиард\w*|млрд|миллион\w*|млн)\b",
                lambda m: f"({m.group(1)}*{int(SCALE[next(k for k in SCALE if m.group(2).startswith(k[:4]) or m.group(2) == k)])})", s)
     s = re.sub(r"(\d+(?:\.\d+)?)\s*(?:%|процент\w*)\s+от\s+(\(?[\d.*()]+\)?)", r"((\1/100)*\2)", s)
@@ -144,8 +158,11 @@ def _to_expr(low: str) -> str | None:
         s = re.sub(a, f" {b} ", s)
     s = s.replace("×", "*").replace("÷", "/").replace("^", "**").replace(":", "/")
     s = re.sub(r"(?<=\d)\s*[xх]\s*(?=\d)", "*", s)
+    s = re.sub(r"(?<=\d)\s+на\s+(?=\d)", "*", s)   # 21.12 аудит #77: «50 на 50», как в быстром калькуляторе
     s = s.strip(" .=")
-    if not re.search(r"\d", s) or not re.fullmatch(r"[\d\s+\-*/().%sqrt]+", s):
+    if re.search(r"[\d)]\s+[\d(]", s):
+        return None   # 21.12 аудит #76: «реши 3 5», «сто сто» — два числа подряд, не склеиваем
+    if not re.search(r"\d", s) or not re.fullmatch(r"(?:[\d\s+\-*/().%]|sqrt|fact)+", s):
         return None
     return re.sub(r"\s+", "", s)
 
@@ -175,6 +192,11 @@ def safe_eval(expr: str) -> float:
                 return f(a, b)
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "sqrt" and len(n.args) == 1 and not n.keywords:
             return math.sqrt(ev(n.args[0]))
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "fact" and len(n.args) == 1 and not n.keywords:
+            v = ev(n.args[0])
+            if v != int(v) or not 0 <= v <= 170:
+                raise ValueError("факториал")
+            return math.factorial(int(v))   # nb #56: точно, без float
         raise ValueError("недопустимо")
     if len(expr) > 200:
         raise ValueError("длинно")
@@ -182,7 +204,8 @@ def safe_eval(expr: str) -> float:
 
 
 def calc(text: str) -> str | None:
-    if re.search(r"доллар|евро|\bсум(ах|ов|ы|е)?\b|рубл|dollar|euro|so'?m\b|valyut|валют|курс", text, re.I):
+    if re.search(r"доллар|евро|\bсум(ах|ов|ы|е)?\b|рубл|dollar|euro|so'?m\b|valyut|валют|курс", text, re.I) \
+            or re.search(r"\b(?:[01]?\d|2[0-3]):[0-5]\d\b", text):   # 21.12 аудит #89: «12:30» — время, не деление
         return None   # 03.12 release: «сколько будет 100 долларов в сумах» отвечало «100» — это конвертация, не арифметика
     e = _to_expr(text)
     if not e:
@@ -193,21 +216,53 @@ def calc(text: str) -> str | None:
         return "На ноль делить нельзя."
     except (ValueError, SyntaxError, OverflowError, TypeError):
         return None
-    return _num_fmt(float(v))
+    return _num_fmt(v if isinstance(v, int) else float(v))   # nb #56
 
 
 def days_to(phrase: str) -> str | None:
     w = _mod("when")
-    p = w.parse(phrase.lower().strip(" .?!"))
+    low = phrase.lower().strip(" .?!")
+    # 21.12 bug-hunt: «до нового года», «до навруза» было None; «4 дн. (0 нед. 4 дн.)» — голос читал сокращения
+    hol = {r"нов\w*\s+год\w*": "1 января", r"навруз\w*|наврўз\w*|navro'?z\w*": "21 марта", r"8\s+марта|женск\w+\s+д\w+": "8 марта",
+           r"дн\w+\s+независимост\w+": "1 сентября", r"рождеств\w*": "7 января"}
+    for rx, day in hol.items():
+        if re.search(rx, low):
+            low = day
+            break
+    if re.search(r"д(?:ня|нём|ень)\s+рожден|днюх", low):   # 21.12 bug-hunt: «до дня рождения» было None — берём дату из памяти
+        who = re.sub(r".*рожден\w*\s*|.*днюх\w*\s*", "", low).strip()
+        day = None
+        if re.search(r"\d", who) and w.parse(who):   # nb #57: «до дня рождения 5 марта» — дата сказана, в памяти не ищем
+            day, who = who, ""
+        try:
+            import brain
+            for f in ([] if day else brain.facts(all=True)):
+                t = str(f.get("text", "")).lower()
+                if "рожден" not in t or (who and who[:4] not in t) or (not who and re.search(r"\b(мам|пап|брат|сестр|жен|сын|доч|друг)", t)):
+                    continue
+                mm = re.search(r"\b(\d{1,2})(?:-?го)?\s+(январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)\w*", t)
+                if mm:
+                    day = f"{mm.group(1)} " + {"январ": "января", "феврал": "февраля", "март": "марта", "апрел": "апреля", "май": "мая", "мая": "мая",
+                                                "июн": "июня", "июл": "июля", "август": "августа", "сентябр": "сентября", "октябр": "октября",
+                                                "ноябр": "ноября", "декабр": "декабря"}[mm.group(2)]
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+        if not day:
+            return "Не знаю дату дня рождения. Скажите, например: «запомни, мой день рождения 5 мая»."
+        low = day
+    p = w.parse(low)
     if not p:
         return None
     target = dt.datetime.fromtimestamp(p[0]).date()
     d = (target - dt.date.today()).days
+    rp = _mod("ru_plural")
     if d < 0:
-        return f"Эта дата уже прошла ({-d} дн. назад)."
+        return f"Эта дата уже прошла ({rp.pl(-d, 'день', 'дня', 'дней')} назад)."
     if d == 0:
         return "Это сегодня."
-    return f"До {target:%d.%m.%Y} осталось {d} дн. ({d // 7} нед. {d % 7} дн.)."
+    weeks = f" ({rp.pl(d // 7, 'неделя', 'недели', 'недель')}" + (f" и {rp.pl(d % 7, 'день', 'дня', 'дней')})" if d % 7 else ")") if d >= 7 else ""
+    return f"До {target:%d.%m.%Y} {rp.word(d, 'остался', 'осталось', 'осталось')} {rp.pl(d, 'день', 'дня', 'дней')}{weeks}."
 
 
 # =====================================================================
@@ -215,9 +270,10 @@ def days_to(phrase: str) -> str | None:
 # =====================================================================
 def norm_phone(raw: str) -> str | None:
     d = re.sub(r"\D", "", raw)
-    if len(d) == 9 and d[0] == "9":
+    # 21.12 bug-hunt: принимались только коды на 9 — Humans 33, Mobiuz 88, 77, 20, 50, 55 и городские 71 давали «номер не похож»
+    if len(d) == 9 and d[0] in "235789":
         d = "998" + d
-    if len(d) == 12 and d.startswith("998") and d[3] == "9":
+    if len(d) == 12 and d.startswith("998") and d[3] in "2356789" and d[3:5] not in ("00",):
         return "+" + d
     return None
 
@@ -428,7 +484,7 @@ def check_requisites(text: str) -> list[str]:
     for m in re.finditer(r"(?<!\d)(?:\+\s*)?998[\s()\-]*\d[\d\s()\-]*", t):
         p = norm_phone(m.group(0))
         t = t.replace(m.group(0), " ")
-        msgs.append(f"Телефон {p}: формат верный." if p else f"Телефон «{m.group(0).strip()}»: нужно +998 и 9 цифр, начиная с 9.")
+        msgs.append(f"Телефон {p}: формат верный." if p else f"Телефон «{m.group(0).strip()}»: нужно +998 и 9 цифр (код оператора или города, например 90, 33, 71).")
     for m in re.finditer(r"(?<!\d)\d{20}(?!\d)", t):
         msgs.append("Счёт: 20 цифр, формат верный.")
     for m in re.finditer(r"(?<![\d.])\d{9}(?![\d])", t):
@@ -466,6 +522,9 @@ def _slang() -> list[dict]:
     return t if isinstance(t, list) and t else DEFAULT_SLANG
 
 
+_SLANG_AMBIG = {"макс", "обмен", "бу", "кредит", "кредитка", "копия", "китаец", "оригинал", "бирж"}   # обычные слова вне разговора о телефоне
+
+
 def normalize_client(text: str) -> str:
     """«айфон 16 про макс» → «iPhone 16 Pro Max»; сленг → слова из прайса."""
     s = text
@@ -474,8 +533,9 @@ def normalize_client(text: str) -> str:
                                                     "плюс": " Plus", "plus": " Plus", "мини": " Mini", "mini": " Mini", "эйр": " Air",
                                                     "air": " Air", "е": "e", "e": "e"}.get(re.sub(r"\s+", " ", (m.group(2) or "").lower()), "")), s)
     pairs = sorted(((w, t.get("to", w)) for t in _slang() for w in t.get("say", [])), key=lambda p: -len(p[0]))
+    phone = re.search(r"(?i)iphone|айфон|телефон|смартфон|samsung|самсунг|galaxy|галакси|redmi|редми|xiaomi|сяоми|pixel|\d{2}\s*(?:про|pro)", s)
     for w, to in pairs:
-        if to == w:
+        if to == w or (w.lower() in _SLANG_AMBIG and not phone):   # 21.12 аудит #95: «Макс написал», «обмен валюты»
             continue
         s = re.sub(rf"(?i)(?<![\w/]){re.escape(w)}(?![\w/])", lambda m, to=to: to, s)
     s = re.sub(r"\b(Pro)\s+Pro\b", r"\1", s)
@@ -606,6 +666,8 @@ def block_time(text: str, state: dict) -> str:
     if not (0 <= h1 < 24 and 0 <= h2 < 24 and m1 < 60 and m2 < 60):
         return "Время какое-то странное, назовите часы от 0 до 23."
     mins = (h2 * 60 + m2) - (h1 * 60 + m1)
+    if mins <= 0 and h2 < h1:
+        mins += 24 * 60   # 21.12 аудит #92: «с 23 до 2» — через полночь
     if mins <= 0 or mins > 12 * 60:
         return "Конец должен быть позже начала и не больше 12 часов."
     pim = _mod("apple_pim")
@@ -768,7 +830,8 @@ def next_steps(done: str) -> str:
 # =====================================================================
 # разбор фраз
 # =====================================================================
-RX_LEVEL_SET = re.compile(r"^уровень автономии\s*[:=]?\s*([0-3])\s*$")
+RX_LEVEL_SET = re.compile(r"^(?:(?:поставь|установи|сделай|включи)\s+)?уровень автономии\s*(?:на\s+)?[:=]?\s*([0-3]|ноль|нуль|один|два|три)\s*$")   # аудит #93
+_LEVEL_W = {"ноль": 0, "нуль": 0, "один": 1, "два": 2, "три": 3}
 RX_LEVEL_GET = re.compile(r"^(?:какой\s+)?(?:у\s+тебя\s+|сейчас\s+)?уровень автономии(?:\s+сейчас)?$")
 RX_REQ = re.compile(r"^(?:проверь|проверка)\s+реквизит\w*\s*[:\-—]?\s*(.+)$", re.I | re.S)
 RX_SLANG = re.compile(r"^что\s+(?:значит|такое|означает)\s+[«\"]?(.{2,40}?)[»\"]?$")
@@ -792,7 +855,8 @@ def command(text: str, state: dict) -> str | None:
     if not low:
         return None
     if RX_LEVEL_SET.match(low):
-        return set_level(int(RX_LEVEL_SET.match(low).group(1)))
+        g = RX_LEVEL_SET.match(low).group(1)
+        return set_level(int(g) if g.isdigit() else _LEVEL_W[g])
     if RX_LEVEL_GET.match(low):
         n = get_level()
         return f"Уровень автономии {n}: {LEVELS[n]}. Сменить: «уровень автономии 0–3»."

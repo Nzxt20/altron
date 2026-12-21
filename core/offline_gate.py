@@ -53,7 +53,8 @@ def allowed() -> bool:
         return True
     try:
         import netwatch
-        return netwatch.is_offline()
+        # 21.12 opt: быстрый сторож голоса видит «сети нет» раньше флага главного сторожа (5–15 с) — офлайн-мозг сразу
+        return netwatch.is_offline() or netwatch.egress_down()
     except Exception:  # noqa: BLE001
         return False
 

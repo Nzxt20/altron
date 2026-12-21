@@ -43,8 +43,11 @@ def _flat(url: str, n: int, lang: str) -> dict:
     try:
         r = subprocess.run([YTDLP, url, "--flat-playlist", "--playlist-end", str(n), "-J",
                             "--extractor-args", f"youtube:lang={lang}"], capture_output=True, text=True, timeout=180)
+        if r.returncode and not r.stdout.strip():   # 21.12 аудит #383: сбой yt-dlp раньше не писался никуда
+            out(f"yt-dlp {url}: код {r.returncode} {r.stderr.strip()[-160:]}")
         return json.loads(r.stdout or "{}") or {}
-    except (subprocess.TimeoutExpired, json.JSONDecodeError):
+    except (subprocess.TimeoutExpired, json.JSONDecodeError) as e:
+        out(f"yt-dlp {url}: {type(e).__name__}")
         return {}
 
 
@@ -100,7 +103,7 @@ def ideas(rows: list[dict]) -> str:
     prompt = (f"Ты продюсер техно-канала {BRAND} (Узбекистан, обзоры смартфонов, узбекский/русский язык). "
               "Вот видео конкурентов, которые сильнее всего обогнали обычные просмотры своего канала:\n" + lines +
               "\n\nКоротко по-русски: 1) какие ТЕМЫ сейчас заходят (3–5 пунктов); 2) какие ФОРМАТЫ и приёмы в "
-              "заголовках работают (3–5 пунктов); 3) 5 конкретных идей видео для {BRAND} с рабочим "
+              f"заголовках работают (3–5 пунктов); 3) 5 конкретных идей видео для {BRAND} с рабочим "
               "заголовком на узбекском и пояснением по-русски. Без воды, только по этим данным: модели и годы бери "
               "из списка, не выдумывай старые (сейчас " + f"{dt.date.today():%Y}" + " год).")
     try:
@@ -140,6 +143,14 @@ def run_once() -> str:
     snaps = sorted(p for p in SNAP.glob("*.json") if not p.name.startswith("._"))
     prev = json.loads(snaps[-1].read_text(encoding="utf-8")) if snaps else None
     cur = collect()
+    # 21.12 аудит #383: канал без ответа (0 видео) — берём прошлые данные; не ответил никто — снимок не пишем
+    empty = [cid for cid, ch in cur.items() if not ch.get("videos")]
+    if cur and len(empty) == len(cur):
+        out("ни один канал не ответил — снимок не сохраняю")
+        return "Конкуренты: YouTube не ответил, снимок не сохранён."
+    for cid in empty:
+        if prev and prev.get(cid, {}).get("videos"):
+            cur[cid] = {**prev[cid], "stale": True}
     (SNAP / f"{dt.datetime.now():%Y-%m-%d_%H%M}.json").write_text(json.dumps(cur, ensure_ascii=False),
                                                                     encoding="utf-8")
     path = report(analyse(cur, prev), prev is None)
@@ -148,22 +159,21 @@ def run_once() -> str:
 
 
 def daemon() -> None:
-    if PID.exists():
-        try:
-            os.kill(int(PID.read_text()), 0)
-            sys.exit("competitors уже работает")
-        except (ProcessLookupError, ValueError):
-            pass
+    import bg_health   # 21.12 аудит #377: PID чужого процесса после перезагрузки не мешает старту
+    if bg_health.pid_alive(PID, "competitors.py"):
+        sys.exit("competitors уже работает")
     PID.write_text(str(os.getpid()))
     out("competitors: старт")
+    import supervisor   # 21.12 audit #305: метка «я жив» для сторожа
     while True:
+        supervisor.beat("competitors")
         snaps = sorted(SNAP.glob("*.json"))
         if not snaps or time.time() - snaps[-1].stat().st_mtime >= CFG["every_hours"] * 3600:
             try:
                 run_once()
             except Exception as e:  # noqa: BLE001
                 out(f"ошибка: {e}")
-        time.sleep(1800)
+        supervisor.nap("competitors", 1800)   # сон с меткой: 30 мин без метки = «завис»
 
 
 if __name__ == "__main__":

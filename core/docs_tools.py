@@ -328,6 +328,10 @@ def save_file(content: str, name: str = "", fmt: str = "") -> str:
         fmt = "md"
     stem = Path(name).stem if name else (content.strip().splitlines() or ["документ"])[0][:40]
     dest = OUT / _safe_name(stem, "." + fmt)
+    k = 2
+    while dest.exists() and k < 1000:   # nb106 21.12: не затираем прежний файл с тем же началом — « (2)», « (3)»…
+        dest = OUT / _safe_name(f"{stem} ({k})", "." + fmt)
+        k += 1
     if DRY:
         return f"[dry] сохранил бы {dest}"
     OUT.mkdir(parents=True, exist_ok=True)
@@ -353,13 +357,16 @@ def last_answer(state: dict) -> str:
     for k in ("last_answer", "last_reply", "last_say"):
         if state.get(k):
             return str(state[k])
-    try:
-        h = A.STATE.get("history") or []
-        for m in reversed(h):
-            if m.get("role") == "assistant" and m.get("content"):
-                return m["content"]
-    except Exception:  # noqa: BLE001
-        pass
+    # nb105 21.12: история живёт в chat_ctx["history"] (окно) и в журнале разговора (A.recent_dialog), а не в STATE["history"]
+    srcs = [lambda: (state.get("chat_ctx") or {}).get("history"), lambda: (A.STATE.get("chat_ctx") or {}).get("history"),
+            lambda: A.STATE.get("history"), lambda: A.recent_dialog(6)]
+    for get in srcs:
+        try:
+            for m in reversed(get() or []):
+                if m.get("role") == "assistant" and str(m.get("content") or "").strip():
+                    return str(m["content"])
+        except Exception:  # noqa: BLE001
+            continue
     return ""
 
 
@@ -385,7 +392,7 @@ def translate_doc(name: str, lang: str = "английский") -> str:
     short = {"английский": "en", "русский": "ru", "узбекский": "uz", "турецкий": "tr", "немецкий": "de"}.get(lang.lower(), "tr")
     fmt = "docx" if p.suffix.lower() in TU_EXT or p.suffix.lower() == ".pdf" else p.suffix.lstrip(".") or "txt"
     r = save_file(res, f"{p.stem}_{short}", fmt)
-    return f"Перевёл на {lang} ({len(ch)} кусков). {r}" + ("" if len(ch) == len(_chunks(txt, 3500)) else " Файл большой — перевёл начало.")
+    return f"Перевёл на {lang} ({__import__('ru_plural').pl(len(ch), 'кусок', 'куска', 'кусков')}). {r}" + ("" if len(ch) == len(_chunks(txt, 3500)) else " Файл большой — перевёл начало.")
 
 
 # ---------- презентации ----------
@@ -526,7 +533,7 @@ def make_presentation(topic: str) -> str:
     if how.startswith("своим"):
         build_pptx(slides, dest)
     subprocess.run(["open", str(dest)], check=False)
-    return f"Готово: презентация «{topic[:40]}», {len(slides)} слайдов, собрана {how}. Файл: {dest}"
+    return f"Готово: презентация «{topic[:40]}», {__import__('ru_plural').pl(len(slides), 'слайд', 'слайда', 'слайдов')}, собрана {how}. Файл: {dest}"
 
 
 # ---------- данные: NL → SQL ----------
@@ -918,7 +925,12 @@ def gen_image(prompt: str) -> str:
     import base64
     import httpx
     OUT.mkdir(parents=True, exist_ok=True)
-    dest = OUT / _safe_name("картинка_" + prompt[:30], ".png")
+    # 21.12 nb #117: своё имя на каждый запуск — повтор при сбое не выдаёт старую картинку за новую и не затирает её
+    import time
+    base = _safe_name("картинка_" + prompt[:30], "") + time.strftime("_%m%d-%H%M%S")
+    dest, i = OUT / (base + ".png"), 2
+    while dest.exists():
+        dest, i = OUT / f"{base}_{i}.png", i + 1
     errs = []
     k = _key("openai.key")
     if k:
@@ -957,13 +969,20 @@ def gen_image(prompt: str) -> str:
             "или Gemini в config/gemini.key (aistudio.google.com/apikey).")
 
 
-def edit_image(name: str, action: str, w: int = 0, h: int = 0, fmt: str = "") -> str:
-    """Правка через sips: resize | crop | rotate | convert | flip. Оригинал не трогаем — копия в ~/Documents/Altron."""
+def edit_image(name: str, action: str, w: int = 0, h: int = 0, fmt: str = "", scale: float = 0) -> str:
+    """Правка через sips: resize | crop | rotate | convert | flip. Оригинал не трогаем — копия в ~/Documents/Altron.
+    scale — доля от исходной ширины («в 2 раза» → 0.5, «50%» → 0.5)."""
     p = find(name, IMG_EXT)
     if not p:
         return f"Не нашёл картинку «{name}»."
     if DRY:
         return "[dry] sips"
+    if action == "resize" and scale:   # nb98 21.12: «в N раз»/«N%» — от исходной ширины, а не N пикселей
+        g0 = subprocess.run(["sips", "-g", "pixelWidth", str(p)], capture_output=True, text=True, timeout=30)
+        m0 = re.search(r"pixelWidth:\s*(\d+)", g0.stdout or "")
+        if not m0:
+            return "Не смог узнать размер картинки — ничего не менял."
+        w, h = max(1, round(int(m0.group(1)) * scale)), 0
     OUT.mkdir(parents=True, exist_ok=True)
     ext = "." + (fmt or p.suffix.lstrip(".")).lower().replace("jpeg", "jpg")
     dest = OUT / f"{p.stem}_правка{ext}"
@@ -1133,10 +1152,21 @@ def handle(t: str, low: str, state: dict) -> str | None:
         num = [int(x) for x in re.findall(r"\d+", a)]
         if "конверт" in t.lower():
             return edit_image(n, "convert", fmt=(re.findall(r"png|jpe?g|heic|tiff|gif", a) or ["png"])[0].replace("jpeg", "jpg"))
-        if t.lower().startswith("поверни"):
-            return edit_image(n, "rotate", num[0] if num else 90)
+        if t.lower().startswith("поверни"):   # nb98: sips крутит по часовой; «против часовой» → 360−N
+            deg = (num[0] if num else 90) % 360
+            return edit_image(n, "rotate", (360 - deg) % 360 if re.search(r"против\s+час", t.lower()) else deg)
         if t.lower().startswith("обрежь") and len(num) >= 2:
             return edit_image(n, "crop", num[0], num[1])
+        k_raz = re.search(r"(\d+(?:[.,]\d+)?)\s*раз", a)
+        k_pct = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:%|процент)", a)
+        if k_raz and float(k_raz.group(1).replace(",", ".")) > 0:
+            f = float(k_raz.group(1).replace(",", "."))
+            return edit_image(n, "resize", scale=f if re.match(r"увелич", t.lower()) else 1 / f)
+        if k_pct and 0 < float(k_pct.group(1).replace(",", ".")) < 1000:
+            f = float(k_pct.group(1).replace(",", ".")) / 100
+            if re.match(r"уменьши", t.lower()) and re.search(r"\bна\s+\d", t.lower()):   # «уменьши на 30%» → 70%
+                f = 1 - f
+            return edit_image(n, "resize", scale=f) if f > 0 else "Так уменьшить нельзя — останется ноль."
         return edit_image(n, "resize", num[0] if num else 1024, num[1] if len(num) > 1 else 0)
     if k == "wf":
         return make_workflow(q)

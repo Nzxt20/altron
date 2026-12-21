@@ -49,7 +49,8 @@ LAYERS = {
     "лес": "anoisesrc=c=pink:a=0.35,lowpass=f=2500,tremolo=f=0.2:d=0.4",
 }
 ALIAS = {"волны": "море", "прибой": "море", "костер": "костёр", "костра": "костёр", "белого": "белый", "дождя": "дождь", "ветра": "ветер",
-         "моря": "море", "леса": "лес", "ручья": "ручей", "розового": "розовый"}
+         "моря": "море", "океана": "море", "океан": "море", "волн": "море", "леса": "лес", "ручья": "ручей", "розового": "розовый",
+         "коричневого": "коричневый", "природы": ["лес", "ручей"], "природа": ["лес", "ручей"], "природу": ["лес", "ручей"]}  # 21.12 nb83
 NOISE = MEM / "noise.json"
 
 
@@ -70,8 +71,9 @@ def _pick(text: str) -> list[str]:
     found = []
     for w in re.findall(r"[а-яё]+", text.lower()):
         w2 = ALIAS.get(w, w)
-        if w2 in LAYERS and w2 not in found:
-            found.append(w2)
+        for x in (w2 if isinstance(w2, list) else [w2]):
+            if x in LAYERS and x not in found:
+                found.append(x)
     return found
 
 
@@ -91,17 +93,23 @@ def noise_start(layers: list[str] | str = "дождь", minutes: int = 30, volum
         return f"Не получилось собрать звук: {r.stderr[:80]}"
     p = subprocess.Popen(["afplay", "-v", str(max(0.05, min(1.0, volume))), str(out)], start_new_session=True)
     NOISE.write_text(json.dumps({"pid": p.pid, "layers": layers, "until": time.time() + minutes * 60}), encoding="utf-8")
-    return f"Включил: {', '.join(layers)}, {minutes} мин. Сказать «выключи шум» — остановлю."
+    return f"Включил: {', '.join(layers)}, {__import__('ru_plural').pl(minutes, 'минута', 'минуты', 'минут')}. Сказать «выключи шум» — остановлю."
 
 
 def noise_stop(quiet: bool = False) -> str:
     try:
         pid = json.loads(NOISE.read_text()).get("pid")
-        if pid and not DRY:
+        alive = False   # 21.12 nb92: убиваем только свой живой afplay, иначе «Шум выключен» — ложь, а SIGTERM чужому
+        try:
+            import psutil
+            alive = bool(pid) and "afplay" in psutil.Process(int(pid)).name().lower()
+        except Exception:  # noqa: BLE001
+            alive = False
+        if alive and not DRY:
             os.kill(int(pid), 15)
         if not DRY:
             NOISE.unlink(missing_ok=True)
-        return "" if quiet else "Шум выключен."
+        return "" if quiet else ("Шум выключен." if alive else "Шум уже не играет.")
     except Exception:  # noqa: BLE001
         return "" if quiet else "Шум и не играл."
 
@@ -347,7 +355,9 @@ def hotkey_setup() -> str:
     d.mkdir(parents=True, exist_ok=True)
     sh = d / "altron_fix_selected.sh"
     sh.write_text('#!/bin/bash\n# Запрос к локальному Альтрону: исправить выделенный текст (инструмент selected_text).\n'
+                  'K="$HOME/Library/Application Support/Altron/local.token"   # 21.12 r3 #259: ключ локального доступа\n'
                   'curl -s -m 60 -X POST http://127.0.0.1:7777/api/chat -H "Content-Type: application/json" '
+                  '-H "X-Altron-Local: $(cat "$K" 2>/dev/null)" '
                   '-d \'{"text":"исправь выделенное"}\' >/dev/null\n', encoding="utf-8")
     sh.chmod(0o755)
     (d / "README.txt").write_text(
@@ -361,7 +371,7 @@ def hotkey_setup() -> str:
 
 # ===================================================================== фразы
 R = {
-    "noise_on": re.compile(r"^(?:включи|запусти|поставь)\s+(?:белый шум|розовый шум|шум дождя|звук[и]? (?:дождя|моря|ветра|леса|костра|ручья|природы)|дождь|шум моря|волны|(?:звуки )?природ\w+)(?P<rest>.*)$"),
+    "noise_on": re.compile(r"^(?:включи|запусти|поставь)\s+(?:белый шум|розовый шум|коричневый шум|шум дождя|звук[и]? (?:дождя|моря|ветра|леса|костра|ручья|природы)|дождь|шум (?:моря|океана|волн|леса|ветра|костра|ручья)|волны|(?:звуки )?природ\w+)(?P<rest>.*)$"),
     "noise_off": re.compile(r"^(?:выключи|останови|хватит)\s+(?:белый\s+)?(?:шум|звуки природы|дождь|фон)$"),
     "music_id": re.compile(r"^(?:что (?:это )?(?:за песня|за музыка|за трек)|распознай (?:музыку|песню|трек)|узнай песню|shazam|шазам)$"),
     "food": re.compile(r"^(?:закажи|хочу заказать|открой доставку)\s+(?P<q>.+?)(?:\s+(?:в|через|на)\s+(?P<s>wolt|волт\w*|яндекс[\w\s]*|yandex|uzum[\w\s]*|узум[\w\s]*))?$"),
@@ -383,6 +393,38 @@ def _m(low: str):
     return None, None, low
 
 
+_NW = {"один": 1, "одну": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5, "десять": 10,
+       "пятнадцать": 15, "двадцать": 20, "тридцать": 30, "сорок": 40, "сорок пять": 45}
+
+
+def _noise_minutes(rest: str) -> int:
+    """21.12 r3: «на час» давал 30 мин, «на 1,5 часа» — 300, «на два часа» — 30."""
+    r = rest.lower()
+    try:   # 21.12 nb82: «двадцать пять» → 25 (общий разбор understand.words_to_digits), «час тридцать» → 90
+        import understand
+        r = understand.words_to_digits(r)
+    except Exception:  # noqa: BLE001
+        pass
+    hm = re.search(r"(?:\b(\d+)\s+)?час\w*\s+(\d{1,2})(?:\s*мин\w*)?\b", r)
+    if hm:
+        return max(1, int(hm.group(1) or 1) * 60 + int(hm.group(2)))
+    if re.search(r"полтора\s+час", r):
+        return 90
+    if re.search(r"пол\s*часа", r):
+        return 30
+    m = re.search(r"(\d+(?:[.,]\d+)?|" + "|".join(sorted(_NW, key=len, reverse=True)) + r")\s*(мин|час|сек)", r)
+    if m:
+        v = m.group(1)
+        n = float(v.replace(",", ".")) if v[0].isdigit() else _NW[v]
+        u = m.group(2)
+        return max(1, round(n * 60 if u == "час" else n / 60 if u == "сек" else n))
+    if re.search(r"\bна\s+(?:весь\s+|целый\s+)?час\b", r):
+        return 60
+    if re.search(r"на\s+(?:всю\s+)?ночь|всю\s+ночь", r):
+        return 120
+    return 30
+
+
 def is_command(text: str) -> bool:
     return _m(text.lower())[0] is not None
 
@@ -393,8 +435,7 @@ def handle(t: str, low: str, state: dict) -> str | None:
         return None
     try:
         if k == "noise_on":
-            mins = re.search(r"(?:на\s+)?(\d{1,3})\s*(мин|час)", m.group("rest") or "")
-            n = int(mins.group(1)) * (60 if mins and mins.group(2) == "час" else 1) if mins else 30
+            n = _noise_minutes(m.group("rest") or "")
             vol = re.search(r"громкость\s+(\d{1,3})", m.group("rest") or "")
             return noise_start(_pick(low) or "розовый", n, int(vol.group(1)) / 100 if vol else 0.4)
         if k == "noise_off":
@@ -415,7 +456,7 @@ def handle(t: str, low: str, state: dict) -> str | None:
         if k == "hotkey":
             return hotkey_setup()
     except Exception as e:  # noqa: BLE001
-        A.log("media_plus_error", kind=k, error=str(e)[:150])
+        A.log("media_plus_error", which=k, error=str(e)[:150])
         return f"Не получилось: {str(e)[:80]}."
     return None
 

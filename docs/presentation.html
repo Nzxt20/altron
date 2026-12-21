@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Альтрон 3.0 — презентация</title>
+<meta name="claude:search" content="Презентация голосового ИИ-помощника для Mac из девяти слайдов. Тёмные слайды с медными акцентами листаются стрелками или кнопками: проблема, голос, управление Маком, интерфейс с чёлкой-пилюлей, приватность, цифры и установка. Похоже на презентацию продукта.">
+<style>
+:root{color-scheme:dark;--bg:#07080A;--ink:#F8FAFF;--t2:#ADB2BD;--t3:#858B98;--cu:#FF754C;--am:#FFAB74;--line:rgba(255,255,255,.12);
+  --f:-apple-system,BlinkMacSystemFont,"SF Pro Display","Inter","Segoe UI",sans-serif}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:17px/1.5 var(--f);-webkit-font-smoothing:antialiased;overflow:hidden}
+#deck{display:flex;height:100%;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none}
+#deck::-webkit-scrollbar{display:none}
+section{flex:0 0 100%;height:100%;scroll-snap-align:start;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:48px;align-items:center;
+  padding:56px clamp(20px,6vw,96px) 84px;position:relative;overflow:hidden;
+  background:radial-gradient(60% 70% at 85% 60%,rgba(185,76,50,.22),rgba(185,76,50,0) 70%),var(--bg)}
+section.c{grid-template-columns:minmax(0,1fr);text-align:center;justify-items:center}
+h1{margin:0;font:600 clamp(40px,6vw,76px)/1.02 var(--f);letter-spacing:-.035em}
+h2{margin:0;font:600 clamp(30px,4vw,50px)/1.06 var(--f);letter-spacing:-.025em}
+p{margin:18px 0 0;color:var(--t2);font-size:clamp(16px,1.5vw,20px);max-width:34em}
+.k{font:500 15px/1 var(--f);color:var(--am);margin-bottom:18px}
+img{width:100%;height:auto;display:block;border-radius:18px;box-shadow:0 0 0 .5px var(--line),0 30px 80px rgba(0,0,0,.5)}
+ul{margin:22px 0 0;padding:0;list-style:none;display:grid;gap:14px}
+li{padding-left:22px;position:relative;font-size:clamp(16px,1.4vw,19px)}
+li::before{content:"";position:absolute;left:0;top:.62em;width:8px;height:8px;border-radius:50%;background:var(--cu)}
+li b{color:var(--ink)} li span{color:var(--t2)}
+.big{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:24px;margin-top:44px;width:100%;max-width:1100px;text-align:left}
+.big div{border-left:1px solid var(--line);padding-left:20px}
+.big b{display:block;font:600 clamp(32px,4.6vw,64px)/1 var(--f);letter-spacing:-.03em}
+.big span{display:block;margin-top:10px;color:var(--t2);font-size:15px}
+.bars{margin-top:30px;display:grid;gap:16px;max-width:520px}
+.bar{display:grid;grid-template-columns:7em minmax(0,1fr) 7.5em;align-items:center;gap:12px;font-size:15px;color:var(--t2)}
+.bar i{display:block;height:14px;border-radius:7px;background:rgba(255,255,255,.18)}
+.bar.n i{background:linear-gradient(90deg,var(--cu),var(--am))} .bar.n{color:var(--ink)}
+pre{margin:26px auto 0;padding:20px 24px;border-radius:16px;background:#121318;box-shadow:0 0 0 .5px var(--line);text-align:left;
+  font:500 15px/1.7 ui-monospace,"SF Mono",Menlo,monospace;color:var(--am);overflow-x:auto;max-width:640px;width:100%}
+.req{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-top:24px}
+.req span{padding:8px 14px;border-radius:12px;background:rgba(255,255,255,.07);font-size:15px;color:var(--t2)}
+a{color:var(--am)}
+nav{position:fixed;left:0;right:0;bottom:22px;display:flex;justify-content:center;align-items:center;gap:14px;z-index:2}
+nav button{width:44px;height:44px;border-radius:50%;border:0;background:rgba(255,255,255,.1);color:var(--ink);font:500 20px/1 var(--f);cursor:pointer}
+nav button:hover{background:rgba(255,255,255,.18)} nav button:focus-visible{outline:2px solid var(--am);outline-offset:2px}
+#pg{font:500 14px/1 var(--f);color:var(--t3);min-width:4em;text-align:center;font-variant-numeric:tabular-nums}
+@media(max-width:820px){section{grid-template-columns:minmax(0,1fr);gap:24px;padding-top:32px;align-content:center}.big{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style></head><body>
+<main id="deck">
+<section class="c"><div style="max-width:980px;width:100%">
+  <img src="img/hero.png" alt="Чёлка-пилюля Альтрона сверху экрана слушает фразу" style="margin-bottom:40px">
+  <div class="k">Альтрон 3.0 · декабрь 2026</div><h1>Личный голосовой ИИ для Мака</h1>
+  <p style="margin-inline:auto">Говоришь — Альтрон понимает и делает. Прямо в чёлке MacBook.</p></div></section>
+
+<section><div><div class="k">Проблема</div><h2>Мак умеет всё. Долго только добираться.</h2>
+  <p>Настройки спрятаны в меню, окна разбросаны, а обычные ассистенты только болтают — ничего не делают на компьютере.</p></div>
+  <div><ul><li><b>Пять кликов</b> <span>чтобы включить тёмную тему или поменять громкость</span></li>
+  <li><b>Чат-боты в браузере</b> <span>отвечают текстом, но не трогают ваш Мак</span></li>
+  <li><b>Облачные помощники</b> <span>хранят вашу жизнь на чужих серверах</span></li></ul></div></section>
+
+<section><div><div class="k">Решение</div><h2>Альтрон живёт на вашем Маке</h2>
+  <p>Слушает, отвечает голосом и делает: настройки, программы, окна, файлы, заметки, напоминания, поиск.</p>
+  <ul><li><b>Помнит</b> <span>разговоры и факты — в памяти на этом Маке</span></li>
+  <li><b>Умеет</b> <span>4153 навыка: дизайн, код, видео, 3D, YouTube, SEO</span></li>
+  <li><b>Работает всегда</b> <span>сам поднимается после перезагрузки</span></li></ul></div>
+  <img src="img/mini-chat.png" alt="Мини-чат Альтрона с демо-вопросом про git"></section>
+
+<section><div><div class="k">Голос</div><h2>«Альтрон, …» — и готово</h2>
+  <p>Отвечает, только когда фраза начинается с его имени. Русский, узбекский, английский.</p>
+  <ul><li><b>Да / нет голосом</b> <span>перед рискованным шагом Альтрон спрашивает и ждёт ответа</span></li>
+  <li><b>Видно, что происходит</b> <span>чёлка показывает: слушаю, говорю, делаю, готово</span></li></ul></div>
+  <img src="img/notch-states.png" alt="Четыре состояния чёлки: слушаю, говорю, делаю, готово"></section>
+
+<section><div><div class="k">Управление Маком</div><h2>Системные настройки голосом</h2>
+  <p>Тест из 30 настоящих задач: обои, тема, громкость, программы, окна.</p>
+  <div class="bars">
+    <div class="bar"><span>Было</span><i style="width:73%"></i><span>22/30 · 14,7 с</span></div>
+    <div class="bar n"><span>Альтрон 3.0</span><i style="width:93%"></i><span>28/30 · 4,1 с</span></div></div></div>
+  <img src="img/touch-id.png" alt="Окно подтверждения удаления по отпечатку"></section>
+
+<section><div><div class="k">Интерфейс V3</div><h2>Чёлка, нейрон, мини-чат</h2>
+  <ul><li><b>Чёлка-пилюля</b> <span>раскрывается из выреза экрана, как Dynamic Island</span></li>
+  <li><b>Нейрон</b> <span>живая сеть, растёт вместе со знаниями — теперь без лагов</span></li>
+  <li><b>Мини-чат</b> <span>из значка в строке меню: стекло, кнопка голоса, один шрифт</span></li></ul></div>
+  <img src="img/neuron.png" alt="Медный нейрон Альтрона"></section>
+
+<section><div><div class="k">Приватность</div><h2>Ваше остаётся у вас</h2>
+  <p>Память, заметки и файлы лежат на этом Маке. Ключи — только в вашей папке настроек.</p></div>
+  <div><ul><li><b>Touch ID для удаления</b> <span>без отпечатка ничего не стирается, пароль голосом не принимается</span></li>
+  <li><b>Свой ключ</b> <span>думает через ваш ключ Anthropic или локально через Ollama</span></li>
+  <li><b>Открытый код</b> <span>всё видно на GitHub</span></li></ul></div></section>
+
+<section class="c"><div style="width:100%;display:grid;justify-items:center"><div class="k">Цифры</div><h2>Альтрон 3.0 в цифрах</h2>
+  <div class="big"><div><b>93%</b><span>задач на Маке голосом (28 из 30)</span></div><div><b>~4 с</b><span>в среднем на задачу</span></div>
+  <div><b>4153</b><span>навыка и инструкции</span></div><div><b>Stack Exchange</b><span>ответы на вопросы по коду</span></div></div></div></section>
+
+<section class="c"><div style="width:100%;max-width:760px"><div class="k">Установка</div><h2>Три команды</h2>
+  <pre>git clone https://github.com/Nzxt20/altron.git ~/Altron
+cd ~/Altron
+./install.sh</pre>
+  <div class="req"><span>macOS 14+</span><span>Apple Silicon</span><span>Ключ Anthropic или Ollama</span></div>
+  <p style="margin-inline:auto"><a href="https://github.com/Nzxt20/altron">github.com/Nzxt20/altron</a></p></div></section>
+</main>
+<nav><button id="pv" aria-label="Назад">‹</button><span id="pg">1 / 9</span><button id="nx" aria-label="Вперёд">›</button></nav>
+<script>{
+const d = document.getElementById('deck'), S = [...d.children], pg = document.getElementById('pg');
+const cur = () => Math.round(d.scrollLeft/d.clientWidth);
+const go = i => S[Math.max(0, Math.min(S.length - 1, i))].scrollIntoView({behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', inline: 'start', block: 'nearest'});
+document.getElementById('pv').onclick = () => go(cur() - 1);
+document.getElementById('nx').onclick = () => go(cur() + 1);
+addEventListener('keydown', e => { if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); go(cur() + 1); } if (e.key === 'ArrowLeft') go(cur() - 1); });
+d.addEventListener('scroll', () => { pg.textContent = (cur() + 1) + ' / ' + S.length; }, {passive: true});
+}</script>
+</body></html>

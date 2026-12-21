@@ -16,13 +16,23 @@ from pathlib import Path
 CARD = Path(__file__).resolve().parent.parent / "config" / "agent_card.json"
 
 
+def _local_key() -> dict:
+    """21.12 r3 #259: ключ локального доступа (сервер без него отвечает программам 401)."""
+    import os
+    try:
+        with open(os.path.expanduser("~/Library/Application Support/Altron/local.token")) as f:
+            return {"X-Altron-Local": f.read().strip()}
+    except OSError:
+        return {}
+
+
 class Altron:
     def __init__(self, base: str = "http://127.0.0.1:7777", timeout: float = 120):
         self.base, self.timeout = base.rstrip("/"), timeout
 
     def chat(self, text: str) -> str:
         req = urllib.request.Request(self.base + "/api/chat", data=json.dumps({"text": text}).encode(),
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json", **_local_key()})
         with urllib.request.urlopen(req, timeout=self.timeout) as r:
             data = json.loads(r.read().decode("utf-8", "replace"))
         return str(data.get("reply", ""))

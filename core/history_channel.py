@@ -30,6 +30,9 @@ OUT = ROOT / "videos" / "history"
 STYLE_F = MEM / "style.json"
 SHORT_SEC = 40   # длина Shorts, с (05.12: было 60–100, хиты ниши 28–45 с)
 UA = {"User-Agent": "AltronHistoryBot/1.0 (personal non-commercial video tool)"}
+# 06.12: Wikimedia отвечала 429 безымянному боту; их правила просят контакт в User-Agent. хозяин разрешил указать ссылку
+# на канал (не почту). Только для сайтов Wikimedia/Wikipedia — остальным сервисам контакт не отправляем.
+WM_UA = {"User-Agent": "AltronHistoryBot/1.0 (https://www.youtube.com/@MyHistoryChannel) python-httpx"}
 VOICES = {"ru": "ru-RU-DmitryNeural", "uz": "uz-UZ-SardorNeural", "en": "en-US-AndrewMultilingualNeural"}
 # 04.12 хозяин: Guy тоже «унылый» → выбрал энергичные №2, 4, 5. Голос один на ролик, ролики чередуют голоса.
 EN_VOICES = [("en-US-AndrewMultilingualNeural", 12, "+4Hz"), ("en-US-EricNeural", 16, "+6Hz"),
@@ -74,17 +77,51 @@ def cost_reset() -> None:
                  "img_gen_free": 0, "img_reused": 0})
 
 
-def _cost_brain(model: str, prompt_chars: int, out_chars: int) -> None:
+VOICE_USD_CHAR = {"openai": 0.000015, "elevenlabs": 0.0001}   # оценка: gpt-4o-mini-tts ≈ $0.015/мин; ElevenLabs Flash ≈ 0.5 кредита/знак
+
+
+def usage_usd(model: str, in_tok: int, out_tok: int) -> float:
+    """21.12 аудит #350: цена вызова по токенам — единственное место, цены из PRICE. Бесплатные (Gemini, free/ollama/openrouter) = 0."""
+    m = str(model or "").split(":", 1)[-1] if str(model).startswith(("eyes:", "judge:")) else str(model or "")
+    pr = next((v for k, v in PRICE.items() if k in m), None)
+    if not pr or m.startswith(("free", "ollama", "openrouter")) or "gemini" in m:
+        return 0.0
+    return in_tok / 1e6 * pr[0] + out_tok / 1e6 * pr[1]
+
+
+def cost_add(what: str, usd: float, **extra) -> None:
+    """21.12 аудит #350: платные шаги вне мозга (судья роликов, голоса OpenAI/ElevenLabs) — отдельной строкой в cost.jsonl,
+    чтобы месячный бюджет и недельный отчёт видели весь расход. extra: in_tok/out_tok (настоящие токены из ответа API),
+    est=True — сумма по оценке. Нулевая сумма пишется, только если есть токены (бесплатная Gemini — токены видны)."""
+    if usd <= 0 and not (extra.get("in_tok") or extra.get("out_tok")):
+        return
+    if extra.get("est"):
+        extra["note"] = "оценка"
+    try:
+        with (MEM / "cost.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"t": time.strftime("%F %T"), "dir": what, "paid_usd": round(max(usd, 0.0), 5), "extra": True, **extra},
+                                ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def _cost_brain(model: str, prompt_chars: int, out_chars: int, usage: dict | None = None) -> None:
+    """usage — {"prompt_tokens","completion_tokens"} из ответа API (#350); нет — оценка ~4 символа = 1 токен (счёт est_calls)."""
     if not COST:
         cost_reset()
-    i, o = prompt_chars // 4, out_chars // 4
+    u = usage or {}
+    if u.get("prompt_tokens") or u.get("completion_tokens"):
+        i, o = int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0)
+    else:
+        i, o = prompt_chars // 4, out_chars // 4
+        COST["est_calls"] = COST.get("est_calls", 0) + 1
     COST["brain_calls"] += 1
     COST["in_tok"] += i
     COST["out_tok"] += o
     COST["models"][model] = COST["models"].get(model, 0) + 1
-    pr = next((v for k, v in PRICE.items() if k in model), None)
-    if pr and not model.startswith(("free", "ollama", "openrouter")):
-        COST["paid_usd"] = round(COST["paid_usd"] + i / 1e6 * pr[0] + o / 1e6 * pr[1], 4)
+    usd = usage_usd(model, i, o)
+    if usd:
+        COST["paid_usd"] = round(COST["paid_usd"] + usd, 4)
 
 
 def brain(prompt: str, max_tokens: int = 6000, system: str = "", chain: str = "story") -> str:
@@ -94,7 +131,11 @@ def brain(prompt: str, max_tokens: int = 6000, system: str = "", chain: str = "s
         try:
             out, model = open_brain.chat(chain, msgs, max_tokens=max_tokens, temperature=0.7, timeout=240)
             log(f"  мозг: {model}")
-            _cost_brain(str(model), len(prompt) + len(system), len(out or ""))
+            try:   # #350: настоящие токены из ответа модели (open_brain.last_usage), иначе оценка по знакам
+                _u = open_brain.last_usage()
+            except Exception:  # noqa: BLE001
+                _u = None
+            _cost_brain(str(model), len(prompt) + len(system), len(out or ""), usage=_u)
             return out
         except open_brain.Busy as e:
             if attempt == 2:
@@ -105,6 +146,19 @@ def brain(prompt: str, max_tokens: int = 6000, system: str = "", chain: str = "s
 
 
 def parse_json(text: str):
+    try:
+        return _parse_json_raw(text)
+    except json.JSONDecodeError:   # 21.12 bug-hunt: «<think>…</think>{…}», два объекта подряд, «{'a': 1}» — падало; запасной разбор
+        try:
+            import llm_pool
+            return llm_pool.parse_json(re.sub(r"<think>.*?</think>", "", text or "", flags=re.S))
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+
+
+def _parse_json_raw(text: str):
+    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S)
     text = re.sub(r"^```\w*|```$", "", text.strip(), flags=re.M)
     a = min([i for i in (text.find("{"), text.find("[")) if i >= 0] or [0])
     b = max(text.rfind("}"), text.rfind("]"))
@@ -207,39 +261,167 @@ def analyze(urls) -> dict:
 
 
 # ---------- сценарий ----------
-def research(topic: str, tech: bool = False) -> dict:
-    """Статья Википедии по теме (англ., иначе рус.) — основа фактов сценария. {} — не нашли."""
+_WM_STOP = {"the", "a", "an", "of", "and", "in", "on", "at", "to", "for", "from", "by", "with", "his", "her", "its", "their",
+            "how", "why", "what", "who", "when", "where", "which", "this", "that", "was", "were", "did", "does", "not", "it",
+            "is", "are", "be", "into", "one", "all", "only", "real", "really", "true", "truth", "secret", "story", "history",
+            "explained", "minute", "seconds", "here", "s", "vs", "versus", "myth", "years", "year", "days", "hours", "minutes",
+            "times", "people", "first", "last", "most", "never", "still", "made", "became", "nearly", "almost", "without"}
+# слова-ярлыки темы: в названии/вводной статьи их может не быть («Cicero Spy Case» → статья «Elyesa Bazna»)
+_WM_SOFT = {"case", "incident", "affair", "mystery", "theft", "disaster", "crash", "event", "story", "spy", "legend",
+            "ww1", "ww2", "wwi", "wwii", "happened"}
+
+
+def _wapi(lang: str, params: dict) -> dict:
+    """Запрос к API Википедии (в проверке подменяется фикстурой)."""
     import httpx
-    head = re.split(r"[:—–(]", topic)[0].strip() or topic   # «Dancing Plague of 1518: When…» → «Dancing Plague of 1518»
-    latin = " ".join(re.findall(r"[A-Za-z0-9][A-Za-z0-9.'\-]*", head))
-    keys = {w.lower() for w in re.findall(r"[A-Za-zА-Яа-яЁё0-9]{4,}", head)} - {"the", "that", "with", "when", "from"}
-    for lang, q in (("en", latin or head), ("ru", head)):
+    js: dict = {}
+    for i in range(3):   # 21.12 канал: «too busy», 429/5xx и ПУСТОЙ ответ (5 запросов разом) — сбой, а не «статьи нет»: повтор с паузой
         try:
-            api = f"https://{lang}.wikipedia.org/w/api.php"
-            r = httpx.get(api, headers=UA, timeout=20, params={"action": "query", "list": "search", "srsearch": q,
-                                                                 "srlimit": 10 if tech else 5, "format": "json"})
-            hits = r.json().get("query", {}).get("search", [])
-            # статья должна быть про тему: в названии — хотя бы одно ключевое слово темы (не «Black Death» вместо «Dancing Plague»)
-            hits = [h for h in hits if not keys or any(k in h["title"].lower() for k in keys)]
-            if not hits:
+            r = httpx.get(f"https://{lang}.wikipedia.org/w/api.php", headers=WM_UA, timeout=30, params=dict(params, format="json"))
+            js = r.json() if r.status_code < 400 and r.content.strip() else {}
+        except (httpx.HTTPError, ValueError):
+            js = {}
+        if js and "error" not in js:
+            return js
+        if i < 2:
+            time.sleep(2 * (i + 1))
+    if not js:
+        raise RuntimeError("Википедия не ответила (пусто/429/5xx) — сбой сети, повторим позже")
+    return js
+
+
+def _wnorm(t: str) -> str:
+    import unicodedata
+    t = unicodedata.normalize("NFKD", t or "")
+    return "".join(c for c in t if not unicodedata.combining(c)).lower().replace("ё", "е")
+
+
+def _whas(tok: str, text: str) -> bool:
+    """Слово темы есть в тексте: с начала слова; длинное — по основе (missiles→missile, Anatoly→Anatoli), не внутри слова
+    («Cicero» ≠ «LoCicero»)."""
+    if re.search(r"\d", tok):   # модель техники: «T-90A» ищем как «T-90…», «2A7» как «2…» (Leopard 2), но «P-38» ≠ «P-380»
+        return bool(re.search(r"(?<![^\W_])" + re.escape(re.sub(r"(?<=\d)[a-z][a-z0-9]*$", "", tok)) + r"(?!\d)", text))
+    stem = tok if len(tok) <= 5 else tok[:max(5, len(tok) - 2)]
+    return bool(re.search(r"(?<![^\W_])" + re.escape(stem) + (r"(?![^\W_])" if stem == tok else ""), text))
+
+
+def _wyear(y: str, text: str) -> bool:
+    """Год темы в тексте: «1944» или в промежутке «1943–44»."""
+    return bool(re.search(r"(?<!\d)" + y + r"(?!\d)", text) or (len(y) == 4 and re.search(r"(?<!\d)" + y[:3] + r"0s", text)) or
+                (len(y) == 4 and re.search(r"(?<!\d)" + y[:2] + r"\d\d\s*[–\-]\s*" + y[2:] + r"(?!\d)", text)))
+
+
+def research(topic: str, tech: bool = False) -> dict:
+    """Статья Википедии по теме (англ., иначе рус.) — основа фактов сценария. {} — не нашли.
+    21.12 src-wiki: раньше бралась первая статья, где совпало хоть одно слово (Cicero → «Lisa LoCicero», Garbo → «Greta Garbo»),
+    и сверка фактов шла по чужой статье. Теперь: несколько запросов (тема, тема без ярлыков + год/контекст), из кандидатов —
+    лучшая по совпадению имён темы и года в названии/вводной; сомнение → {} и research.last["doubt"]=True (ролик не собирать)."""
+    research.last = {"doubt": False, "why": ""}
+    head = re.split(r"[:—–(?]", topic)[0].strip() or topic   # «Dancing Plague of 1518: When…» → «Dancing Plague of 1518»
+    tail = topic[len(head):]
+    head = re.split(r"\s+vs\.?\s+", head, flags=re.I)[0].strip() or head   # «IS-2 vs Tiger» → ищем IS-2
+    yr = re.search(r"\((?:c\.\s*)?(\d{3,4})(?:\s*(?:BC|AD|г\.?))?[^)]*\)", topic) or re.search(r"(?<!\d)(1\d{3}|20\d{2})(?!\d)", topic) \
+        or re.search(r"(?<!\d)(\d{2,4})\s*(?:BC|AD)\b", topic)
+    year = yr.group(1) if yr else ""
+    latin = " ".join(re.findall(r"[A-Za-z0-9À-ɏ][A-Za-z0-9À-ɏ.'\-]*", head))
+    ctx = [w for w in re.findall(r"[^\W_]{4,}", _wnorm(tail)) if w not in _WM_STOP and not w.isdigit()][:8]
+    tried = errs = 0
+    for lang, q in (("en", latin or head), ("ru", head)):
+        toks = []
+        for w in re.findall(r"[^\W_][\w\-.]*", _wnorm(q)):
+            w = w.strip(".-")
+            parts = [w] if re.search(r"\d", w) else re.split(r"[\-.]", w)
+            toks += [x for x in parts if (len(x) >= 2 or re.search(r"\d", x)) and x not in _WM_STOP and x != year]
+        names = [t for t in dict.fromkeys(toks) if t not in _WM_SOFT]
+        soft = [t for t in dict.fromkeys(toks) if t in _WM_SOFT]
+        if not names:
+            names, soft = soft, []
+        core = " ".join(names)
+        qs = list(dict.fromkeys(x for x in (q, f"{core} {year}".strip(), " ".join(names[:2]),
+                                            " ".join(names[:2] + (soft + ctx)[:1])) if x))
+        try:
+            cands, per = [], []
+            for qq in qs:
+                hits = _wapi(lang, {"action": "query", "list": "search", "srsearch": qq, "srlimit": 10 if tech else 6})
+                if "error" in hits:
+                    errs += 1
+                    continue
+                tried = True
+                per.append([h["title"] for h in hits.get("query", {}).get("search", [])])
+            cands = [t for row in zip(*[r + [""] * (10 - len(r)) for r in per]) for t in row if t]   # по очереди из каждого запроса
+            cands = list(dict.fromkeys(cands))[:40]
+            if not cands:
                 continue
-            if tech:   # моушн-режим про технику: «Bismarck» → линкор, а не канцлер
-                tw = re.compile(r"battleship|warship|\bship|cruiser|destroyer|carrier|submarine|u-boat|aircraft|bomber|fighter|"
-                                r"airship|tank|vehicle|locomotive|rocket|missile|\bgun\b|rifle|howitzer|helicopter|"
-                                r"линкор|корабл|самол|танк|подлод|ракет", re.I)
-                hits.sort(key=lambda h: not tw.search(h["title"] + " " + re.sub(r"<[^>]+>", "", h.get("snippet", ""))))
-            title = hits[0]["title"]
-            r = httpx.get(api, headers=UA, timeout=30, params={"action": "query", "prop": "extracts", "explaintext": 1,
-                                                                 "titles": title, "format": "json", "redirects": 1})
-            page = next(iter(r.json()["query"]["pages"].values()))
-            text = re.sub(r"\n==+ (See also|References|External links|Notes|Further reading|Литература|Примечания|Ссылки) ==+.*",
-                          "", page.get("extract", ""), flags=re.S)
-            if len(text) > 800:
-                return {"title": title, "url": f"https://{lang}.wikipedia.org/wiki/{title.replace(' ', '_')}",
-                        "text": text[:14000]}
+            back, intro = {}, {}
+            for i in range(0, len(cands), 20):   # вводные — пачками по 20 (предел API)
+                q_ = _wapi(lang, {"action": "query", "prop": "extracts", "exintro": 1, "explaintext": 1, "exlimit": 20,
+                                  "titles": "|".join(cands[i:i + 20]), "redirects": 1}).get("query", {})
+                back.update({r["to"]: r["from"] for r in q_.get("redirects", []) + q_.get("normalized", [])})
+                intro.update({p["title"]: p.get("extract", "") for p in q_.get("pages", {}).values() if "missing" not in p})
+            tw = re.compile(r"battleship|warship|\bship|cruiser|destroyer|carrier|submarine|u-boat|aircraft|bomber|fighter|"
+                            r"airship|tank|vehicle|locomotive|rocket|missile|\bgun\b|rifle|howitzer|helicopter|"
+                            r"линкор|корабл|самол|танк|подлод|ракет", re.I)
+            scored = []
+            for title, ex in intro.items():
+                if re.search(r"^(List of|Lists of|Список)|\(disambiguation\)|\(значения\)", title) or \
+                        re.search(r"\b(?:may|might|can|could|also|most (?:often|commonly)|commonly|usually|generally) refers? to\b|"
+                                  r"may also be|может означать", ex[:300]):   # страница неоднозначности («Bismarck most often refers to…»)
+                    continue
+                tn, ti = _wnorm(title), _wnorm(title + "\n" + ex[:2500])
+                cov = sum(_whas(t, ti) for t in names) / len(names)
+                anchor = _whas(names[0], ti)
+                in_title = sum(_whas(t, tn) for t in names) / len(names)
+                y_in = bool(year) and _wyear(year, ti)
+                c_in = sum(_whas(w, ti) for w in ctx + soft)
+                rank = cands.index(back.get(title, title)) if back.get(title, title) in cands else 39
+                sc = 10 * cov + 3 * in_title + 3 * y_in + min(c_in, 4) - 0.05 * rank + (2 if tech and tw.search(title + " " + ex[:300]) else 0)
+                bare = re.sub(r"^the |\s*\([^)]*\)$", "", tn).strip()
+                sc += 3 * in_title + 3 * _whas(names[0], tn) + (6 if tn == bare == re.sub(r"^the ", "", _wnorm(q)).strip() else
+                                                                3 if bare == re.sub(r"^the ", "", _wnorm(q)).strip() else 0)
+                # статья про фильм/книгу/игру/фамилию с тем же именем («B-17 Flying Fortress (video game)», «Miracle in the Andes»)
+                if not re.search(r"film|movie|novel|book|game|album|song", _wnorm(topic)) and (
+                        re.search(r"\((?:\d{4} )?(?:[\w ]+ )?(?:film|video game|game|band|album|song|novel|tv series|book|surname|"
+                                  r"given name|name|footballer|musician|play|opera|comics?|magazine|ep|soundtrack)\)", tn) or
+                        re.search(r"^[^.]{0,150}?\b(?:is|was) an? (?:[\w\-]+ ){0,4}(?:book|novel|film|documentary|video game|album|"
+                                  r"song|band|television series|surname|given name|memoir)\b", _wnorm(ex[:300]))):
+                    sc -= 8
+                # главное имя в заголовке и ВСЕ слова заголовка есть в теме («Vespasian» для «Vespasian's Urine Tax») — тогда
+                # остальные имена можно искать во всём тексте; «Duluth Air Defense Sector» / «Maya stelae» так не пройдут
+                sub = _whas(names[0], tn) and all(w in _wnorm(topic) for w in re.findall(r"[^\W_]+", bare) if w not in _WM_STOP)
+                scored.append((sc, title, cov, anchor and (cov >= 1 or _whas(names[0], tn)), sub, y_in, c_in))
+            scored.sort(reverse=True)
+            fetched = 0
+            for sc, title, cov, anchor, a_title, y_in, c_in in scored:
+                # главное имя во вводной обязательно; остальные — во вводной, либо главное имя в заголовке (тогда все — в тексте)
+                if not anchor or (cov < (1.0 if len(names) <= 2 else 0.5) and not a_title):   # a_title = заголовок ⊂ темы
+                    continue
+                if len(names) == 1 and not (c_in if ctx else y_in if year else True):
+                    continue   # одно имя («Garbo») и ни года, ни контекста во вводной — это может быть тёзка
+                fetched += 1
+                if fetched > 3:
+                    break
+                page = next(iter(_wapi(lang, {"action": "query", "prop": "extracts", "explaintext": 1, "titles": title,
+                                              "redirects": 1}).get("query", {}).get("pages", {}).values()), {})
+                text = re.sub(r"\n==+ (See also|References|External links|Notes|Further reading|Литература|Примечания|Ссылки) ==+.*",
+                              "", page.get("extract", ""), flags=re.S)
+                full = _wnorm(title + "\n" + text)
+                if year and not y_in and not _wyear(year, full):
+                    continue   # год темы нигде в статье — статья про другое
+                if not all(_whas(t, full) for t in names):
+                    continue
+                if len(text) > 800:
+                    log(f"  источник выбран: «{title}» (имена {cov:.0%}, год {'да' if y_in else '—'}, контекст {c_in})")
+                    return {"title": title, "url": f"https://{lang}.wikipedia.org/wiki/{title.replace(' ', '_')}",
+                            "text": text[:14000]}
         except Exception as e:  # noqa: BLE001
+            errs += 1   # 21.12 канал: сбой сети посреди выбора — не «нет источника»
             log(f"  википедия: {str(e)[:80]}")
+    if tried and not errs:   # Википедия ответила, но надёжной статьи нет; сбой сети/«too busy» — не сомнение, повторим позже
+        research.last = {"doubt": True, "why": "нет статьи, где совпали имена и год темы"}
     return {}
+
+
+research.last = {"doubt": False, "why": ""}
 
 
 _STOP = {"the", "that", "with", "when", "from", "how", "why", "what", "this", "into", "were", "was", "and", "for", "its", "who",
@@ -254,6 +436,33 @@ def _title_ok(new: str, old: str) -> bool:
     """Новое название сохраняет главное из старого (имя/событие/год), а не одну деталь из середины."""
     a, b = _keys(new), _keys(old)
     return not b or len(b - a) <= 1   # фактчек правит ошибку (год, цифру), а не пишет новое название
+
+
+TITLE_MAX = 55   # правило в запросах: 25–55 знаков
+_TAIL_STOP = {"of", "an", "a", "the", "to", "in", "on", "and", "for", "with", "at", "by", "from", "his", "her", "its", "who"}
+
+
+def clean_title(t: str, text: str = "") -> str:
+    """21.12 аудит #352/#353: перед выкладкой — без «Explained» (широкие обзоры у нас проваливаются), один год
+    (тот, что в тексте ролика), не длиннее 55 знаков (обрезка по словам, без висящих предлогов)."""
+    t = re.sub(r"\s+", " ", t or "").strip()
+    t = re.sub(r"\s*\bExplained\b\s*", " ", t, flags=re.I)
+    t = re.sub(r"\s+([:?.!,])", r"\1", t).strip(" :—–-")
+    years = list(dict.fromkeys(re.findall(r"\b(1[0-9]{3}|20[0-9]{2})\b", t)))
+    if len(years) > 1:
+        keep = max(years, key=lambda y: (text.count(y), -years.index(y)))
+        for y in years:
+            if y != keep:
+                t = re.sub(rf"\s*\b{y}\b", "", t, count=1)
+        t = re.sub(r"\s+([:?.!,])", r"\1", re.sub(r"\s+", " ", t)).strip(" :—–-")
+    if len(t) > TITLE_MAX:
+        t = re.sub(r"\s+\(?\b(1[0-9]{3}|20[0-9]{2})\)?$", "", t)   # хвостовой год — первым
+    if len(t) > TITLE_MAX:
+        ws = t[:TITLE_MAX + 1].split(" ")[:-1] or [t[:TITLE_MAX]]
+        while len(ws) > 2 and ws[-1].lower().strip(":,.—–-") in _TAIL_STOP:
+            ws.pop()
+        t = " ".join(ws).rstrip(" :,—–-")
+    return t
 
 
 def fix_title(sc: dict, topic: str) -> dict:
@@ -348,6 +557,9 @@ def factcheck(sc: dict, src: dict) -> dict:
 # Правила крючка и удержания (сжато из MIT-скиллов coreyhaines31/marketingskills: social, marketing-psychology, copywriting;
 # полные тексты — memory/history/skills/). хозяин 02.12: «секреты, которые вы не знали», цепляющее начало.
 HOOKS = """КРЮЧОК И УДЕРЖАНИЕ (обязательно):
+- 06.12 хозяин: ГЛАВНЫЙ формат — как наш хит F-11F. Первая фраза (НА ЯЗЫКЕ ОЗВУЧКИ, для англ. канала — по-английски) — парадокс + вопрос, ≤8 слов, «This/A [object] [did impossible thing]. How?/Why?»:
+  «This jet shot itself down. How?», «This submarine sank a train. How?», «A toilet sank this submarine.», «He fought World War Two until 1974. Why?».
+  Объект называй словом для поиска (jet, tank, submarine, pilot, soldier). Годы и имена — уже во 2-й сцене. Другие типы ниже — только если парадокса в теме нет.
 - Сцена 1 (первые 2–3 секунды) — крючок одной-двумя короткими фразами, БЕЗ вступлений. Типы на выбор (примеры — только форма, факты бери из темы):
   секрет («One detail was kept secret for 40 years.»), опровержение мифа («Everything you know about X is wrong.»),
   шоковая цифра («2,700 men. One ship. 38 minutes.»), загадка-вопрос («Why did the loser of the trials win the war?»).
@@ -384,12 +596,26 @@ def script(topic: str, st: dict, src: dict | None = None, motion: bool = False, 
 последствия и что с этим стало потом → короткий итог-вывод. Объясняй «почему», а не только «что».
 УДЕРЖАНИЕ И РЕКОМЕНДАЦИИ (03.12, хозяин): в крючке пообещай развязку, которая раскроется только в конце («…и вот чем это кончилось»); в середине — одна фраза-мостик, чтобы досмотрели («но самое странное было дальше»). ПОСЛЕДНЯЯ сцена — отдельная, короткая (до 3 секунд речи): один вопрос зрителю для комментариев по теме ролика + призыв на языке озвучки по смыслу «Ставь лайк и подпишись, чтобы не пропустить новую историю» (англ.: "Like and subscribe for a new story every day."). Призыв — только в последней сцене, один раз, без fact.
 Текст озвучки — только на языке озвучки, ни одного английского слова. Название, текст превью, описание и теги — тоже на языке озвучки. Правила: только проверенные исторические факты (даты, имена, места); если факт спорный — так и скажи; не выдумывай цитаты.
-Раздели текст на сцены по {'1–2 предложения' if short else '2–4 предложения'}. Для каждой сцены дай 2–3 запроса для поиска картинок в Wikimedia Commons
-НА АНГЛИЙСКОМ (конкретно: имя, место, событие, картина, карта — например "Battle of Kulikovo painting",
-"Amir Timur portrait", "map of Golden Horde 14th century") и одно описание кадра на английском для генерации, если
-картинку не найдём (prompt: подробное описание кадра на английском: кто/что, где, ракурс, эпоха, детали).
+Раздели текст на сцены по {'1–2 предложения' if short else '2–4 предложения'}. Для каждой сцены дай 2–3 запроса (queries) для поиска ФОТО в архивах
+(Wikimedia Commons, Openverse) НА АНГЛИЙСКОМ. Запрос — это то, что ФИЗИЧЕСКИ ВИДНО на снимке: предмет, животное, человек,
+здание, место, техника — простыми существительными, 2–3 слова (например "tabby cat portrait", "CIA headquarters Langley",
+"veterinary operating table 1960s", "USS Iowa battleship", "Amir Timur statue", "Kremlin Moscow"). Имя собственное — только
+если это сам снимаемый объект (корабль, человек, здание, город). НЕЛЬЗЯ в запросах: прозвище или кодовое название
+события/операции ("Acoustic Kitty", "The Thing bug", "Operation Mincemeat"), слова how it worked, diagram, declassified,
+memo, secret, story, history, explained, photograph. ПЕРВЫЙ запрос — самый общий и надёжный (такое фото точно есть в
+архиве: "tabby cat", "Kremlin Moscow", "1960s taxi"), следующие — точнее. У каждой сцены свои запросы (не повторяй запросы
+других сцен): каждой сцене нужна своя картинка, и на ней должно быть то, о чём говорит сцена. Главные герои ролика
+(предмет, животное, техника, а у организации — её здание, например "CIA headquarters") должны быть в запросах большинства сцен.
+И одно описание кадра на английском для генерации, если картинку не найдём (prompt: подробное описание кадра на
+английском: что, где, ракурс, эпоха, детали; без имён реальных людей и без лиц крупным планом).
+Если событие было раньше ~1850 года (фотографии ещё не было), запросы — это гравюры, миниатюры, картины, старые карты,
+музейные предметы и сами древние стены/руины ("medieval pig illumination", "Falaise castle engraving", "medieval court
+miniature", "14th century gauntlet museum"), а не современные сцены: никаких фестивалей, реконструкторов, улиц, магазинов.
+В ПЕРВОЙ сцене (крючок) первый запрос — главный герой ролика: сам человек по имени ("Eddie Chapman") или главный предмет истории, а не случайный портрет или вид.
+Для сцен насилия (казнь, расправа, убийство, операция) запросы — место события, толпа, оружие, памятник или здание; не тела, не раны, не кровь, не нагота (даже на классических картинах).
+В запросах нет нацистской символики (swastika, Nazi flag, Iron Cross award и т.п.) — таких кадров на канале нет.
 В ПЕРВОЙ сцене fact — место и год события (например {{"label": "Pacific Ocean", "value": "1944"}}).
-Запросы для картинок ОБЯЗАТЕЛЬНО содержат точное название предмета/события (например "USS Iowa BB-61 1944 photograph").
+Если тема — конкретный корабль, машина, здание или человек, в 1–2 сценах дай запрос с точным названием самого объекта (например "USS Iowa BB-61").
 Если в сцене есть яркая цифра или факт — добавь "fact": {{"label": "короткая подпись 1–3 слова", "value": "ЦИФРА С ЕДИНИЦЕЙ"}}
 (например {{"label": "{'barrel length' if st['lang'] == 'en' else 'длина ствола'}", "value": "{'20 meters' if st['lang'] == 'en' else '20 метров'}"}}); в остальных сценах fact не пиши.
 label и value карточки — ТОЛЬКО на языке озвучки ({lang}): это надпись на кадре, зритель канала её читает.
@@ -432,6 +658,19 @@ label и value карточки — ТОЛЬКО на языке озвучки 
                                         f"смысл и длину сохрани. Верни только текст.\n\n{s['text']}", max_tokens=500).strip()
                             if fix and not re.search(r"\b[A-Za-z]{4,}\b", fix):
                                 s["text"] = fix
+                if st["lang"] == "en":   # 06.12: крючок Оноды вышел по-русски — английский канал, кириллицы быть не должно
+                    for s in j["scenes"]:
+                        for key in ("text", "thumb"):
+                            if isinstance(s.get(key), str) and re.search(r"[А-Яа-яЁё]", s[key]):
+                                fix = brain("Translate to natural spoken English for a YouTube Short, keep it short and punchy. "
+                                            f"Return only the text.\n\n{s[key]}", max_tokens=300).strip().strip('"')
+                                if fix and not re.search(r"[А-Яа-яЁё]", fix):
+                                    s[key] = fix
+                    for key in ("title", "thumb", "description"):
+                        if isinstance(j.get(key), str) and re.search(r"[А-Яа-яЁё]", j[key]):
+                            fix = brain(f"Translate to English, same style. Return only the text.\n\n{j[key]}", max_tokens=300).strip().strip('"')
+                            if fix and not re.search(r"[А-Яа-яЁё]", fix):
+                                j[key] = fix
                 return j
         except Exception as e:  # noqa: BLE001
             log(f"  сценарий не разобрался ({e}), ещё раз")
@@ -538,6 +777,9 @@ def _eleven(text: str, rate: int, path: Path) -> list[dict] | None:
         j = r.json()
         path.write_bytes(base64.b64decode(j["audio_base64"]))
         _ELEVEN["left"] -= len(text) // 2
+        _cc = r.headers.get("character-cost")   # #350: ElevenLabs сообщает настоящий расход знаков в заголовке ответа
+        _ch = int(_cc) if str(_cc or "").isdigit() else len(text)
+        cost_add("voice:elevenlabs", _ch * VOICE_USD_CHAR["elevenlabs"], chars=_ch, **({} if str(_cc or "").isdigit() else {"est": True}))
         al = j.get("alignment") or {}
         words, cur, s0, e0 = [], "", 0.0, 0.0
         for ch, a, b in zip(al.get("characters", []), al.get("character_start_times_seconds", []),
@@ -617,6 +859,7 @@ def _openai_tts(text: str, rate: int, path: Path) -> list[dict] | None:
             log(f"  openai tts: {r.status_code} {r.text[:100]}")
             return None
         path.write_bytes(r.content)
+        cost_add("voice:openai", len(text) * VOICE_USD_CHAR["openai"], chars=len(text), est=True)   # #350: ответ — mp3 без usage, только оценка
         ww = _local_words(path)   # метки слов — локальный whisper на Mac (бесплатно)
         return _align(text, ww) if ww else spread(text, editor.duration(path) - 0.1)
     except Exception as e:  # noqa: BLE001
@@ -624,6 +867,7 @@ def _openai_tts(text: str, rate: int, path: Path) -> list[dict] | None:
         return None
 
 
+EDGE_OFF = {"fails": 0, "until": 0.0}   # 21.12 #342: предохранитель Edge TTS
 TTS_LAST = {"engine": ""}   # каким голосом озвучена последняя фраза — в ролике голос должен быть один
 
 
@@ -635,16 +879,21 @@ def tts(text: str, voice: str, rate: str, path: Path, only: str = "") -> list[di
         if w and path.exists() and path.stat().st_size > 2000:
             TTS_LAST["engine"] = "openai"
             return w
-    if only in ("", "edge"):
+    if only in ("", "edge") and (only == "edge" or time.time() >= EDGE_OFF["until"]):
         for attempt in range(3):
             try:
                 w = asyncio.run(asyncio.wait_for(_tts(text, voice, rate, path), 45))   # 03.12: Edge зависал на 10+ мин
                 if path.exists() and path.stat().st_size > 2000:
                     TTS_LAST["engine"] = "edge"
+                    EDGE_OFF["fails"] = 0
                     return w
             except Exception as e:  # noqa: BLE001
                 log(f"  edge: {str(e)[:60]}")
                 time.sleep(3 + 5 * attempt)
+        EDGE_OFF["fails"] += 1
+        if EDGE_OFF["fails"] >= 2 and only != "edge":   # 21.12 аудит #342: Edge лежит — не долбить его на каждой сцене (530 отказов в логе)
+            EDGE_OFF["until"] = time.time() + 20 * 60
+            log("  edge: два отказа подряд — 20 минут озвучиваю запасным голосом без попыток Edge")
     lang = voice[:2]
     if lang == "en" and only in ("", "eleven"):
         w = _eleven(text, int(rate.strip("%") or 0), path)
@@ -706,6 +955,9 @@ def _era_ok(text: str, year: int | None, era: int | None, tech: bool = False) ->
     for rx, (a, b) in ERA_WORDS:   # снимок без даты, но с приметой другой эпохи («after an air raid» в ролике про 1666)
         if re.search(rx, low) and not a - 3 <= era <= b + 3 and not (tech and era < a):
             return 0
+    if era < 1850 and re.search(r"reenact|re-enact|festival|tourists?\b|\bcaf[eé]\b|restaurant|souvenir|selfie|\bparade\b|"
+                                r"car park|traffic|for sale|\bshop\b|t-shirt|cosplay", low):
+        return 0   # 07.12: современная жизнь (фестиваль, реконструкторы, кафе) в ролике про время до фотографии
     if era < 1830 and re.search(r"\bphoto|photograph|fox photos|press agency", low) and \
             not re.search(r"monument|memorial|museum|statue|relief|plaque|painting|engraving|map|plan\b|ruins? of|site", low):
         return 0   # фотографий до 1830-х не было — значит это снимок другого времени
@@ -726,7 +978,7 @@ def commons(query: str, n: int = 4, era: int | None = None, tech: bool = False) 
     import httpx
     keys = _qkeys(query)
     try:
-        r = httpx.get("https://commons.wikimedia.org/w/api.php", headers=UA, timeout=20, params={
+        r = httpx.get("https://commons.wikimedia.org/w/api.php", headers=WM_UA, timeout=20, params={
             "action": "query", "format": "json", "generator": "search", "gsrnamespace": 6, "gsrlimit": 15,
             "gsrsearch": f"{query} filetype:bitmap", "prop": "imageinfo", "iiprop": "url|size|extmetadata",
             "iiurlwidth": 2000, "iiextmetadatafilter": "LicenseShortName|Artist|DateTimeOriginal|ImageDescription|Categories"})
@@ -738,7 +990,7 @@ def commons(query: str, n: int = 4, era: int | None = None, tech: bool = False) 
         ii = (p.get("imageinfo") or [{}])[0]
         md = ii.get("extmetadata", {})
         lic = md.get("LicenseShortName", {}).get("value", "")
-        if ii.get("width", 0) < 700 or not re.search(r"public domain|pd|cc", lic, re.I):
+        if ii.get("width", 0) < 700 or not lic_ok(lic):   # 21.12 аудит #359: «cc|pd» пропускал любую строку, в т.ч. CC BY-SA
             continue
         desc = re.sub(r"<[^>]+>", " ", md.get("ImageDescription", {}).get("value", ""))[:600]
         text = (p["title"] + " " + desc + " " + md.get("Categories", {}).get("value", "")).lower()
@@ -749,12 +1001,33 @@ def commons(query: str, n: int = 4, era: int | None = None, tech: bool = False) 
         ok = _era_ok(p["title"] + " " + desc, int(dm.group(1)) if dm else None, era, tech)
         if not ok:
             continue
-        artist = re.sub(r"<[^>]+>", "", md.get("Artist", {}).get("value", "")).strip()[:80]
+        artist = _cut(re.sub(r"<[^>]+>", " ", md.get("Artist", {}).get("value", "")), 80)   # #374: без переносов, по словам
         res.append({"url": ii.get("thumburl") or ii["url"], "page": ii.get("descriptionurl", ""), "rank": (ok, hit),
-                    "desc": (p["title"].replace("File:", "") + ". " + re.sub(r"\s+", " ", desc))[:160],
-                    "credit": f"{p['title'].replace('File:', '')[:70]} — {artist or 'Wikimedia Commons'} ({lic})"})
+                    "desc": ((f"[taken {dm.group(1)}] " if dm else "") + p["title"].replace("File:", "") + ". " + re.sub(r"\s+", " ", desc))[:170],
+                    "credit": f"{_cut(p['title'].replace('File:', ''), 70)} — {artist or 'Wikimedia Commons'} ({lic})"})
     res.sort(key=lambda x: x["rank"], reverse=True)
     return res[:n]
+
+
+def _cut(s: str, n: int) -> str:
+    """21.12 аудит #374: подпись без переносов строк и не на полуслове («(Original text: US Ai»)."""
+    s = re.sub(r"\s+", " ", s or "").strip()
+    if len(s) <= n:
+        return s
+    s = s[:n + 1].rsplit(" ", 1)[0] if " " in s[:n + 1] else s[:n]
+    s = s.rstrip(" ,;:—–-(")
+    if s.count("(") > s.count(")"):   # незакрытая скобка — убираем хвост с ней
+        s = s[:s.rfind("(")].rstrip(" ,;:—–-")
+    return s + "…"
+
+
+def lic_ok(lic: str) -> bool:
+    """21.12 аудит #359: только общественное достояние, CC0 и CC BY. BY-SA (производная — на тех же условиях, а ролик под
+    обычной лицензией YouTube), NC/ND, GFDL и «fair use» — нет."""
+    low = (lic or "").lower()
+    if re.search(r"by[- ]?sa|share[- ]?alike|\bnc\b|-nc|\bnd\b|-nd|gfdl|fair use|non[- ]free|copyright", low):
+        return False
+    return bool(re.search(r"public domain|\bpd\b|cc0|cc[- ]zero|cc[- ]by\b|cc[- ]by[- ]\d|no restrictions", low))
 
 
 def openverse(query: str, n: int = 4, era: int | None = None, tech: bool = False) -> list[dict]:
@@ -763,7 +1036,7 @@ def openverse(query: str, n: int = 4, era: int | None = None, tech: bool = False
     keys = _qkeys(query)
     try:
         r = httpx.get("https://api.openverse.org/v1/images/", headers=UA, timeout=20, params={
-            "q": query, "license": "cc0,pdm,by,by-sa", "page_size": 20, "mature": "false"})
+            "q": query, "license": "cc0,pdm,by", "page_size": 20, "mature": "false"})   # #359: без BY-SA
         rows = r.json().get("results", []) if r.status_code == 200 else []
     except Exception:  # noqa: BLE001
         return []
@@ -782,26 +1055,110 @@ def openverse(query: str, n: int = 4, era: int | None = None, tech: bool = False
         lic = ("Public domain" if x.get("license") in ("pdm", "cc0") else f"CC {str(x.get('license', '')).upper()} "
                f"{x.get('license_version', '')}").strip()
         res.append({"url": x["url"], "page": x.get("foreign_landing_url", ""), "rank": (ok, hit),
-                    "desc": (str(x.get("title", "")) + ". tags: " + ", ".join(t.get("name", "") for t in (x.get("tags") or [])[:8]))[:160],
-                    "credit": f"{str(x.get('title') or 'photo')[:70]} — {str(x.get('creator') or x.get('source') or 'unknown')[:60]} ({lic})"})
+                    "desc": (("" if YEAR.search(text) else "[undated upload, probably present-day] ") + str(x.get("title", ""))
+                             + ". tags: " + ", ".join(t.get("name", "") for t in (x.get("tags") or [])[:8]))[:190],
+                    "credit": f"{_cut(str(x.get('title') or 'photo'), 70)} — {_cut(str(x.get('creator') or x.get('source') or 'unknown'), 60)} ({lic})"})
     res.sort(key=lambda x: x["rank"], reverse=True)
     return res[:n]
 
 
-def web_search(query: str, n: int = 4, era: int | None = None, tech: bool = False) -> list[dict]:
+TOYISH = re.compile(r"lego|minifig|playmobil|minecraft|action.figure|cosplay|video.game|screenshot|plush|toy\b", re.I)
+
+
+NAZI_SYM = re.compile(r"swastika|hakenkreuz|\bnsdap\b|reichsadler|reichskriegsflagge|\bss[- ]runes?\b|nazi (flags?|banners?|"
+                      r"emblems?|insignia|awards?|medals?|badges?|decorations?|propaganda|rall(y|ies)|salutes?|party|uniforms?|"
+                      r"symbols?)|(awards?|orders|medals|decorations|insignia|flags?) of (nazi germany|the third reich)|"
+                      r"third reich (awards?|medals?|flags?|insignia)|hitler|eisernes kreuz|ritterkreuz|knight'?s cross|"
+                      r"iron cross.{0,25}(1939|194\d|nazi|third reich|wehrmacht)|(1939|194\d).{0,25}iron cross|"
+                      r"reichs(mark|bank|pfennig)|deutsches reich.{0,30}(193[3-9]|194[0-5])", re.I)   # купюры и марки рейха — со свастикой
+GORE = re.compile(r"thoracotom|laparotom|autops|necrops|dissection|cadaver|corpse|\blijken\b|dead bod(y|ies)|open wound|"
+                  r"amputat|surgical incision|human remains|mass grave|mutilat|dismember|disembowel|decapitat|behead|"
+                  r"severed head|lynch|\bnudes?\b|\bnaked\b|\bnudity\b|verminkt|lichamen|leichnam|\bleichen\b|cadavre", re.I)
+DRAWN = re.compile(r"\blogo\b|\bicons?\b|clip.?art|\bemblem\b|coat of arms|\bflag of\b|\bvector\b|pictogram|smart-servier", re.I)
+DRAWN_OK = re.compile(r"photo|scan|painting|portrait|engraving|drawing|\bmap\b|memo|document|letter|page|manuscript|newspaper", re.I)
+
+
+def _not_toy(it: dict) -> bool:
+    """06.12 хозяин: только реалистичные фото — портрет из LEGO, игрушки, скриншоты игр и косплей не берём.
+    07.12: и ничего со свастикой / нацистской символикой в названии или описании (правило канала: свастик в кадре нет),
+    без кровавых кадров (операции, трупы) и без рисованной графики (логотипы, эмблемы, клипарт, png-значки)."""
+    text = " ".join(str(it.get(k) or "") for k in ("desc", "credit", "page", "url"))
+    if TOYISH.search(text) or NAZI_SYM.search(text) or GORE.search(text) or DRAWN.search(text):
+        return False
+    return not (re.search(r"\.(png|gif|svg)\b", str(it.get("desc") or "") + " " + str(it.get("url") or ""), re.I)
+                and not DRAWN_OK.search(str(it.get("desc") or "")))
+
+
+def _web_search1(query: str, n: int = 4, era: int | None = None, tech: bool = False) -> list[dict]:
     """Настоящие фото из интернета: Commons первым, если мало — Openverse."""
-    got = commons(query, n, era, tech)
+    got = [x for x in commons(query, n + 2, era, tech) if _not_toy(x)][:n]
     if len(got) < n:
         seen = {g["url"] for g in got}
-        got += [x for x in openverse(query, n, era, tech) if x["url"] not in seen][:n - len(got)]
+        got += [x for x in openverse(query, n + 2, era, tech) if x["url"] not in seen and _not_toy(x)][:n - len(got)]
     return got
+
+
+WM_GATE = ROOT / "cache" / "wikimedia_gate"   # общий для всех процессов сборки «светофор» скачивания с Wikimedia
+_WM_COOL = {"until": 0.0}
+
+
+def web_search(query: str, n: int = 4, era: int | None = None, tech: bool = False) -> list[dict]:
+    """07.12: длинный запрос (4–6 слов) в Commons/Openverse часто даёт ноль → сцена остаётся без своей картинки.
+    Пусто — пробуем короче: первые 3 слова, потом первые 2 (смысл дальше проверяет vet_candidates)."""
+    got = _web_search1(query, n, era, tech)
+    if not got:
+        w = query.split()
+        for m in (3, 2):
+            if len(w) > m:
+                got = _web_search1(" ".join(w[:m]), n, era, tech)
+                if got:
+                    break
+    return got
+
+
+def _wm_wait(gap: float = 2.5) -> None:
+    """06.12: Wikimedia отвечала 429 (слишком часто качаем, несколько сборок сразу) → настоящие фото не скачивались и ролик
+    шёл на генерацию/чёрные карточки. Не чаще одного файла в ~2.5 с на все процессы."""
+    try:
+        WM_GATE.parent.mkdir(parents=True, exist_ok=True)
+        for _ in range(40):
+            last = WM_GATE.stat().st_mtime if WM_GATE.exists() else 0
+            left = gap - (time.time() - last)
+            if left <= 0:
+                break
+            time.sleep(min(left, gap) + 0.05 * (hash(str(path_seed())) % 7))
+        WM_GATE.touch()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def path_seed() -> int:
+    import os
+    return os.getpid()
 
 
 def download(url: str, path: Path) -> bool:
     import httpx
+    wm = "wikimedia.org" in url
     try:
-        r = httpx.get(url, headers=UA, timeout=60, follow_redirects=True)
+        if wm and time.time() < _WM_COOL["until"]:   # Wikimedia только что отказала — не стоим в очереди, берём другие источники
+            return False
+        for attempt in range(2 if wm else 1):
+            if wm:
+                _wm_wait()
+            r = httpx.get(url, headers=WM_UA if wm else UA, timeout=60, follow_redirects=True)
+            if r.status_code == 429 and wm and attempt < 1:   # просят подождать — ждём один раз, сколько сказано (не больше 20 с)
+                try:
+                    wait = float(r.headers.get("retry-after") or 10)
+                except ValueError:
+                    wait = 10.0
+                time.sleep(min(max(wait, 5.0), 20.0))
+                continue
+            break
         if r.status_code != 200 or len(r.content) < 15000:
+            if wm and r.status_code == 429:
+                _WM_COOL["until"] = time.time() + 180   # 3 минуты не трогаем Wikimedia в этом процессе
+                log("  Wikimedia: 429 (слишком часто) — 3 минуты беру фото из других источников")
             return False
         path.write_bytes(r.content)
         from PIL import Image
@@ -855,6 +1212,36 @@ def _openai_image(prompt: str, path: Path, fmt: str) -> bool:
         return False
 
 
+PG_GATE = ROOT / "cache" / "pollinations_gate"   # общий для всех сборок «светофор» бесплатной генерации
+
+
+def _free_image(url: str, path: Path) -> bool:
+    """07.12: бесплатная генерация даёт 1 картинку в 45 с на адрес (ответ 402 FREE_LIMIT). Раньше при отказе сразу
+    сдавались → чёрная карточка. Теперь очередь на все сборки и до двух повторов через указанное в ответе время."""
+    import httpx
+    for attempt in range(3):
+        try:
+            left = 46 - (time.time() - (PG_GATE.stat().st_mtime if PG_GATE.exists() else 0))
+            if 0 < left <= 46:
+                time.sleep(left)
+            PG_GATE.parent.mkdir(parents=True, exist_ok=True)
+            PG_GATE.touch()
+            r = httpx.get(url, headers=UA, timeout=120, follow_redirects=True)
+            if r.status_code == 200 and len(r.content) > 15000:
+                path.write_bytes(r.content)
+                from PIL import Image
+                Image.open(path).verify()
+                return True
+            m = re.search(r"Retry after (\d+)s", r.text[:400]) if r.status_code in (402, 429, 503) else None
+            if not m:
+                return False
+            time.sleep(min(int(m.group(1)) + 2, 50))
+        except Exception:  # noqa: BLE001
+            path.unlink(missing_ok=True)
+            return False
+    return False
+
+
 def generated(prompt: str, path: Path, fmt: str) -> bool:
     from urllib.parse import quote
     if _openai_image(prompt, path, fmt):
@@ -874,9 +1261,11 @@ def generated(prompt: str, path: Path, fmt: str) -> bool:
                 return True
         except Exception:  # noqa: BLE001
             pass
-    if not download(f"https://image.pollinations.ai/prompt/{quote(prompt[:300])}?width={w}&height={h}&nologo=true&model=flux",
-                    path):
+    if not _free_image(f"https://image.pollinations.ai/prompt/{quote(prompt[:300])}?width={w}&height={h}&nologo=true&model=flux",
+                       path):
         return False
+    if COST:
+        COST["img_gen_free"] += 1
     from PIL import Image
     im = Image.open(path).convert("RGB")   # срезать полоску снизу с водяным знаком
     im.crop((0, 0, im.width, int(im.height * 0.93))).save(path, quality=92)
@@ -887,8 +1276,8 @@ def title_card(text: str, path: Path) -> Path:
     return editor.thumbnail(None, text[:60], path, (1920, 1080))
 
 
-def _take(it: dict, p: Path, used: set, credits: list) -> bool:
-    if it["url"] in used or not download(it["url"], p):
+def _take(it: dict, p: Path, used: set, credits: list, have: bool = False) -> bool:
+    if it["url"] in used or not (have or download(it["url"], p)):   # have — файл уже скачан (запасной кадр проверки зрением)
         return False
     used.add(it["url"])
     credits.append(it["credit"] + (f" {it['page']}" if it.get("page") else ""))
@@ -897,75 +1286,291 @@ def _take(it: dict, p: Path, used: set, credits: list) -> bool:
     return True
 
 
+NO_FACE = ("no identifiable real person, no close-up faces, people only from behind or far away, "
+           "no swastika or other Nazi symbols, no blood, no text, no captions, no watermark")
+
+
+def _fill(st: dict, k: int, got: list, need: int) -> list:
+    """07.12: добрать кадры сцены до need повтором. Сначала своя картинка сцены вторым показом, потом другие картинки
+    ролика, показанные реже всего. Одна картинка — не чаще 2 раз за ролик, пока есть другие."""
+    uses: dict = st.setdefault("_uses", {})
+    own, out = list(got), list(got)
+    while len(out) < need and uses:
+        prev = out[-1] if out else st.get("_last")
+        ring = sorted(uses)
+        order = sorted(uses, key=lambda p: (uses[p] >= 2, uses[p] < 2 and p not in own, p == prev and p not in own,
+                                            uses[p], (ring.index(p) + k * 7) % len(ring)))
+        p = order[0]
+        uses[p] += 1
+        out.append(p)
+        if not own and COST:
+            COST["img_reused"] += 1
+    return out
+
+
+def _spares(st: dict, k: int, used: set) -> list:
+    """Свободные проверенные фото ГЛАВНОГО ГЕРОЯ ролика (кот, корабль, человек): запас по теме + помеченные судьёй
+    кандидаты других сцен — уже пройденных (все лишние) и будущих (кроме первых двух, они нужны самой сцене)."""
+    allc = st.get("_cands") or {}
+    pool = [it for it in (st.get("_pool") or []) if it["url"] not in used]
+    wait = sum(1 for j, c in allc.items() if j > k and not c)   # сцены дальше совсем без фото — им запас нужнее
+    out = pool[:max(0, len(pool) - wait)]
+    for j, lst in allc.items():
+        if j != k:
+            out += [it for i, it in enumerate(lst) if it.get("_subj") and it["url"] not in used and (j < k or i >= 2)]
+    return out
+
+
 def images_web(scene: dict, k: int, need: int, d: Path, fmt: str, used: set, credits: list, st: dict) -> list[Path]:
-    """03.12 (хозяин): настоящие фото — основной путь. Запросы сцены → общий запас по теме ролика → (если пусто совсем)
-    генерация с лимитом → повтор уже найденных фото. Платная генерация — редкое исключение."""
-    got: list[Path] = []
-    era, tech = st.get("_era"), bool(st.get("_tech"))
-    cands = (st.get("_cands") or {}).get(k)
-    for q in (["approved"] if cands is not None else scene.get("queries", [])[:3]):
+    """03.12 (хозяин): настоящие фото — основной путь. 07.12: в ролик идут только фото, прошедшие проверку смыслом
+    (vet_candidates: запросы сцены → запасные зрительные запросы от мозга); «сырой поиск» без проверки убран.
+    Мало/пусто → свободные проверенные фото главного героя ролика → реалистичная генерация по prompt (с лимитом) →
+    повтор уже показанной (не чаще 2 раз за ролик, пока есть другие)."""
+    got: list[Path] = list(st.pop("_keep", None) or [])   # повтор после проверки зрением: годные кадры сцены остаются,
+    tag = st.get("_tag", "")                               # новые файлы — под другим именем (старые не затираем)
+    uses: dict = st.setdefault("_uses", {})     # путь → сколько раз картинка показана в ролике
+    srcs: dict = st.setdefault("_srcs", {})     # сцена → откуда её картинка (own/requery/subj/same/gen/reuse/card)
+    by_url: dict = st.setdefault("_by_url", {})  # адрес → файл этой сборки
+    cands = (st.get("_cands") or {}).get(k) or []
+    src, same = "", []
+
+    def take(it: dict) -> bool:
+        ok = st.get("_eye_ok")   # повтор после проверки зрением: только запасные кадры, которые судья уже видел
+        p = ok.get(it["url"]) if ok is not None else d / f"img_{k:03d}{tag}_{len(got)}.jpg"
+        if not p or not _take(it, p, used, credits, have=ok is not None):
+            return False
+        by_url[it["url"]] = p
+        st.setdefault("_cred", {})[p] = credits[-1]
+        got.append(p)
+        return True
+
+    for it in cands:
         if len(got) >= need:
             break
-        for it in (cands if cands is not None else web_search(q, need - len(got) + 2, era, tech)):
-            if len(got) >= need:
-                break
-            if _take(it, d / f"img_{k:03d}_{len(got)}.jpg", used, credits):
-                got.append(d / f"img_{k:03d}_{len(got)}.jpg")
-    pool = st.get("_pool") or []
-    for it in pool:   # снимки по теме ролика целиком (найдены один раз в начале)
+        if it["url"] in by_url:   # это фото уже показано другой сценой (крючок берёт главного героя) — здесь вторым показом
+            if by_url[it["url"]] not in got:
+                same.append(by_url[it["url"]])
+        elif take(it):
+            src = src or ("requery" if it.get("_rq") else "own")
+    for it in _spares(st, k, used):   # не хватает — свободные проверенные фото главного героя ролика
         if len(got) >= need:
             break
-        if _take(it, d / f"img_{k:03d}_{len(got)}.jpg", used, credits):
-            got.append(d / f"img_{k:03d}_{len(got)}.jpg")
-    if not got:   # ничего настоящего — тогда (и только тогда) генерация, с дневным лимитом
-        p = d / f"img_{k:03d}_0.jpg"
+        if take(it):
+            src = src or "subj"
+    if not got and not same:   # ничего настоящего и проверенного — реалистичная генерация по описанию кадра (лимит внутри)
+        p = d / f"img_{k:03d}{tag}_0.jpg"
         base = scene.get("prompt") or scene.get("queries", ["historical scene"])[0]
-        if generated(f"{base}. {st.get('art_photo') or st['art']}", p, fmt):
+        if generated(f"{base}. {st.get('art_photo') or st['art']}. {NO_FACE}", p, fmt):
             got.append(p)
-    if not got:   # повтор уже найденных фото этого ролика (другое движение камеры) — бесплатно
-        old = sorted(x for x in d.glob("img_*.jpg") if x.stat().st_size > 15000)
-        if old:
-            got.append(old[(k * 7) % len(old)])
-            if COST:
-                COST["img_reused"] += 1
-    if not got:
-        got.append(title_card(scene["text"].split(".")[0], d / f"img_{k:03d}_0.jpg"))
-    return got
+            src = "gen"
+            st.setdefault("_gen", set()).add(p)
+    for p in got:
+        uses[p] = uses.get(p, 0) + 1
+    for p in same:
+        if len(got) < need and uses.get(p, 0) < 2:
+            uses[p] = uses.get(p, 0) + 1
+            got.append(p)
+            src = src or "same"
+    out = _fill(st, k, got, need)   # повтор — только из картинок этой сборки, каждая не чаще 2 раз, пока есть другие
+    if not out:   # в ролике ещё нет ни одной картинки: генерация ещё раз, карточка с текстом — самый крайний случай
+        p = d / f"img_{k:03d}{tag}_0.jpg"
+        base = scene.get("prompt") or scene.get("queries", ["historical scene"])[0]
+        if generated(f"{base}, photorealistic, cinematic, historical. {NO_FACE}", p, fmt):
+            uses[p] = 1
+            out, src = [p] * need, "gen"
+            st.setdefault("_gen", set()).add(p)
+    if not out:
+        out = [title_card(scene["text"].split(".")[0], d / f"img_{k:03d}_card.jpg")]
+        src = "card"
+    srcs[k] = src or "reuse"
+    st["_last"] = out[-1]
+    return out
+
+
+def _scene_cands(queries: list, era: int | None, tech: bool, freq: dict | None = None, memo: dict | None = None) -> list[dict]:
+    """Кандидаты сцены: по одному из каждого запроса по кругу — общий запрос не вытесняет точные. Запрос, общий для
+    нескольких сцен («tabby cat» в пяти сценах), ищем один раз и берём больше результатов — чтобы хватило всем."""
+    memo = memo if memo is not None else {}
+    rows = []
+    for q in (queries or [])[:3]:
+        key = str(q).strip().lower()
+        if not key:
+            continue
+        if key not in memo:
+            memo[key] = web_search(str(q), min(12, 4 * (freq or {}).get(key, 1)), era, tech)
+        rows.append(memo[key])
+    out, seen = [], set()
+    for i in range(max([len(r) for r in rows] or [0])):
+        for r in rows:
+            if i < len(r) and r[i]["url"] not in seen:
+                seen.add(r[i]["url"])
+                out.append(r[i])
+    return out
+
+
+def _share(lists: dict, skip: set, cap: int = 6) -> dict:
+    """Одно фото — одной сцене: по кругу каждая сцена берёт свой следующий ещё не занятый кандидат
+    (сцена 0 не забирает всех котов у сцены 7)."""
+    out, seen, pos = {k: [] for k in lists}, set(skip), {k: 0 for k in lists}
+    moved = True
+    while moved:
+        moved = False
+        for k, v in lists.items():
+            while pos[k] < len(v) and v[pos[k]]["url"] in seen:
+                pos[k] += 1
+            if pos[k] < len(v) and len(out[k]) < cap:
+                seen.add(v[pos[k]]["url"])
+                out[k].append(v[pos[k]])
+                pos[k] += 1
+                moved = True
+    return out
+
+
+def _vet(topic: str, era: int | None, scenes: list, flat: list) -> tuple | None:
+    """Один дешёвый вызов мозга: какие кандидаты [(сцена, фото)] показывают то, о чём сцена. Ответ: (номера по сценам,
+    лучший первым; номера фото с главным героем ролика). None — мозг не ответил."""
+    by: dict[int, list] = {}
+    for n, (k, it) in enumerate(flat):
+        by.setdefault(k, []).append(f"  {n}. {str(it.get('desc') or it['credit'])[:150]}")
+    blocks = []
+    for k in sorted(by, key=lambda x: (x < 0, x)):
+        head = ("WHOLE VIDEO (keep only photos of the main subject of the video)" if k < 0 else
+                f"SCENE {k}. Narration: \"{str(scenes[k].get('text', ''))[:150]}\" Wanted in frame: {str(scenes[k].get('prompt') or '')[:120]}")
+        blocks.append(head + "\n" + "\n".join(by[k]))
+    prompt = (f"YouTube Short about: {topic}" + (f" (year {era})" if era else "") + "\nBelow, for each scene, are candidate archive "
+              "photos (number. file title / description / tags). Pick the photos that may be shown during that scene.\n\n"
+              + "\n\n".join(blocks) + "\n\n"
+              "For every candidate ask: what is the MAIN subject of this photo, judging by its title and description? KEEP it only "
+              "if that main subject is what its scene (or the video as a whole) is literally about: the same or the same kind of "
+              "object, animal or vehicle, the named building or place itself, the named person, the event. A generic photo of "
+              "the right thing is fine (any tabby cat for a spy-cat story, the CIA headquarters building for a CIA scene).\n"
+              "REJECT: a match by one word or tag only (a band, concert, bar, guitar, horse, parrot, product or person that "
+              "just has the same name or tag; a river-boat taxi in Bangkok for a car taxi in Washington; a dog for a cat); photos "
+              "from the wrong country or city for the scene; photos whose main subject is something else that merely is at "
+              "that place or from that era (children, tourists, a crowd, a wedding, a cathedral or another building nearby, an "
+              "unrelated pilot, soldier or official); a portrait of a DIFFERENT person than the one the scene or video is "
+              "about (wrong name, wrong sex, wrong era); anything that shows or probably shows a swastika or other Nazi "
+              "symbols (flags, banners, armbands, awards and medals of Nazi Germany such as the 1939 Iron Cross, insignia, "
+              "propaganda posters, rallies); graphic images — corpses, mutilated or hanging bodies, severed heads, open wounds, "
+              "blood, surgery close-ups, human remains — and nudity, EVEN IF it is a classical painting or engraving (for a "
+              "scene of violence keep the place of the event, the crowd, a weapon or a monument instead); "
+              "logos, emblems, clip art, icons, diagrams and other drawn graphics instead of a photo or period artwork; modern "
+              "unrelated photos, and a present-day photo of an ordinary house, street or office even at the right address; toys "
+              "and games; art from another century or another story. SCENE 0 is the hook of the video: keep for it only photos "
+              "of the main subject of the video itself (the very person named in the topic, the very object or animal of the "
+              "story). If unsure — reject.\n"
+              + (f"THIS STORY HAPPENED IN {era} — BEFORE PHOTOGRAPHY. Keep only: period or period-style artwork (engravings, "
+                 "woodcuts, illuminated miniatures, paintings, old maps, manuscripts), museum objects and artifacts, and photos "
+                 "of the actual historic building, ruin or landscape with no modern people, cars or signs in it; for an animal "
+                 "or plain object of the story a neutral photo of just that animal or object is fine. Reject every present-day "
+                 "photo of people (festival crowds, reenactors in costume, tourists, farmers), streets with cafes, cars or "
+                 "signs, product photos, modern houses and huts.\n" if era and era < 1850 else "") +
+              "[taken YEAR] is when the photo was made; [undated upload, probably present-day] is a recent snapshot from a "
+              "photo-sharing site. A photo made decades after the story (or undated) is fine only for a landmark building, a "
+              "museum object, an animal or a plain object; reject such later photos of people (a policeman, soldier, worker, "
+              "crowd of today), of ordinary houses and streets, and of rebuilt or converted buildings that no longer look "
+              "like they did then.\n"
+              "ORDER the kept photos of each scene best first. Best = shows what the narration of that scene says; and when "
+              "the narration mentions the main subject of the video (its animal, object, vehicle, person, or its "
+              "organization), a photo of that main subject (the organization — its building) goes FIRST, context photos "
+              "(a city view, a street, a desk) after it.\n"
+              "Also list under \"subject\" every kept photo that shows the MAIN SUBJECT of the video itself (the very person, "
+              "the animal or object of the story, the building of its organization) — such a photo could be shown in any scene.\n"
+              "Return ONLY JSON: {\"<scene number or all>\": [numbers to KEEP for it, best first], \"subject\": [numbers]}, for "
+              "example {\"0\": [3, 1], \"2\": [14], \"all\": [40], \"subject\": [3, 40]}. Leave out scenes with nothing to keep.")
+    for attempt in range(2):
+        try:
+            raw = brain(prompt, max_tokens=3000, chain="story_check")   # 07.12: при 600 Haiku тратила всё на раздумья и
+            j = parse_json(raw)                                           # отвечала пусто → судила слабая Gemini
+            subj = j.pop("subject", []) if isinstance(j, dict) else []
+            nums = [x for v in j.values() for x in (v if isinstance(v, list) else [v])] if isinstance(j, dict) else list(j)
+            order = list(dict.fromkeys(int(x) for x in nums if str(x).strip().isdigit() and int(x) < len(flat)))
+            return order, {int(x) for x in (subj if isinstance(subj, list) else []) if str(x).strip().isdigit()} & set(order)
+        except Exception as e:  # noqa: BLE001
+            log(f"  проверка фото не разобралась ({attempt + 1}/2): {str(e)[:60]}")
+    return None
+
+
+def visual_queries(topic: str, scenes: list, ids: list, era: int | None = None) -> dict:
+    """07.12: у сцены нет проверенного фото (запрос назвал прозвище события, а не то, что видно на снимке) — один дешёвый
+    вызов мозга на все такие сцены ролика: по тексту сцены и prompt даёт 2–3 общих зрительных запроса."""
+    lines = "\n".join(f"{k}: {str(scenes[k].get('text', ''))[:160]} | frame: {str(scenes[k].get('prompt') or '')[:160]}" for k in ids)
+    try:
+        raw = brain(f"YouTube Short about: {topic}\nNo archive photo was found for the scenes below. For EACH scene give 2-3 short "
+                    "English search queries for a photo archive (Wikimedia Commons). A query names what is PHYSICALLY VISIBLE in a "
+                    "fitting photo — an object, animal, building, place, vehicle or kind of person — in 2-3 plain nouns. The first "
+                    "query is the most general one that surely exists in an archive (e.g. \"tabby cat\", \"CIA headquarters\", "
+                    "\"operating table\", \"1960s taxi\"). No event nicknames or code names, no words like diagram, declassified, "
+                    "memo, secret, how it worked, photograph. No Nazi symbols or awards (swastika, Nazi flag, Iron Cross). For a "
+                    "scene of violence ask for the place of the event, the crowd, a weapon or a monument — never bodies, "
+                    "wounds, blood or nudity. "
+                    + (f"The story happened in {era}, before photography: ask for engravings, woodcuts, illuminated "
+                       "miniatures, paintings, old maps, museum objects and the historic buildings themselves (e.g. "
+                       "\"medieval pig illumination\", \"Falaise castle engraving\"), never modern scenes (festivals, "
+                       "reenactors, streets, shops). " if era and era < 1850 else "") +
+                    "Different scenes get different queries. The main visible subjects "
+                    "of the video (its animal, object, vehicle, person by name, or the building of its organization, e.g. \"CIA "
+                    "headquarters\") should appear in the queries of most scenes — whenever the scene mentions or implies them.\n"
+                    f"Scenes (number: narration | planned frame):\n{lines}\n\n"
+                    "Return ONLY JSON: {\"<scene number>\": [\"query\", \"query\"]}", max_tokens=2000, chain="story_check")
+        j = parse_json(raw)
+        return {int(k): [str(q)[:60] for q in v][:3] for k, v in j.items() if str(k).strip().isdigit() and isinstance(v, list)}
+    except Exception as e:  # noqa: BLE001
+        log(f"  запасные запросы не получены: {str(e)[:60]}")
+        return {}
 
 
 def vet_candidates(topic: str, scenes: list, era: int | None, tech: bool, pool: list) -> tuple[dict, list]:
     """03.12: одна дешёвая проверка смысла всех найденных фото ролика: лошадь по кличке «Mary Celeste», попугай «Amazon»
-    или фреска XVI века в ролике про 1872 — отсеиваются. Ответ мозга не разобран — берём как есть (проверка по словам и году)."""
-    cands: dict[int, list] = {}
-    for k, sc in enumerate(scenes):
-        seen, lst = set(), []
+    или фреска XVI века в ролике про 1872 — отсеиваются. 07.12: мозг не ответил → фото из сети не берём совсем
+    (непроверенная картинка в ролик не попадает); сцены без своего фото → запасные зрительные запросы от мозга
+    (visual_queries) → поиск и проверка ещё раз; крючок (сцена 0) получает фото главного героя ролика."""
+    freq: dict = {}
+    for sc in scenes:
         for q in sc.get("queries", [])[:3]:
-            for it in web_search(q, 5, era, tech):
-                if it["url"] not in seen:
-                    seen.add(it["url"])
-                    lst.append(it)
-        cands[k] = lst[:8]
-    flat = [(k, i, it) for k, lst in list(cands.items()) + [(-1, pool)] for i, it in enumerate(lst)]
-    if not flat:
-        return cands, pool
-    lines = "\n".join(f"{n}. [scene {'all' if k < 0 else k}] {it.get('desc') or it['credit'][:120]}" for n, (k, i, it) in enumerate(flat))
-    scn = "\n".join(f"scene {k}: {sc['text'][:140]}" for k, sc in enumerate(scenes))
-    try:
-        raw = brain(f"YouTube Short about: {topic}" + (f" (year {era})" if era else "") + f"\nScenes:\n{scn}\n\nCandidate images "
-                    f"(file title / description):\n{lines}\n\nWhich candidates really show the subject of this video or its scene "
-                    "(the same ship, person, place, event, or the right era and country)? REJECT things that only share a word "
-                    "(a horse, parrot or product with the same name), modern unrelated photos, and art from another century or "
-                    "another story. Return ONLY a JSON array of the numbers to KEEP.", max_tokens=600, chain="story_check")
-        keep = {int(x) for x in parse_json(raw) if str(x).lstrip("-").isdigit()}
-    except Exception as e:  # noqa: BLE001
-        log(f"  проверка фото не разобралась: {str(e)[:60]}")
-        return cands, pool
+            freq[str(q).strip().lower()] = freq.get(str(q).strip().lower(), 0) + 1
+    memo: dict = {}
+    cands = _share({k: _scene_cands(sc.get("queries", []), era, tech, freq, memo) for k, sc in enumerate(scenes)}, set())
+    pool = [it for it in pool if it["url"] not in {x["url"] for lst in cands.values() for x in lst}]
+    flat = [(k, it) for k, lst in list(cands.items()) + [(-1, pool)] for it in lst]
     out: dict[int, list] = {k: [] for k in cands}
-    newpool = []
-    for n, (k, i, it) in enumerate(flat):
-        if n in keep:
-            (newpool if k < 0 else out[k]).append(it)
-    log(f"  проверка фото по смыслу: оставил {len(keep)} из {len(flat)}")
+    newpool, tried = [], {it["url"] for _, it in flat}
+    if flat:
+        res = _vet(topic, era, scenes, flat)
+        if res is None:
+            log("  проверка фото не ответила — непроверенные фото не беру (будет генерация или повтор)")
+            return out, []
+        keep, subj = res
+        for n in keep:   # в порядке судьи: лучший кадр сцены — первым
+            k, it = flat[n]
+            if k < 0:
+                newpool.append(dict(it, _subj=True))
+            else:
+                out[k].append(dict(it, _subj=True) if n in subj else it)
+        log(f"  проверка фото по смыслу: оставил {len(keep)} из {len(flat)}, с главным героем {len(subj) + len(newpool)}")
+    if 0 in out and not (out[0] and out[0][0].get("_subj")):   # крючок показывает главного героя ролика, а не случайный кадр
+        hero = next((it for it in out[0] if it.get("_subj")), None)
+        if hero:
+            out[0].remove(hero)
+        elif newpool:
+            hero = newpool.pop(0)
+        else:   # фото героя нашлось только для другой сцены — крючок покажет его первым, та сцена — вторым показом
+            hero = next((it for k in sorted(out) if k for it in out[k] if it.get("_subj")), None)
+        if hero:
+            out[0].insert(0, hero)
+    empty = [k for k in sorted(out) if not out[k]]
+    if empty:
+        qs = visual_queries(topic, scenes, empty, era)
+        more = _share({k: _scene_cands(qs.get(k, []), era, tech, None, memo) for k in empty}, tried)
+        flat2 = [(k, it) for k, lst in more.items() for it in lst]
+        keep2, subj2 = (_vet(topic, era, scenes, flat2) or ([], set())) if flat2 else ([], set())
+        done = set()
+        for n in keep2:
+            k, it = flat2[n]
+            out[k].append(dict(it, _rq=True, _subj=n in subj2))
+            done.add(k)
+        log(f"  запасные запросы: сцен без фото {len(empty)} ({'; '.join(str(k) + ': ' + ', '.join(qs.get(k, [])) for k in empty)[:300]}) → "
+            f"найдено {len(flat2)}, прошло проверку {len(keep2)}, сцен закрыто {len(done)}")
     return out, newpool
 
 
@@ -1033,6 +1638,228 @@ def images_for(scene: dict, k: int, need: int, d: Path, fmt: str, used: set, cre
     return got
 
 
+# ---------- проверка зрением (07.12) ----------
+EYE_WHY = {"nazi": "нацистская символика", "gore": "кровь/трупы/нагота", "wrong": "не тот человек или предмет",
+           "modern": "современный вид", "logo": "логотип/клипарт", "text": "страница текста"}
+
+
+def _eye_sheets(paths: list, d: Path, cell: int = 512, cols: int = 3, per: int = 9) -> list[Path]:
+    """Листы картинок ролика с номерами в жёлтой плашке (по 9 на лист) — для одного вызова зрения."""
+    from PIL import Image, ImageDraw, ImageFont
+    font = None
+    for f in ("/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/System/Library/Fonts/Helvetica.ttc", "DejaVuSans-Bold.ttf"):
+        try:
+            font = ImageFont.truetype(f, 44)
+            break
+        except OSError:
+            continue
+    font = font or ImageFont.load_default()
+    out = []
+    for s in range(0, len(paths), per):
+        part = paths[s:s + per]
+        sh = Image.new("RGB", (cols * cell, ((len(part) + cols - 1) // cols) * cell), (20, 20, 20))
+        dr = ImageDraw.Draw(sh)
+        for i, p in enumerate(part):
+            x, y = (i % cols) * cell, (i // cols) * cell
+            try:
+                im = Image.open(p).convert("RGB")
+                im.thumbnail((cell - 8, cell - 8))
+                sh.paste(im, (x + (cell - im.width) // 2, y + (cell - im.height) // 2))
+            except Exception:  # noqa: BLE001
+                pass
+            dr.rectangle([x + 4, y + 4, x + 88, y + 58], fill=(255, 220, 0))
+            dr.text((x + 12, y + 6), str(s + i + 1), fill=(0, 0, 0), font=font)
+        f = d / f"eyes_sheet{len(out) + 1}.jpg"
+        sh.save(f, "JPEG", quality=82)
+        out.append(f)
+    return out
+
+
+def _eyes(sheets: list, prompt: str, max_tokens: int = 3000, order: tuple = ("haiku", "gemini", "or")) -> tuple[str, str, float]:
+    """Один вызов зрения по листам: Haiku (платно, ~$0,005 за лист; лимит 3000 — иначе всё уйдёт на раздумья и ответ
+    пустой) → бесплатная Gemini → бесплатная модель OpenRouter. Ответ: (текст, модель, цена в $).
+    07.12: бесплатная Gemini первой не годится — в сборке пропустила гравюру с повешенными телами (в повторе нашла)."""
+    import base64
+    import httpx
+    import llm_pool as LP
+    import screen
+    content = [{"type": "text", "text": prompt}] + [
+        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(Path(f).read_bytes()).decode()}}
+        for f in sheets]
+    ways = {"gemini": (LP.GEMINI_URL, "gemini.key", LP.GEMINI_MODEL), "haiku": (screen.CLAUDE_URL, "anthropic.key", screen.CLAUDE[-1]),
+            "or": (LP.OR_URL, "openrouter.key", LP.OR_VISION)}
+    last = ""
+    for w in order:
+        url, kf, model = ways[w]
+        key = LP._key(kf)
+        if not key:
+            continue
+        try:
+            body = {"model": model, "max_tokens": max_tokens, "messages": [{"role": "user", "content": content}]}
+            if not model.startswith("claude"):
+                body["temperature"] = 0.1
+            r = httpx.post(f"{url}/chat/completions", timeout=120, headers={"Authorization": f"Bearer {key}"}, json=body)
+            if r.status_code == 200:
+                j = r.json()
+                out = (j["choices"][0]["message"].get("content") or "").strip()
+                if out:
+                    u = j.get("usage") or {}
+                    i, o = int(u.get("prompt_tokens") or len(prompt) // 4 + 2800 * len(sheets)), int(u.get("completion_tokens") or len(out) // 4)
+                    paid = COST.get("paid_usd", 0.0)
+                    _cost_brain(f"eyes:{model}", i * 4, o * 4, usage=u)   # #350: настоящие токены, если есть
+                    return out, model, round(COST.get("paid_usd", 0.0) - paid, 4)
+            last = f"{model}: {r.status_code}"
+        except Exception as e:  # noqa: BLE001
+            last = f"{model}: {str(e)[:60]}"
+    raise RuntimeError(last or "нет ключей зрения")
+
+
+def _eye_prompt(topic: str, era: int | None, lines: list) -> str:
+    old = bool(era and era < 1850)
+    return (f"You check the pictures chosen for a YouTube Short about real history. Topic: {topic}."
+            + (f" The story happened in {era}." if era else "") + "\n"
+            "The image(s) are contact sheets; every picture has its NUMBER in a yellow box at its top-left corner.\n"
+            "Narration spoken while each picture is on screen:\n" + "\n".join(lines) + "\n\n"
+            "LOOK at every picture and list the numbers that must be REMOVED from the video. Remove a picture only for one of "
+            "these reasons, judged by what is actually VISIBLE in it:\n"
+            "- nazi: a swastika or other Nazi symbols are visible (flag, banner, armband, eagle with swastika, SS runes, "
+            "medal or banknote with a swastika). Look closely at small details: German aircraft of 1933-45 usually carry "
+            "a swastika on the tail fin — inspect the tail fin of every such aircraft; also flags, armbands, uniforms.\n"
+            "- gore: blood, corpses, hanged or mutilated bodies, severed heads, open wounds, human remains; nudity — "
+            "EVEN IF it is an old engraving or painting.\n"
+            "- wrong: clearly NOT what the narration is about — a different kind of object, animal, vehicle or place; or a "
+            "person who obviously cannot be the person of the story (wrong sex, wrong age, wrong century by clothes).\n"
+            + ("- modern: the picture looks present-day although the story is old — a modern or freshly renovated house, "
+               "block of flats or office (new brick, plastic windows, tidy new roof), modern cars, road signs, shop signs, "
+               "street lamps, people in modern clothes, tourists, a modern colour snapshot of an ordinary building or street"
+               + (", ANY photograph of living people (the story is from before photography)" if old else "") + ".\n"
+               if era and era < 1980 else "") +
+            "- logo: a logo, emblem, clip art, icon, diagram, map pin or other drawn computer graphic instead of a photo "
+            "or period artwork.\n"
+            "- text: the picture is mostly a page of text — a document, book page, newspaper page, book cover, screenshot.\n"
+            "KEEP everything else. Do NOT remove a picture for being black-and-white, old, blurry, grainy, generic or "
+            "boring. A real period photo (also an early colour photo from the 1930s-40s), an engraving, painting, old map, "
+            "a museum object, an animal, a landscape, a ruin or famous landmark without modern things in view all stay. "
+            "A portrait of the right kind of person for the era stays (you do not need to recognise the face). "
+            "If you are not sure — keep.\n"
+            "Pictures marked [illustration] are realistic illustrations made for this video on purpose: remove such a "
+            "picture only for nazi or gore.\n"
+            'Answer ONLY JSON: {"remove": [{"n": 4, "why": "modern", "note": "3-6 words what you see"}]} — "why" is one of '
+            + ", ".join(k for k in EYE_WHY if k != "modern" or (era and era < 1980)) + '. Nothing to remove → {"remove": []}.')
+
+
+def _eye_flags(raw: str, n_max: int) -> list:
+    """Ответ судьи → [(номер, причина, заметка)]; причина не из списка («размыто», «скучно») — не повод убирать."""
+    j = parse_json(raw)
+    out = []
+    for x in (j.get("remove") or [] if isinstance(j, dict) else j):
+        n, why = (int(x.get("n") or 0), str(x.get("why", "")).strip().lower()) if isinstance(x, dict) else (0, "")
+        if 1 <= n <= n_max and why in EYE_WHY:
+            out.append((n, why, str(x.get("note", ""))[:60]))
+    return out
+
+
+def eye_check(topic: str, scenes: list, per: list, d: Path, used: set, credits: list, st: dict) -> dict:
+    """07.12: проверка ЗРЕНИЕМ уже выбранных картинок (судья по смыслу видит только название и описание файла, не пиксели:
+    современный вид здания, свастика на хвосте самолёта, гравюра с телами). per — [[нужно кадров, картинки сцены], …].
+    Лист всех разных картинок с номерами + по одному запасному кадру на сцену (следующий проверенный кандидат или фото
+    героя — скачан заранее, чтобы замена тоже была просмотрена) → один вызов зрения Haiku (+ бесплатное второе мнение
+    Gemini только про свастику и кровь) → забракованные убираются (адрес
+    остаётся в used), их сцены подбираются ещё раз через images_web: просмотренный запасной кадр → генерация → повтор.
+    Один круг; зрение не ответило → ролик собирается как раньше."""
+    first: dict = {}
+    for k, (_, imgs) in enumerate(per):
+        for p in imgs:
+            first.setdefault(p, k)
+    paths = [p for p in first if not Path(p).stem.endswith("_card")][:27]
+    rep: dict = {"checked": len(paths), "removed": [], "model": "", "usd": 0.0}
+    if not paths:
+        return rep
+    alts: dict = {}   # файл запасного кадра → (сцена, фото)
+    busy: set = set()
+    for k in range(len(per)):
+        if len(paths) + len(alts) >= 36:
+            break
+        free = [it for it in list((st.get("_cands") or {}).get(k) or []) + _spares(st, k, used)
+                if it["url"] not in used and it["url"] not in busy]
+        for it in free[:2]:
+            p = d / f"img_{k:03d}a_0.jpg"
+            if download(it["url"], p):
+                alts[p] = (k, it)
+                busy.add(it["url"])
+                break
+    allp = paths + list(alts)
+    gen = st.get("_gen") or set()   # свои сгенерированные картинки — запасной путь; их судим только за грубое (nazi/gore)
+    lines = [f"{n + 1}. \"{str(scenes[alts[p][0] if p in alts else first[p]].get('text', ''))[:140]}\""
+             + (" [illustration]" if p in gen else "") for n, p in enumerate(allp)]
+    bad: dict = {}
+    alt_bad: set = set()
+    try:
+        sheets, prompt = _eye_sheets(allp, d.parent), _eye_prompt(topic, st.get("_era"), lines)
+        raw, rep["model"], rep["usd"] = _eyes(sheets, prompt, order=("gemini", "haiku", "or") if st.get("eyes") == "free"
+                                              else ("haiku", "gemini", "or"))
+        flags = _eye_flags(raw, len(allp))
+        if rep["model"].startswith("claude"):   # второе мнение бесплатной Gemini — только грубое: на пробе Haiku пропустил
+            try:                                # 2 мелкие свастики из 4 на хвостах самолётов, Gemini нашла все
+                seen = {n for n, _, _ in flags}
+                more = [f for f in _eye_flags(_eyes(sheets, prompt, order=("gemini",))[0], len(allp))
+                        if f[1] in ("nazi", "gore") and f[0] not in seen]
+                flags += more
+                rep["second"] = len(more)
+            except Exception:  # noqa: BLE001
+                pass
+        for n, why, note in flags:
+            p = allp[n - 1]
+            if p in alts:
+                alt_bad.add(p)
+            elif p not in gen or why in ("nazi", "gore"):
+                bad[p] = (why, note)
+    except Exception as e:  # noqa: BLE001
+        log(f"  проверка зрением не ответила ({str(e)[:80]}) — картинки остаются как есть")
+        rep["error"] = str(e)[:120]
+        return rep
+    if len(bad) >= 3 and len(bad) * 2 > len(paths):   # судья бракует больше половины — похоже на его ошибку: убираем только грубое
+        soft = [p for p, (w, _) in bad.items() if w not in ("nazi", "gore")]
+        log(f"  проверка зрением: бракует {len(bad)} из {len(paths)} — слишком много, {len(soft)} мягких замечаний не применяю")
+        rep["ignored"] = len(soft)
+        for p in soft:
+            bad.pop(p)
+    for p in alt_bad:   # забракованный запасной кадр больше никто не возьмёт
+        used.add(alts[p][1]["url"])
+    rep.update(spare=len(alts), spare_bad=len(alt_bad))
+    uses, by_url, srcs = st.setdefault("_uses", {}), st.setdefault("_by_url", {}), st.setdefault("_srcs", {})
+    redo = [k for k, (_, imgs) in enumerate(per) if any(p in bad for p in imgs)]
+    for k in redo:   # показы сцен, которые подбираем заново, снимаем со счёта
+        for p in per[k][1]:
+            if p in uses:
+                uses[p] = max(0, uses[p] - 1)
+    for p in bad:
+        uses.pop(p, None)
+        for u in [u for u, f in by_url.items() if f == p]:
+            by_url.pop(u)
+        c = (st.get("_cred") or {}).get(p)
+        if c in credits:
+            credits.remove(c)
+    ok = {it["url"]: p for p, (_, it) in alts.items() if p not in alt_bad}   # просмотренные запасные кадры: адрес → файл
+    for k in redo:
+        need, old = per[k]
+        keep = [p for p in dict.fromkeys(old) if p not in bad and Path(p).name.startswith(f"img_{k:03d}")]
+        was = srcs.get(k, "")
+        st.update(_keep=keep, _tag="v", _eye_ok=ok, _last=per[k - 1][1][-1] if k else None)
+        per[k][1] = images_web(scenes[k], k, need, d, st["fmt"], used, credits, st)
+        if keep and was:   # у сцены осталась своя годная картинка — её метка источника прежняя
+            srcs[k] = was
+    st.pop("_tag", None)
+    st.pop("_eye_ok", None)
+    for p, (why, note) in bad.items():
+        k = first[p]
+        rep["removed"].append({"scene": k + 1, "file": Path(p).name, "why": why, "note": note, "now": srcs.get(k, "")})
+    log(f"  проверка зрением ({rep['model']}, ${rep['usd']}): картинок {len(paths)} + запасных {len(alts)}, убрано {len(bad)}"
+        + (f", запасных забраковано {len(alt_bad)}" if alt_bad else "")
+        + ("".join(f"; сцена {x['scene']}: {EYE_WHY[x['why']]} ({x['note']}) → {x['now']}" for x in rep["removed"])[:400] if bad else ""))
+    return rep
+
+
 # ---------- конвейер ----------
 TECH = re.compile(r"battleship|warship|\bship\b|cruiser|destroyer|aircraft carrier|carrier\b|submarine|u-boat|aircraft|airplane|"
                   r"\bplane\b|bomber|fighter jet|\bjet\b|airship|zeppelin|\btank\b|panzer|tiger|maus|locomotive|rocket|missile|"
@@ -1079,11 +1906,17 @@ def make(topic: str, visual: str | None = None, engine: str | None = None) -> di
     if sf.exists():
         sc = json.loads(sf.read_text(encoding="utf-8"))
         log(f"сценарий уже есть: {len(sc['scenes'])} сцен")
+        if not sc.get("source"):   # 21.12 аудит #333: сценарий без источника = выдуманная история (Ada Blackjack)
+            raise RuntimeError("нет источника у готового сценария — ролик не собираю (текст мог быть выдуман)")
     else:
         log(f"история «{topic}»: пишу сценарий ({st.get('seconds', 0)} с, {st['wpm']} слов/мин, {st['fmt']}"
             f"{', моушн-графика' if motion else ''})…")
         src = research(topic, tech=motion and not story)
         log(f"  источник: {src.get('title', 'не нашёл')}")
+        if not src or not src.get("url"):   # 21.12 аудит #333: без источника мозг выдумывает факты — не собираем вообще
+            if research.last.get("doubt"):   # 21.12 src-wiki: Википедия ответила, но статьи именно про тему нет → hold в карте
+                raise RuntimeError("нет надёжного источника по теме (" + research.last.get("why", "") + ") — ролик не собираю")
+            raise RuntimeError("нет источника по теме — ролик не собираю (без источника текст выдумывается)")
         sc = script(topic, st, src, motion=motion, story=story)
         if story:
             sc["look"] = "story"
@@ -1145,7 +1978,7 @@ def make(topic: str, visual: str | None = None, engine: str | None = None) -> di
     editor.run([editor.FF, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(voice_f)])
     if motion:
         import ue_video
-        if st.get("engine") == "unreal" or (st.get("unreal_vehicles") and ue_video.kind(topic + " " + sc.get("title", "")) in ("air", "ship")):
+        if st.get("engine") == "unreal" or st.get("unreal_vehicles"):   # 06.12: вся техника (и танки) через Unreal; нет модели → фото-ролик
             # 05.12 mcp-apps: техника в Unreal (core/ue_video.py), запасной — Blender; прочее — как было
             import ue_video as mo
         elif st.get("engine") == "blender":   # 04.12 mcp-apps: Blender-движок (core/blender_engine.py), судья тот же
@@ -1183,13 +2016,41 @@ def make(topic: str, visual: str | None = None, engine: str | None = None) -> di
         st["_pool"] = topic_pool(topic, src, st["_era"], tech)
         st["_cands"], st["_pool"] = vet_candidates(topic, sc["scenes"], st["_era"], tech, st["_pool"])
         log(f"  фото из интернета: эпоха {st['_era'] or '?'}, запас по теме {len(st['_pool'])}")
+    per: list = []   # сцена → [нужно кадров, её картинки]
     for k, s in enumerate(sc["scenes"]):
         need = max(1, min(6, round(durs[k] / st["shot"])))
-        imgs = images_for(s, k, need, imgd, st["fmt"], used, credits, st)
-        for j in range(need):   # картинок меньше, чем нужно — повторяем с другим движением камеры
-            shots.append({"img": str(imgs[j % len(imgs)]), "d": durs[k] / need})
+        per.append([need, images_for(s, k, need, imgd, st["fmt"], used, credits, st)])
         if k % 5 == 0:
             log(f"  картинки: сцена {k + 1}/{len(sc['scenes'])}")
+    eyes = None   # 07.12: проверка зрением выбранных картинок, забракованные заменяются (один круг)
+    if st.get("img_source") == "web" and st.get("eyes", True):
+        for _try in range(2):   # 21.12 аудит #358: сбой проверки = не выпуск без проверки (символика, трупы, «не тот человек»)
+            try:
+                eyes = eye_check(topic, sc["scenes"], per, imgd, used, credits, st)
+                if isinstance(eyes, dict) and eyes.get("error"):   # зрение не ответило (ошибка поймана внутри)
+                    raise RuntimeError(eyes["error"])
+                break
+            except Exception as e:  # noqa: BLE001
+                log(f"  проверка зрением сломалась ({str(e)[:80]})" + (" — повтор через 30 с" if not _try else ""))
+                if _try:
+                    raise RuntimeError(f"[EYES] проверка картинок зрением не прошла: {str(e)[:80]} — соберу позже") from e
+                time.sleep(30)
+    for k, (need, imgs) in enumerate(per):
+        for j in range(need):   # картинок меньше, чем нужно — повторяем с другим движением камеры
+            shots.append({"img": str(imgs[j % len(imgs)]), "d": durs[k] / need})
+    if st.get("_srcs"):   # 07.12: у скольких сцен своя картинка по теме (свой запрос / запасной запрос / генерация по prompt)
+        sr = [st["_srcs"].get(k, "") for k in range(len(sc["scenes"]))]
+        own = sum(x in ("own", "requery", "gen") for x in sr)   # subj — фото главного героя из запаса, same/reuse — повтор
+        log(f"  картинки по сценам: своя у {own} из {len(sr)} ({' '.join(sr)}); "
+            f"показов одной картинки макс. {max(st.get('_uses', {}).values() or [0])}")
+        (d / "img_src.json").write_text(json.dumps({"scenes": sr, "own": own, "total": len(sr),
+                                                    "max_uses": max(st.get("_uses", {}).values() or [0]),
+                                                    **({"eyes": eyes} if eyes else {})}, ensure_ascii=False), encoding="utf-8")
+    # 06.12: без интернета ролик собирался целиком из чёрных карточек с текстом и считался готовым.
+    # Больше четверти кадров — карточки → сборку останавливаем, видеокарта повторит позже.
+    n_cards = sum(1 for x in shots if Path(x["img"]).stem.endswith("_card"))
+    if shots and n_cards * 4 > len(shots):
+        raise RuntimeError(f"нет картинок: {n_cards} из {len(shots)} кадров — чёрные карточки (нет интернета или фото не скачались)")
     log(f"монтаж: {len(shots)} кадров…")
     r = editor.render(shots, voice_f, words, d, st["fmt"], mood=sc.get("mood", st["mood"]), subs=st["subs"],
                       title=sc.get("thumb") or sc["title"], transition=st["transition"], cards=cards,
@@ -1218,10 +2079,16 @@ def _niche(sc: dict, motion: bool = False) -> str:
 
 def _hashtag(sc: dict) -> str:
     """Третий хэштег по теме ролика (первый конкретный тег): YouTube показывает до трёх над названием."""
-    for t in sc.get("tags", []):
-        h = re.sub(r"[^A-Za-z0-9]", "", t.title())
-        if 3 < len(h) <= 28 and h.lower() not in ("shorts", "history", "militaryhistory", "weirdhistory", "ww2history",
-                                                     "coldwar", "historymystery", "ancientrome", "ancientegypt", "ancienthistory"):
+    # 21.12 аудит #375: только короткое имя предмета (1–2 слова, без годов и «Explained/Mystery/Solved») —
+    # склейки вроде #BattleOfStalingradExplained никто не ищет
+    junk = {"explained", "mystery", "solved", "story", "history", "facts", "truth", "secret", "the", "of", "and", "why", "how"}
+    head = re.split(r"[:—–(]", sc.get("topic", "") or "")[0]
+    for t in list(sc.get("tags", [])) + [head]:
+        ws = [w for w in re.findall(r"[A-Za-z0-9]+", str(t)) if w.lower() not in junk and not re.fullmatch(r"\d{3,4}s?", w)]
+        h = "".join(w[:1].upper() + w[1:] for w in ws)
+        if 1 <= len(ws) <= 2 and 3 < len(h) <= 20 and h.lower() not in (
+                "shorts", "history", "militaryhistory", "weirdhistory", "ww2history", "coldwar", "historymystery",
+                "ancientrome", "ancientegypt", "ancienthistory"):
             return " #" + h
     return ""
 
@@ -1232,7 +2099,14 @@ def _credits_text(credits: list, room: int) -> str:
     if len(full) <= room:
         return full
     short = "; ".join(dict.fromkeys(re.sub(r"^.*? — ", "", c) for c in credits))
-    return short[:max(200, room)]
+    if len(short) <= max(200, room):
+        return short
+    out = []   # #374: режем по целым подписям, а не посреди слова
+    for c in dict.fromkeys(re.sub(r"^.*? — ", "", c) for c in credits):
+        if len("; ".join(out + [c])) > max(200, room) - 2:
+            break
+        out.append(c)
+    return "; ".join(out) + " …"
 
 
 def _finish(sc: dict, d: Path, r: dict, credits: list, st: dict, t: float, t0: float, parts: list, lst: Path,
@@ -1288,13 +2162,13 @@ def _web_topics() -> str:
         d = datetime.date.today() + datetime.timedelta(days=k)
         try:
             j = httpx.get(f"https://en.wikipedia.org/api/rest_v1/feed/onthisday/events/{d.month:02d}/{d.day:02d}",
-                          headers=UA, timeout=20).json()
+                          headers=WM_UA, timeout=20).json()
             out += [f"{e['year']}: {e['text'][:160]}" for e in j.get("events", []) if int(e.get("year", 3000)) < 1990]
         except Exception:  # noqa: BLE001
             pass
     try:
         d = datetime.date.today()
-        j = httpx.get(f"https://en.wikipedia.org/api/rest_v1/feed/featured/{d.year}/{d.month:02d}/{d.day:02d}", headers=UA,
+        j = httpx.get(f"https://en.wikipedia.org/api/rest_v1/feed/featured/{d.year}/{d.month:02d}/{d.day:02d}", headers=WM_UA,
                       timeout=20).json()
         out += [j.get("tfa", {}).get("normalizedtitle", "")] + [x.get("normalizedtitle", "") for x in j.get("mostread", {}).get("articles", [])[:20]]
     except Exception:  # noqa: BLE001
@@ -1333,10 +2207,18 @@ def upload(folder: Path, privacy: str = "private", publish_at: str | None = None
     acc = ACCOUNT_F.read_text().strip() if ACCOUNT_F.exists() else ""
     if not acc:
         return "Канал истории ещё не подключён: скажите «подключи канал истории»."
-    up = json.loads((folder / "script.json").read_text(encoding="utf-8")).get("upload")
+    _sc = json.loads((folder / "script.json").read_text(encoding="utf-8"))
+    up = _sc.get("upload")
     if not up:
         return "В этой папке нет готового ролика."
-    cmd = [yt_upload.NODE, str(yt_upload.CLI), "upload-video", "--video-path", up["file"], "--title", re.sub(r"[<>]", "", up["title"]),
+    if not _sc.get("source") and not (folder / "approved_by_user.txt").exists():   # 21.12 аудит #333
+        return "Не выкладываю: у ролика нет источника (NO_SOURCE) — текст мог быть выдуман."
+    if (folder / "upload_unknown.txt").exists():   # 21.12 аудит #338: прошлая загрузка оборвалась по таймауту — возможен дубль
+        return "Не выкладываю повторно (UPLOAD_UNKNOWN): прошлая загрузка оборвалась, ролик мог уже попасть на канал."
+    title = clean_title(up["title"], json.dumps(_sc.get("scenes", ""), ensure_ascii=False) + " " + str(_sc.get("description", "")))
+    if title != up["title"]:   # 21.12 аудит #352/#353
+        log(f"  название поправлено перед выкладкой: «{up['title']}» → «{title}»")
+    cmd = [yt_upload.NODE, str(yt_upload.CLI), "upload-video", "--video-path", up["file"], "--title", re.sub(r"[<>]", "", title),
            "--description", re.sub(r"[<>]", "", up["description"]), "--made-for-kids=false", "--category-id", "27",
            "--account", acc, "--privacy-status", "private" if publish_at else privacy, "--wait", "--json"]
     try:   # 03.12: только настоящие фото (без генерации) — отметка «ИИ-кадры» не нужна; при сомнении — ставим
@@ -1354,7 +2236,11 @@ def upload(folder: Path, privacy: str = "private", publish_at: str | None = None
         cmd.append("--confirm")   # хозяин включил автопилот / сказал «да»
     if Path(up["thumb"]).exists() and Path(up["thumb"]).stat().st_size < 2_000_000:
         cmd += ["--thumbnail-path", up["thumb"]]
-    r = subprocess.run(cmd, capture_output=True, text=True, env=yt_upload.env(), timeout=1800)
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, env=yt_upload.env(), timeout=1800)
+    except subprocess.TimeoutExpired:   # 21.12 аудит #338: ролик мог загрузиться — повтор дал бы дубль на канале
+        (folder / "upload_unknown.txt").write_text(time.strftime("%F %T") + " таймаут загрузки 30 мин\n", encoding="utf-8")
+        return "Не получилось выложить (UPLOAD_UNKNOWN): таймаут 30 мин, ролик мог загрузиться — проверьте канал."
     m = re.search(r'"(?:videoId|video_id|id)"\s*:\s*"([\w-]{11})"', r.stdout) or re.search(r"youtu\.be/([\w-]{11})", r.stdout)
     if r.returncode or not m:
         err = re.sub(r"(ya29\.|1//)[\w.-]+", "***", (r.stderr or r.stdout)[-300:])
@@ -1581,7 +2467,13 @@ def _pend(folder: Path) -> None:
 
 
 def uploads_24h() -> int:
-    """Сколько роликов ушло на канал истории за последние сутки (по uploaded.txt)."""
+    """Сколько загрузок за сутки (по uploaded.txt). 21.12 аудит #344: квота проекта Google общая с автовыкладкой
+    телефонного канала — считаем обе (yt_upload.shared_uploads_24h)."""
+    try:
+        import yt_upload
+        return yt_upload.shared_uploads_24h(ROOT)
+    except Exception:  # noqa: BLE001
+        pass
     t = time.time() - 86400
     return sum(1 for f in (ROOT / "videos" / "history").glob("*/uploaded.txt") if f.stat().st_mtime > t)
 
@@ -1621,7 +2513,7 @@ def weekly_report() -> str:
     made = [f.parent for f in (ROOT / "videos" / "history").glob("*/final.mp4") if f.stat().st_mtime > t0]
     ups = [f for f in (ROOT / "videos" / "history").glob("*/uploaded.txt") if f.stat().st_mtime > t0]
     ids = {i for f in ups for i in re.findall(r"youtu\.be/([\w-]{11})", f.read_text())}
-    views, top, subs = 0, [], None
+    views, top, subs = None, [], None   # 21.12 аудит #347: нет статистики — «нет данных», а не 0
     try:
         import yt_dash
         acc = ACCOUNT_F.read_text().strip()
@@ -1638,34 +2530,77 @@ def weekly_report() -> str:
     days = {(datetime.date.today() - datetime.timedelta(days=k)).isoformat() for k in range(7)}
     imgs = sum(v for d, v in cnt.items() if d in days)
     pend = len(_pend_load()["dirs"])
+    month = time.strftime("%Y-%m")
+    budget = float(style().get("budget_usd_month", 10))
     lines = [f"📊 Канал истории за неделю: собрано {len(made)}, выложено {len(ups)} (план {7 * per_day()}).",
-             f"Просмотры новых роликов: {views}" + (f", подписчиков: {subs}" if subs is not None else "") + ".",
-             f"Расход: {imgs} картинок ≈ ${imgs * 0.011:.2f} (лимит $10 в месяц), голос бесплатный."]
+             "Просмотры новых роликов: " + (str(views) if views is not None else "нет данных (статистика YouTube не пришла)")
+             + (f", подписчиков: {subs}" if subs is not None else "") + ".",
+             # 21.12 аудит #348: расход — по счёту cost.jsonl (модели, картинки, судья, платные голоса), а не «картинки × $0.011»
+             f"Расход за неделю ≈ ${spent(7):.2f}, с начала месяца ≈ ${spent(0, month):.2f} из ${budget:.0f}; картинок сгенерировано {imgs}."]
     if top:
         lines.append("Лучшие: " + "; ".join(f"«{v['title'][:45]}» — {v['views']}" for v in top))
     if pend:
         lines.append(f"Ждут выкладки (лимит YouTube): {pend}.")
     if len(ups) < 7 * per_day() * 0.6:
-        lines.append("⚠️ Вышло заметно меньше плана — проверьте вход в YouTube (он живёт 7 дней) и лимит загрузок.")
+        lines.append("⚠️ Вышло заметно меньше плана — проверьте вход в YouTube и лимит загрузок.")   # #381: вход не истекает
     lines.append("Подробно: http://127.0.0.1:7777/dashboard")
     return "\n".join(lines)
 
 
+def spent(days: int = 7, month: str = "") -> float:
+    """Расход по cost.jsonl: за последние days дней или за месяц month («2026-12»)."""
+    cut = time.strftime("%F %T", time.localtime(time.time() - days * 86400)) if days else ""
+    tot = 0.0
+    try:
+        for x in (MEM / "cost.jsonl").read_text(encoding="utf-8").splitlines():
+            try:
+                r = json.loads(x)
+            except ValueError:
+                continue
+            t = str(r.get("t", ""))
+            if (month and t.startswith(month)) or (not month and t >= cut):
+                tot += float(r.get("paid_usd") or 0)
+    except OSError:
+        pass
+    return round(tot, 2)
+
+
+_WEEKLY_TRY = [0.0]
+
+
+def _weekly_week(now: float | None = None) -> str:
+    """Неделя последнего прошедшего воскресенья 20:00 (ISO): отчёт за неё уходит при первом запуске после этого часа."""
+    import datetime
+    n = datetime.datetime.fromtimestamp(now if now is not None else time.time())
+    sun = (n - datetime.timedelta(days=(n.weekday() - 6) % 7)).replace(hour=20, minute=0, second=0, microsecond=0)
+    if sun > n:
+        sun -= datetime.timedelta(days=7)
+    return sun.strftime("%G-%V")
+
+
 def _weekly_tick() -> None:
-    lt = time.localtime()
-    if lt.tm_wday != 6 or lt.tm_hour < 20:   # воскресенье, после 20:00
+    # 21.12 аудит #347: раньше — только вс 20:00–24:00 (демон молчал — неделя пропадала), отметка ставилась ДО отправки
+    week = _weekly_week()
+    if WEEKLY_F.exists() and WEEKLY_F.read_text().strip() >= week:
         return
-    week = time.strftime("%G-%V")
-    if WEEKLY_F.exists() and WEEKLY_F.read_text().strip() == week:
+    if time.time() - _WEEKLY_TRY[0] < 3600:   # не вышло — повтор не чаще раза в час
         return
-    WEEKLY_F.write_text(week)
+    _WEEKLY_TRY[0] = time.time()
     txt = weekly_report()
+    sent = False
     try:
         import tg_bot
         tg_bot.push(txt)
+        sent = True
     except Exception:  # noqa: BLE001
         pass
-    editor.notify("Отчёт за неделю: " + txt[:160])
+    try:
+        editor.notify("Отчёт за неделю: " + txt[:160])
+        sent = True
+    except Exception:  # noqa: BLE001
+        pass
+    if sent:
+        WEEKLY_F.write_text(week)
 
 
 def seo_refresh(apply: bool = False) -> str:
@@ -1751,7 +2686,7 @@ def tick() -> None:
         return
     if not 8 <= time.localtime().tm_hour < 23:
         return
-    if subprocess.run(["pgrep", "-f", r"python -u \S*(history_channel|videomap)\.py (make|auto|retry|batch|vm)"], capture_output=True).returncode == 0:
+    if subprocess.run(["pgrep", "-f", r"python -u [^ ]*(history_channel|videomap)\.py (make|auto|retry|batch|vm)"], capture_output=True).returncode == 0:   # 21.12 #335: pgrep не знает \S
         return
     pend = _pend_load()
     if pend["dirs"]:   # сначала выложить то, что YouTube не принял; новые ролики не делаем, пока очередь не пуста

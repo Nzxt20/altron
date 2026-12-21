@@ -473,24 +473,53 @@ SCENE = ROOT / "cache" / "scene.json"      # сцена для интерфей�
 UI_SEEN = ROOT / "cache" / "ui_seen"       # большой чат открыт, если трогал этот файл < 8 с назад
 
 
-def open_page(q: str = "", kind: str = "dashboard") -> None:
-    """Как у Jarvis: если чат Альтрона открыт — показать сцену прямо в нём, иначе открыть Chrome."""
+def open_page(q: str = "", kind: str = "dashboard") -> bool:
+    """Как у Jarvis: если чат Альтрона открыт — показать сцену прямо в нём, иначе открыть Chrome.
+    20.12 train: возвращает, открылось ли на самом деле — чтобы не говорить «Открыл дашборд», когда не открыл."""
     url = URL + q
+    import os as _os, sys as _sys
+    if _os.environ.get("ALTRON_SELFTEST") or _os.environ.get("ALTRON_BENCH"):   # 20.12 ux2: стенды окно хозяина не трогают
+        return True
     try:
         if time.time() - UI_SEEN.stat().st_mtime < 8:
-            SCENE.write_text(json.dumps({"id": time.time(), "kind": kind, "url": url}, ensure_ascii=False))
-            return
+            SCENE.write_text(json.dumps({"id": time.time(), "kind": kind, "url": url,
+                                         "src": _os.path.basename(_sys.argv[0] or "")}, ensure_ascii=False))
+            _scene_log(url)
+            return True
     except OSError:
         pass
-    if subprocess.run(["open", "-a", "Google Chrome", url], capture_output=True).returncode != 0:
-        subprocess.run(["open", url], check=False)
+    if subprocess.run(["open", "-a", "Google Chrome", url], capture_output=True).returncode == 0:
+        return True
+    return subprocess.run(["open", url], capture_output=True).returncode == 0
+
+
+def _scene_log(url: str) -> None:
+    try:
+        import altron
+        altron.log("ui_scene", url=url)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _opened(ok: bool, text: str) -> str:
+    """«Открыл дашборд…» → честно, если окно не открылось."""
+    if ok:
+        return text
+    text = re.sub(r"^Открыл дашборд(, сэр)?\.\s*", "", text)
+    text = re.sub(r"\s*Открыл дашборд\.$", "", text)
+    return (text + " " if text else "") + "Дашборд открыть не смог."
 
 
 def served() -> dict:
     """Данные из кэша сервера чата (быстро, без лишних запросов к YouTube); иначе собрать самим."""
     try:
         import urllib.request
-        with urllib.request.urlopen("http://127.0.0.1:7777/api/dashboard", timeout=40) as r:
+        try:   # 21.12 audit #259: ключ локального доступа (сервер пока не требует)
+            import security_ops
+            hdr = security_ops.local_headers()
+        except Exception:  # noqa: BLE001
+            hdr = {}
+        with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:7777/api/dashboard", headers=hdr), timeout=40) as r:
             return json.loads(r.read())
     except Exception:  # noqa: BLE001
         return collect()
@@ -534,13 +563,15 @@ def brief() -> str:
         altron.progress("Открываю дашборд, собираю цифры канала.")
     except Exception:  # noqa: BLE001
         pass
-    open_page()
+    shown = open_page()
     d = served()
     sp = lambda n: f"{n:,}".replace(",", " ")   # noqa: E731
     parts, tops = [], []
     for c in d.get("channels", []):
         if c.get("error") or not c.get("channel"):
             continue
+        if not c["channel"].get("name") or not (c["channel"].get("subs") or c["channel"].get("views")):
+            continue   # 21.12 r3: цифры не собрались — не говорить «: 0 подписчиков»
         w = (c.get("windows") or {}).get("h48", {}).get("views")
         p = f"{c['channel']['name']}: {sp(c['channel'].get('subs') or 0)} подписчиков"
         if w:
@@ -549,7 +580,7 @@ def brief() -> str:
         if c.get("top"):
             tops.append(c["top"])
     if not parts:
-        return "Открыл дашборд. Свежих цифр пока нет — собираю, через минуту обновится."
+        return _opened(shown, "Открыл дашборд. Свежих цифр пока нет — собираю, через минуту обновится.")
     s = "Открыл дашборд, сэр. " + ". ".join(parts) + "."
     tops.sort(key=lambda t: (t.get("rate") or 0, t.get("views") or 0), reverse=True)
     if tops and tops[0].get("views"):
@@ -566,12 +597,74 @@ def brief() -> str:
     vids.sort(key=lambda v: v["views"], reverse=True)
     if vids:
         s += " Самые популярные: " + "; ".join(f"«{short_title(v['title'])}» — {sp(v['views'])}" for v in vids[:3]) + "."
-    return s
+    return _opened(shown, s)
+
+
+# 21.12 opt: «сколько подписчиков будет через месяц» — прогноз, а не текущая цифра (раньше открывался дашборд с «сейчас N»)
+FORECAST = re.compile(r"(?:сколько|когда)\b.{0,40}подписчик\w*.{0,40}\b(?:будет|станет|набер\w*|достигн\w*|через|к\s+концу)"
+                      r"|подписчик\w*.{0,30}\b(?:будет|станет)\b.{0,20}\b(?:через|к\s+концу|в\s+следующ)"
+                      r"|прогноз\w*.{0,20}подписчик|когда\s+(?:будет|наберу|наберём|станет)\s+[\d\s]+(?:тысяч\w*\s+)?подписчик", re.I)
+_HOR = [(r"через\s+(\d+)\s+дн", 1), (r"через\s+(\d+)\s+недел", 7), (r"через\s+(\d+)\s+месяц", 30), (r"через\s+(\d+)\s+(?:год|лет)", 365),
+        (r"через\s+(?:одну\s+)?неделю", 7), (r"через\s+(?:один\s+)?месяц", 30), (r"через\s+полгода", 182), (r"через\s+(?:один\s+)?год", 365),
+        (r"к\s+концу\s+года", None)]
+
+
+def forecast(low: str) -> str:
+    """Честно: точно не предскажу; сейчас N, темп по снимкам дашборда, и если темп сохранится — около M."""
+    import time as _t, datetime as _dt
+    try:
+        snaps = json.loads(SNAPS.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        snaps = {}
+    days = None
+    for rx, mult in _HOR:
+        m = re.search(rx, low)
+        if m:
+            if mult is None:
+                now = _dt.date.today()
+                days = (_dt.date(now.year, 12, 31) - now).days or 1
+            else:
+                days = (int(m.group(1)) if m.groups() else 1) * mult
+            break
+    sp = lambda n: f"{int(round(n)):,}".replace(",", " ")   # noqa: E731
+    approx = lambda n: sp(round(n, -2) if n >= 1000 else round(n))   # noqa: E731  грубая оценка — без ложной точности
+    goal = re.search(r"когда\D{0,20}?(\d[\d\s]*)\s*(тысяч\w*|млн|миллион\w*)?\s+подписчик", low)
+    goal = (int(re.sub(r"\s", "", goal.group(1))) * (1000 if goal.group(2) and goal.group(2).startswith("тысяч") else
+            1_000_000 if goal.group(2) else 1)) if goal else None
+    out = []
+    for key, name in CHANNELS:
+        rows = [r for r in snaps.get(key, []) if r.get("subs")]
+        if not rows:
+            continue
+        last = rows[-1]
+        old = next((r for r in rows if last["t"] - r["t"] <= 30 * 86400), rows[0])
+        span = (last["t"] - old["t"]) / 86400
+        s = f"{name}: сейчас {sp(last['subs'])}"
+        if span >= 3:
+            per = (last["subs"] - old["subs"]) / span
+            s += f", за {ru_n(round(span), 'день', 'дня', 'дней')} {'плюс ' + sp(last['subs'] - old['subs']) if last['subs'] >= old['subs'] else 'минус ' + sp(old['subs'] - last['subs'])}"
+            if days and per > 0:
+                s += f"; если темп сохранится, через {ru_n(days, 'день', 'дня', 'дней')} будет около {approx(last['subs'] + per * days)}"
+            elif goal and goal > last["subs"]:
+                if per > 0:
+                    left = (goal - last["subs"]) / per
+                    when = f"примерно через {ru_n(round(left), 'день', 'дня', 'дней')}" if left < 60 else \
+                        f"примерно через {ru_n(round(left / 30), 'месяц', 'месяца', 'месяцев')}" if left < 730 else \
+                        f"примерно через {ru_n(round(left / 365), 'год', 'года', 'лет')}"
+                    s += f"; {sp(goal)} при таком темпе будет {when}" if left < 3650 else f"; до {sp(goal)} при нынешнем темпе больше десяти лет"
+                else:
+                    s += f"; до {sp(goal)} при нынешнем темпе не дойдёт"
+        out.append(s)
+    if not out:
+        return "Точно не предскажу: истории подписчиков у меня пока нет. Скажите «покажи аналитику ютуба» — назову текущие цифры."
+    return "Точно не предскажу — всё зависит от того, какие ролики выстрелят. " + ". ".join(out) + \
+        ". YouTube округляет число подписчиков, так что это грубая оценка."
 
 
 def wants(low: str) -> bool:
     """04.12 night: фраза точно про цифры канала — altron зовёт навык до разбора смысла (иначе уходила в беседу)."""
-    return bool(ANALYTICS.search(low) or SHOW.search(low) or SUBS.search(low) or REPORT.search(low) or POSTED.search(low))
+    return bool(ANALYTICS.search(low) or SHOW.search(low) or SUBS.search(low) or REPORT.search(low) or POSTED.search(low)
+                or FORECAST.search(low))
 
 
 def command(text: str) -> str | None:
@@ -579,14 +672,16 @@ def command(text: str) -> str | None:
     r = open_host(low)
     if r:
         return r
+    if FORECAST.search(low):
+        return forecast(low)
     if REPORT.search(low):
         return report()
     m = POSTED.search(low)
     if m:
         label, items = filtered(low)
-        open_page("?f=" + {"за ночь": "night", "за сутки": "day", "за неделю": "week"}.get(label, "today"))
+        shown = open_page("?f=" + {"за ночь": "night", "за сутки": "day", "за неделю": "week"}.get(label, "today"))
         if not items:
-            return f"{label.capitalize()} я ничего не выложил. Открыл дашборд."
+            return _opened(shown, f"{label.capitalize()} я ничего не выложил. Открыл дашборд.")
         best = max(items, key=lambda u: u.get("views") or 0)
         sched = sum(1 for u in items if u.get("publish") and u.get("live") != "public")
         s = f"{label.capitalize()} выложил {ru_n(len(items), 'ролик', 'ролика', 'роликов')}"
@@ -594,7 +689,7 @@ def command(text: str) -> str | None:
             s += f", из них {sched} ждут публикации по расписанию"
         if best.get("views"):
             s += f". Лучший — «{short_title(best['title'])}», {ru_n(best['views'], 'просмотр', 'просмотра', 'просмотров')}"
-        return s + ". Открыл дашборд."
+        return _opened(shown, s + ". Открыл дашборд.")
     if ANALYTICS.search(low) or SHOW.search(low) or SUBS.search(low):   # 01.12: всегда быстрый ответ из кэша + топ видео
         return brief()
     return None

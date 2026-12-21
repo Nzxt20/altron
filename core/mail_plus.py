@@ -149,7 +149,7 @@ def digest() -> str:
     cnt = {"urgent": 0, "personal": 0, "newsletter": 0}
     for r in rows:
         cnt[classify(r)] += 1
-    head = f"За сутки {len(rows)} писем: срочных {cnt['urgent']}, личных {cnt['personal']}, рассылок {cnt['newsletter']}."
+    head = f"За сутки {__import__('ru_plural').pl(len(rows), 'письмо', 'письма', 'писем')}: срочных {cnt['urgent']}, личных {cnt['personal']}, рассылок {cnt['newsletter']}."
     keep = [r for r in rows if classify(r) != "newsletter"][:8]
     if not keep:
         return head
@@ -335,8 +335,8 @@ def bulk_send(csv_path: str, template: str, state: dict) -> str:
             except Exception:  # noqa: BLE001
                 fail += 1
         A.log("mail_bulk", sent=sent, fail=fail)
-        return f"Разослал {sent} писем" + (f", не вышло {fail}" if fail else "") + "."
-    return guard.ask(state, f"разослать {len(rows)} писем с темой «{subj[:40]}» (первое: «{first[:60]}»)", go, risk="high")
+        return f"Разослал {__import__('ru_plural').pl(sent, 'письмо', 'письма', 'писем')}" + (f", не вышло {fail}" if fail else "") + "."
+    return guard.ask(state, f"разослать {__import__('ru_plural').pl(len(rows), 'письмо', 'письма', 'писем')} с темой «{subj[:40]}» (первое: «{first[:60]}»)", go, risk="high")
 
 
 # ---------- письмо → задача ----------
@@ -353,7 +353,9 @@ def mail_to_task() -> str:
     text = f"Ответить: {_name(m['sender'])[:30]} — {m['subject'][:80]}"
     import mac_recipes
     r = mac_recipes.run("reminders_add", [text])
-    return f"Задача создана: {text}." if "Нет рецепта" not in r else r
+    # nb #51: «создана» — только если Напоминания не ответили ошибкой
+    bad = r.startswith(("Нет рецепта", "Не хватает")) or "не вышло:" in r
+    return r if bad else f"Задача создана: {text}."
 
 
 # ---------- голос ----------

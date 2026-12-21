@@ -324,6 +324,7 @@ def _by_name(name: str) -> str | None:
     d = _load()
     name = name.strip().lower()
     ks = [k for k, L in d.items() if name and (name in (L.get("name") or "").lower() or name == str(L.get("chat")))]
+    ks = [k for k in ks if (d[k].get("name") or "").strip().lower() == name or str(d[k].get("chat")) == name] or ks   # 21.12 hunt-b: «ali» — сперва точный Ali, не свежий Alisher
     return max(ks, key=lambda k: d[k].get("last", "")) if ks else None
 
 
@@ -470,7 +471,9 @@ def tick() -> None:
 
 
 # ---------- голос / чат ----------
-HINT = re.compile(r"лид|lid|прайс|praйс|price\s*list|спрос|верни\s+бота|сводк\w*\s+продаж", re.I)
+LEAD_W = r"\b(?:лид(?:ы|ов|а|ам|ами|ах|у|ом)?|lid(?:lar\w*)?)\b(?!-)"   # 21.12 hunt-b: не «лидер», «valid», «лид-магнит»
+DEMAND_W = r"\bспрос(?:а|у|ом|е)?\b"                                     # 21.12 hunt-b: не «спроси/спросил»
+HINT = re.compile(LEAD_W + r"|прайс|praйс|price\s*list|" + DEMAND_W + r"|верни\s+бота|сводк\w*\s+продаж", re.I)
 
 
 def handle(text: str, low: str, state: dict) -> str | None:
@@ -484,7 +487,7 @@ def handle(text: str, low: str, state: dict) -> str | None:
         return n if n.startswith("Лида") else f"Записал: {n} — {m.group(2)}."
     if re.search(r"сводк|итог", low):
         return evening_digest()
-    if "спрос" in low:
+    if re.search(DEMAND_W, low):
         days = 7 if re.search(r"недел", low) else 30 if re.search(r"месяц", low) else 1
         dm = demand(days)
         return ("Спрос: " + ", ".join(f"{m} ×{c}" for m, c in dm[:12])) if dm else "Спроса пока не записано."
@@ -503,7 +506,7 @@ def handle(text: str, low: str, state: dict) -> str | None:
             hits = find(q, rows)
             return "\n".join(row_text(r) for r in hits) if hits else f"«{q}» в прайсе нет."
         return f"В прайсе {len(rows)} позиций. Спросите: «прайс iphone 16 256»."
-    if "лид" in low or "lid" in low:
+    if re.search(LEAD_W, low, re.I):
         return leads_text()
     return None
 

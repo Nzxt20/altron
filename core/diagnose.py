@@ -63,7 +63,7 @@ def preflight() -> list[tuple[str, bool, str]]:
     try:
         import model_router
         loc = model_router.local_models()
-        rows.append(("Ollama (локальный мозг)", bool(loc), f"{len(loc)} моделей" if loc else "не отвечает"))
+        rows.append(("Ollama (локальный мозг)", bool(loc), f"{__import__('ru_plural').pl(len(loc), 'модель', 'модели', 'моделей')}" if loc else "не отвечает"))
     except Exception as e:  # noqa: BLE001
         rows.append(("Ollama", False, str(e)[:60]))
     for k, (what, _, need) in KEYS.items():
@@ -203,7 +203,7 @@ def command(text: str, state: dict | None = None) -> str | None:
         return why_silent()
     if re.match(r"^(ошибки|какие ошибки|разбор ошибок)( за (день|сутки|сегодня))?$", t):
         e = errors(24)
-        return "За сутки ошибок нет." if not e else "Ошибки за сутки:\n" + "\n".join(f"• {s} — {n} раз (пример: {x})" for s, n, x in e)
+        return "За сутки ошибок нет." if not e else "Ошибки за сутки:\n" + "\n".join(f"• {s} — {__import__('ru_plural').pl(n, 'раз', 'раза', 'раз')} (пример: {x})" for s, n, x in e)
     m = re.match(r"^безопасный режим( (вкл\w*|выкл\w*|on|off))?$", t)
     if m:
         if m.group(2):

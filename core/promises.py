@@ -36,6 +36,7 @@ def _key() -> tuple:
 def _dialog_lines(days: int = 3, limit: int = 6) -> list[str]:
     import altron as A
     out = []
+    sup = A._suppressed_list()
     for back in range(days - 1, -1, -1):
         d = dt.date.today() - dt.timedelta(days=back)
         p = A.DIALOGS / f"{d}.md"
@@ -47,6 +48,8 @@ def _dialog_lines(days: int = 3, limit: int = 6) -> list[str]:
             who, said = m.group(2), " ".join(m.group(3).split())
             mine = who.startswith(A.CFG["name"])
             if (not mine and ASK.search(said)) or (mine and PROMISE.search(said)):
+                if sup and A._hide_forgotten(said, sup) != said:   # 21.12 r3-memory: «забудь» — и из договорённостей
+                    continue
                 day = "сегодня" if back == 0 else ("вчера" if back == 1 else f"{d:%d.%m}")
                 out.append(f"{day} {m.group(1)} {'Альтрон' if mine else 'Хозяин'}: {said[:110]}")
     return out[-limit:]

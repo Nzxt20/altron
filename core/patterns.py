@@ -66,14 +66,14 @@ def describe(days: int = 30) -> str:
     kinds = collections.Counter()
     for c in s["by_slot"].values():
         kinds.update(c)
-    lines = [f"За {days} дней: {s['n']} ваших реплик, активных дней {s['active_days']}.",
+    lines = [f"За {__import__('ru_plural').pl(days, 'день', 'дня', 'дней')}: {__import__('ru_plural').pl(s['n'], 'ваша реплика', 'ваших реплики', 'ваших реплик')}, активных дней {s['active_days']}.",
              f"Чаще всего пишете в {', '.join(f'{h}:00' for h in sorted(top_h))}; самые активные дни — {', '.join(top_d)}.",
              "Чаще всего просите: " + ", ".join(f"{k} ({n})" for k, n in kinds.most_common(5)) + "."]
     try:
         import self_grow
         rep = self_grow.repeats()
         if rep:
-            lines.append("Повторяете: " + "; ".join(f"«{p}» ({n} дн.)" for p, n in rep[:3]) + ".")
+            lines.append("Повторяете: " + "; ".join(f"«{p}» ({__import__('ru_plural').pl(n, 'день', 'дня', 'дней')})" for p, n in rep[:3]) + ".")
     except Exception:  # noqa: BLE001
         pass
     return "\n".join(lines)

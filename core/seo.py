@@ -390,6 +390,11 @@ def handle(text: str, low: str, state: dict) -> str | None:
         pass
     if not HINT.search(low):
         return None
+    # 21.12 hunt-f HF15: «что такое сео», «сколько стоит сео», «что такое llms.txt» — вопрос, а не «проверь наш сайт»:
+    # раньше запускался аудит 15 страниц / генерация файлов по сети.
+    if re.search(r"^(?:а\s+)?(?:что\s+(?:такое|значит|это)|кто\s+так\w+|зачем|почему|сколько\s+стоит|как\s+(?:работает|стать|выучить|"
+                 r"научиться|учить|сделать\s+сео|правильно))\b", low):
+        return None
     if re.search(r"llms|agents\.txt", low):
         m = re.search(r"https?://[^\s]+|\b[\w-]+\.(?:uz|com|ru|net|org)\b", text)
         site = (m.group(0) if m else SITE)
@@ -398,6 +403,8 @@ def handle(text: str, low: str, state: dict) -> str | None:
     if re.search(r"search\s*console|серч|запрос", low):
         return gsc_text()
     if re.search(r"ии.?поиск|ai.?поиск|chatgpt|перплекс|perplexity|цитир", low):
+        if not re.search(r"нас\b|наш|магазин|phone\s*arena|видимост|цитир|называ|упомина|сайт", low):
+            return None   # 21.12 hunt-f HF15: «какой лучший ии поиск» — не проверка видимости магазина (4 запроса live_tools)
         return ai_visibility_text()
     if re.search(r"позици|выдач", low):
         return watch_daily()

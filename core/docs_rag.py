@@ -157,7 +157,7 @@ def index(folder: str) -> str:
                 n += brain.add("doc", str(p), label, txt, origin="docs_rag")
         st[str(d)][str(p)] = int(p.stat().st_mtime)
     FOLDERS.write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
-    return f"Проиндексировал {len(files)} файлов, {n} новых кусков. Спросите: «найди в документах …»."
+    return f"Проиндексировал {__import__('ru_plural').pl(len(files), 'файл', 'файла', 'файлов')}, {__import__('ru_plural').pl(n, 'новый кусок', 'новых куска', 'новых кусков')}. Спросите: «найди в документах …»."
 
 
 def hits(q: str, k: int = 6) -> list[dict]:

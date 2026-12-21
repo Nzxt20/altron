@@ -90,6 +90,15 @@ def set_config(**kv) -> None:
     _cfg_cache["mtime"] = -1.0
 
 
+def _brain_pref(**kw) -> None:
+    """21.12 hunt-a HA1: тот же флаг для цепочек мозга (providers.set_pref no_local), чтобы два запрета не расходились."""
+    try:
+        import providers
+        providers.set_pref(**kw)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def local_ok() -> bool:
     """691: False — режим без локальных моделей (Ollama не зовём вообще, смысловые векторы тоже)."""
     return bool(config().get("local_models", True))
@@ -189,12 +198,21 @@ def recover_calls(content: str, names) -> list[dict]:
         except ValueError:
             pass
     dec = json.JSONDecoder()
+    tagged = [(t.start(), t.end()) for t in re.finditer(r"<tool_call>.*?</tool_call>", text, re.S)]
+
+    def _bare_ok(i: int, j: int) -> bool:
+        """21.12 hunt-a N2: голый JSON — вызов, только если он в <tool_call> или почти весь ответ и есть он
+        (короткая подводка «Сейчас запущу:»). Пример в объяснении («например: {…}») не выполняется."""
+        if any(a <= i and j <= b for a, b in tagged):
+            return True
+        rest = re.sub(r"```(?:json)?|```", "", text[:i] + text[j:]).strip()
+        return len(rest) <= 80 and not re.search(r"пример|можно|можете|например|example|e\.g\.|could|you can|вот так", rest, re.I)
     for m in re.finditer(r"\{", text):
         try:
-            obj, _ = dec.raw_decode(text[m.start():])
+            obj, _end = dec.raw_decode(text[m.start():])
         except ValueError:
             continue
-        if not isinstance(obj, dict):
+        if not isinstance(obj, dict) or not _bare_ok(m.start(), m.start() + _end):
             continue
         if isinstance(obj.get("function"), dict):
             obj = obj["function"]
@@ -209,7 +227,7 @@ def recover_calls(content: str, names) -> list[dict]:
             found.append((nm, args))
     if not found and len(text) < 500:
         m = re.search(r"\b(run|python|read_file)\(\s*(?:\w+\s*=\s*)?(['\"])(.+?)\2\s*\)", text, re.S)
-        if m:
+        if m and _bare_ok(m.start(), m.end()):   # 21.12 hunt-a N2: «используйте run("rm …")» в объяснении — не вызов
             key = {"run": "cmd", "python": "code", "read_file": "path"}[m.group(1)]
             found.append((m.group(1), {key: m.group(3)}))
     out, seen = [], set()
@@ -491,7 +509,9 @@ def verify_goal(text: str, sess: dict, d, tests: bool = True) -> dict:
         p = Path(os.path.expanduser(raw))
         if not p.is_absolute():
             p = base / p
-        if not p.exists() and (p.name in gone or GONE_WORDS.search(text or "")):
+        t_ = text or ""   # 21.12 hunt-a HA10: слово «удалил» ищем в строке с этим путём, а не во всём ответе
+        line = t_[t_.rfind("\n", 0, m.start()) + 1: (t_.find("\n", m.end()) + 1 or len(t_) + 1) - 1]
+        if not p.exists() and (p.name in gone or GONE_WORDS.search(line)):
             continue   # 04.12 night: удалённый/переименованный путь и не должен существовать (раньше — ложный ❌)
         checks.append((f"путь {raw}", p.exists(), "" if p.exists() else "не найден"))
     for m in list(re.finditer(r"https?://(?:127\.0\.0\.1|localhost):(\d{2,5})[^\s)>\]`»\"']*", text or ""))[:2]:
@@ -894,6 +914,7 @@ def claude_status() -> str:
 class ClaudeCLI:
     """Один процесс `claude -p` в потоковом режиме: сессия и кэш контекста живут между вопросами."""
     _inst: "ClaudeCLI | None" = None
+    _mx = threading.Lock()
 
     def __init__(self, path: str):
         self.p = subprocess.Popen([path, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -913,6 +934,17 @@ class ClaudeCLI:
             return cls._inst
 
     def ask(self, prompt: str, timeout: int = 120) -> str:
+        with ClaudeCLI._mx:   # 21.12 hunt-a HA9: два вопроса сразу делили одну очередь ответов
+            try:
+                return self._ask(prompt, timeout)
+            except Exception:
+                try:   # опоздавший ответ остался бы в очереди и ушёл следующему вопросу — процесс заменяем
+                    os.killpg(self.p.pid, 9)
+                except Exception:  # noqa: BLE001
+                    pass
+                raise
+
+    def _ask(self, prompt: str, timeout: int = 120) -> str:
         self.p.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}}) + "\n")
         self.p.stdin.flush()
         t0 = time.time()
@@ -1043,8 +1075,9 @@ def command(text: str, state: dict) -> str | None:
         return git_status(_work_dir())
     if GIT_CM.match(t):
         d = _work_dir()
-        code, out = _git(d, "status", "--porcelain")
-        files = [x[3:].strip() for x in out.splitlines() if x.strip()]
+        # 21.12 hunt-a HA8: -uall — иначе новая папка видна как «dir/», а .env внутри неё уходил в коммит мимо проверки секретов
+        code, out = _git(d, "status", "--porcelain", "--untracked-files=all")
+        files = [x[3:].strip().strip('"') for x in out.splitlines() if x.strip()]
         if code != 0:
             return f"В папке {d} нет git-репозитория."
         if not files:
@@ -1055,7 +1088,7 @@ def command(text: str, state: dict) -> str | None:
         msg = "Обновление: " + ", ".join(Path(f).name for f in files[:4]) + (f" и ещё {len(files) - 4}" if len(files) > 4 else "")
         import guard
         tc = test_cmd(d)
-        return guard.ask(state, f"закоммитить {len(files)} файлов в {d.name} с сообщением «{msg}»" + (" (сначала прогоню тесты)" if tc else ""),
+        return guard.ask(state, f"закоммитить {__import__('ru_plural').pl(len(files), 'файл', 'файла', 'файлов')} в {d.name} с сообщением «{msg}»" + (" (сначала прогоню тесты)" if tc else ""),
                          git_commit_fn(d, msg), key="git-commit", risk="medium")
     if GIT_PUSH.match(t):
         d = _work_dir()
@@ -1072,9 +1105,11 @@ def command(text: str, state: dict) -> str | None:
     g = m.lastgroup
     if g == "nolocal":
         set_config(local_models=False)
+        _brain_pref(no_local=True)   # 21.12 hunt-a HA1: цепочки мозга (open_brain) тоже без Ollama — иначе «не трогаю» неправда
         return "Режим без локальных моделей включён: Ollama и смысловые векторы не трогаю, только облако и быстрые правила."
     if g == "local":
         set_config(local_models=True)
+        _brain_pref(no_local=None)   # 21.12 hunt-a HA1
         return "Локальные модели снова разрешены."
     if g == "liteon":
         set_config(lite="on")

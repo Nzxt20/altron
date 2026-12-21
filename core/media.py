@@ -453,6 +453,9 @@ def has_demucs() -> list[str] | None:
     import importlib.util
     if importlib.util.find_spec("demucs"):
         return [sys.executable, "-m", "demucs"]
+    sep = HOME / "Altron-code" / "uz-dub" / "sepvenv"   # 21.12 hunt-a HA15: demucs уже стоит в venv узбекского дубляжа (uz_dub)
+    if (sep / "bin" / "python").exists() and list((sep / "lib").glob("python*/site-packages/demucs")):
+        return [str(sep / "bin" / "python"), "-m", "demucs"]
     return None
 
 
@@ -487,6 +490,12 @@ def _file(s: str) -> Path:
     return Path(s.strip().strip("<>\"'«»")).expanduser()
 
 
+# 21.12 hunt-a HA16: «смоделируй ситуацию/разговор/прогноз» — это «просимулируй», не 3D (раньше уходило в Blender)
+NOT3D = re.compile(r"^смоделируй\s+(?:мне\s+|пожалуйста\s+)?(?:\w+\s+)?(?:ситуац|сценари|разговор|диалог|переговор|собеседован|рын[оке]|продаж|"
+                   r"прогноз|эконом|бизнес|процесс|поведени|реакци|спор|встреч|звон|интервью|клиент|ответ|стратеги|"
+                   r"конфликт|судебн|экзамен|риск|бюджет|финанс|доход|расход|рост|спрос|цен)", re.I)
+
+
 def command(text: str, state: dict) -> str | None:
     t = re.sub(r"^(альтрон|altron)[,.\s]+", "", (text or "").strip(), flags=re.I).strip()
     low = t.lower()
@@ -507,7 +516,7 @@ def command(text: str, state: dict) -> str | None:
             _bg(make_3d, m.group(1).strip().strip("«»\""))
         return "Рисую 3D-надпись, минуту."
     if m := re.match(r"^(?:сделай|построй|смоделируй|создай)\s+(?:в блендере|3d[- ]?модель|3д[- ]?модель|3d сцену|сцену в блендере)\s*[:\-—]?\s*(.+)$", t, re.I) or \
-            re.match(r"^(?:смоделируй|собери в блендере)\s+(.+)$", t, re.I):
+            (re.match(r"^(?:смоделируй|собери в блендере)\s+(.+)$", t, re.I) if not NOT3D.match(t) else None):
         if not BLENDER.exists():
             return "Blender не найден в ~/.local/bin/blender."
         if not test:
@@ -530,7 +539,8 @@ def command(text: str, state: dict) -> str | None:
         f = _file(m.group(1))
         cmd = has_demucs()
         if not cmd:
-            return "нужна установка: venv/bin/pip install demucs (около 1 ГБ с моделью). Скажите «да, ставь» — поставлю, и повторите фразу."
+            # 21.12 hunt-a HA15: раньше «скажите «да, ставь» — поставлю», но такой команды нет — обещание было ложным
+            return "нужна установка: venv/bin/pip install demucs (около 1 ГБ с моделью). Сама пока не ставлю — после установки повторите фразу."
         if not f.exists():
             return f"Не нашёл файл {f}."
         if not test:

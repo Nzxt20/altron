@@ -140,7 +140,17 @@ def parse_filters(rest: str) -> dict:
 
 
 def _append_server(text: str, name: str, block: str) -> str:
-    return text.rstrip("\n") + ("\n" if re.search(r"^servers:\s*$", text, re.M) else "\nservers:\n") + block
+    """Блок — внутрь раздела servers (hunt-c HC7: было в конец файла → попадал под gateway:, а «servers:  # …» давал второй
+    ключ servers и прежние серверы терялись)."""
+    text = re.sub(r"^servers:[ \t]*\{\s*\}[ \t]*$", "servers:", text, flags=re.M)
+    m = re.search(r"^servers:[ \t]*(?:#.*)?$", text, re.M)
+    if not m:
+        return text.rstrip("\n") + "\nservers:\n" + block
+    nxt = re.search(r"^(?=[^\s#])", text[m.end() + 1:], re.M)
+    if not nxt:
+        return text.rstrip("\n") + "\n" + block
+    pos = m.end() + 1 + nxt.start()
+    return text[:pos].rstrip("\n") + "\n" + block + text[pos:]
 
 
 def enable(name: str, state: dict) -> str:
@@ -713,7 +723,7 @@ def command(text: str, state: dict) -> str | None:
         return add_virtual("site" if m.group(1).lower() == "сайт" else "openapi", m.group(2), m.group(3), state)
     if re.match(r"^шлюз mcp( статус)?$|^какие mcp серверы включены$", t):
         a = gw_allowed()
-        return ("В шлюзе: " + ", ".join(a) + f". Лимит {gw_conf().get('rate_per_min') or 30} в минуту, только чтение."
+        return ("В шлюзе: " + ", ".join(a) + f". Лимит {gw_conf().get('rate_per_min') or 30} в минуту, " + ("запись разрешена." if gw_conf().get("allow_write") else "только чтение.")
                 if a else "Включённых MCP-серверов нет. Скажите «каталог mcp».") + " Запуск шлюза: venv/bin/python core/mcp_hub.py gateway."
     return None
 

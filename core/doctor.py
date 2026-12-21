@@ -174,7 +174,7 @@ def fix_kb():
         vault.sync()
     except Exception:  # noqa: BLE001
         pass
-    return f"убрал {len(gone)} документов без файла, вики пересобрал"
+    return f"убрал {__import__('ru_plural').pl(len(gone), 'документ', 'документа', 'документов')} без файла, вики пересобрал"
 
 
 CHECKS = [("файлы памяти", check_json, fix_json), ("факты", check_facts, fix_facts), ("база памяти", check_db, fix_db),

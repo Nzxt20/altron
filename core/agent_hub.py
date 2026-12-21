@@ -267,7 +267,7 @@ def run_parallel(tasks: list, depth: int = 0) -> str:
     _log("hub_parallel", n=len(tasks), depth=depth)
     lines = [f"{i}. {(t.get('goal') or t.get('tool')) if isinstance(t, dict) else t}"[:70] + " → " + r.replace("\n", " ")[:300]
              for i, (t, r) in enumerate(zip(tasks, res), 1)]
-    return f"Готово {len(tasks)} задач:\n" + "\n".join(lines)
+    return f"Готово {__import__('ru_plural').pl(len(tasks), 'задача', 'задачи', 'задач')}:\n" + "\n".join(lines)
 
 
 # =====================================================================================
@@ -406,9 +406,9 @@ def stats(days: int = 7, include_test: bool = False) -> dict:
 def stats_report(days: int = 7) -> str:
     s = stats(days)
     if not s["total"] and not s["recipes"]:
-        return f"За {days} дн. вызовов инструментов не было."
+        return f"За {__import__('ru_plural').pl(days, 'день', 'дня', 'дней')} вызовов инструментов не было."
     top = ", ".join(f"{n} {c}" for n, c in s["calls"].most_common(5))
-    out = f"За {days} дн.: {s['total']} вызовов, ошибок {s['bad']} ({s['pct']}%). Чаще всего: {top or '—'}."
+    out = f"За {__import__('ru_plural').pl(days, 'день', 'дня', 'дней')}: {__import__('ru_plural').pl(s['total'], 'вызов', 'вызова', 'вызовов')}, ошибок {s['bad']} ({s['pct']}%). Чаще всего: {top or '—'}."
     if s["errors"]:
         out += " Чаще падают: " + ", ".join(f"{n} {c}" for n, c in s["errors"].most_common(3)) + "."
     if s["recipes"]:
@@ -475,9 +475,9 @@ def trace(minutes: int = 10, day: dt.date | None = None) -> list[dict]:
 def trace_report(minutes: int = 10) -> str:
     ch = trace(minutes)
     if not ch:
-        return f"За последние {minutes} мин. ничего не делали."
+        return f"За последние {__import__('ru_plural').pl(minutes, 'минуту', 'минуты', 'минут')} ничего не делали."
     lines = [f"{c['t'][:5]} «{c['phrase'][:50]}» → {', '.join(map(str, c['tools'])) or 'без инструментов'} → {c['reply'][:70]}" for c in ch[-6:]]
-    return f"За {minutes} мин. {len(ch)} реплик:\n" + "\n".join(lines)
+    return f"За {__import__('ru_plural').pl(minutes, 'минуту', 'минуты', 'минут')} {__import__('ru_plural').pl(len(ch), 'реплика', 'реплики', 'реплик')}:\n" + "\n".join(lines)
 
 
 def replay(phrase: str) -> str:
@@ -579,7 +579,7 @@ def health_report() -> str:
     h = health_check()
     if not h["problems"]:
         mcp = f" MCP-серверов отвечает: {len(h['mcp'])}." if h["mcp"] else " MCP-серверов не подключено."
-        return f"Все {h['checked']} инструментов в порядке.{mcp}"
+        return f"Все {__import__('ru_plural').pl(h['checked'], 'инструмент', 'инструмента', 'инструментов')} в порядке.{mcp}"
     bad = "; ".join(f"{k}: {', '.join(v)}" for k, v in list(h["problems"].items())[:5])
     return f"Проверено {h['checked']}, проблем {len(h['problems'])}: {bad}."
 
@@ -608,19 +608,33 @@ def _is_local(url: str) -> bool:
     return (urlparse(url).hostname or "") in ("127.0.0.1", "localhost", "::1")
 
 
+def _own_key(url: str) -> dict:
+    """21.12 key401: свой сервер (порт ALTRON_PORT, 7777) требует X-Altron-Local; чужим локальным агентам ключ не отдаём."""
+    from urllib.parse import urlparse
+    try:
+        if urlparse(url).port == int(os.environ.get("ALTRON_PORT", 7777)):
+            import security_ops
+            return security_ops.local_headers()
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
 def _post_agent(url: str, text: str) -> str:
     import httpx
     if _is_local(url):
-        r = httpx.post(url.rstrip("/") + "/api/chat", json={"text": text}, timeout=120)
+        r = httpx.post(url.rstrip("/") + "/api/chat", json={"text": text}, timeout=120, headers=_own_key(url))
     else:
         import security
         ok, why = security.safe_url(url)
         if not ok:
             return f"Не обращаюсь к этому адресу: {why}"
         r = httpx.post(url.rstrip("/") + "/api/chat", json={"text": text}, timeout=60, follow_redirects=False)
+    if r.status_code >= 400:   # 21.12 hunt-a HA12: тело ошибки (401/500) раньше выдавалось как ответ агента
+        return f"Агент ответил ошибкой {r.status_code} — ответа нет."
     try:
         j = r.json()
-        ans = str(j.get("reply") or j.get("text") or j)
+        ans = str((j.get("reply") or j.get("text") or j) if isinstance(j, dict) else j)
     except ValueError:
         ans = r.text
     return _external(ans[:3000], "agent") if not _is_local(url) else ans[:3000]
@@ -802,17 +816,7 @@ def ollama_pull(model: str, state: dict | None = None) -> str:
     import guard
 
     def go() -> str:
-        def bg():
-            try:
-                import httpx
-                with httpx.stream("POST", OLLAMA + "/api/pull", json={"name": model, "stream": True}, timeout=None) as r:
-                    for _ in r.iter_lines():
-                        pass
-                _log("hub_ollama_pull", model=model, ok=True)
-            except Exception as e:  # noqa: BLE001
-                _log("hub_ollama_pull", model=model, ok=False, error=str(e)[:150])
-        threading.Thread(target=bg, daemon=True).start()
-        return f"Скачиваю {model} в фоне. Это может занять время."
+        return _pull_bg(model) + " Это может занять время."
     return guard.ask({} if state is None else state, f"скачать локальную модель {model} (может быть несколько ГБ)", go,
                      key="ollama_pull:" + model, risk="high")
 
@@ -962,17 +966,49 @@ def _pull_now(model: str) -> str:
         return "Не разобрал имя модели."
     model = model.strip().lower()
 
+    if DRY:
+        return f"Скачиваю {model} в фоне."
+    return _pull_bg(model)
+
+
+def _pull_result(status: int, lines) -> tuple[bool, str]:
+    """21.12 hunt-a HA11: итог потока /api/pull. Ошибка приходит строкой {"error": …} при коде 200 — раньше это считалось успехом."""
+    if status >= 400:
+        return False, f"код {status}"
+    last = ""
+    for ln in lines:
+        try:
+            j = json.loads(ln) if ln else {}
+        except ValueError:
+            continue
+        if j.get("error"):
+            return False, str(j["error"])[:150]
+        last = str(j.get("status") or last)
+    return (last == "success"), ("" if last == "success" else f"оборвалось на «{last or 'начале'}»")
+
+
+def _pull_bg(model: str) -> str:
+    """21.12 hunt-a HA11: Ollama не запущена — честно сразу; итог скачивания (и ошибку) — сказать, а не только в журнал."""
+    import httpx
+    try:
+        httpx.get(OLLAMA + "/api/version", timeout=2)
+    except Exception:  # noqa: BLE001
+        return "Ollama не отвечает — запустите приложение Ollama и повторите. Модель не скачиваю."
+
     def bg():
         try:
-            import httpx
             with httpx.stream("POST", OLLAMA + "/api/pull", json={"name": model, "stream": True}, timeout=None) as r:
-                for _ in r.iter_lines():
-                    pass
+                ok, err = _pull_result(r.status_code, r.iter_lines())
         except Exception as e:  # noqa: BLE001
-            _log("hub_ollama_pull", model=model, ok=False, error=str(e)[:150])
-    if not DRY:
-        threading.Thread(target=bg, daemon=True).start()
-    return f"Скачиваю {model} в фоне."
+            ok, err = False, str(e)[:150]
+        _log("hub_ollama_pull", model=model, ok=ok, **({"error": err} if err else {}))
+        try:
+            A.STATE["_progress_said"] = False
+            A.progress(f"Модель {model} скачана." if ok else f"Модель {model} не скачалась: {err}.")
+        except Exception:  # noqa: BLE001
+            pass
+    threading.Thread(target=bg, daemon=True).start()
+    return f"Скачиваю {model} в фоне, скажу, когда закончу."
 
 
 def selftest() -> bool:

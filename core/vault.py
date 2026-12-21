@@ -122,7 +122,7 @@ def import_notes(limit: int = 400) -> int:
 def sync() -> str:
     a = export()
     b = import_notes()
-    return f"Второй мозг обновлён: {a} файлов записал, {b} новых кусков из ваших заметок в памяти. Папка: {folder()}"
+    return f"Второй мозг обновлён: {__import__('ru_plural').pl(a, 'файл', 'файла', 'файлов')} записал, {__import__('ru_plural').pl(b, 'новый кусок', 'новых куска', 'новых кусков')} из ваших заметок в памяти. Папка: {folder()}"
 
 
 def command(text: str) -> str | None:

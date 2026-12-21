@@ -110,15 +110,34 @@ def _stems(s: str) -> list[str]:
     return [w[:max(3, len(w) - 2)] for w in re.findall(r"\w+", s.lower().replace("ё", "е")) if len(w) > 2]
 
 
-def ha_find(name: str, domains: tuple[str, ...] = CTRL) -> dict | None:
-    want = _stems(name)
-    best, top = None, 0
+# nb95 21.12: слово типа устройства может совпасть и по домену HA (свет → light), остальные слова (комната) — обязаны быть в имени
+TYPE_DOM = ((r"све|ламп|люстр|подсв|гирлян|торшер", ("light", "switch")), (r"ворот|штор|жалюз|рольст", ("cover",)),
+            (r"конди|обогр|отопл|термост", ("climate",)), (r"вент", ("fan",)), (r"телев", ("media_player",)),
+            (r"замо|замк", ("lock",)), (r"розет", ("switch",)))
+
+
+def ha_match(name: str, domains: tuple[str, ...] = CTRL) -> list[dict]:
+    """Все сущности, где совпали ВСЕ слова фразы; лучшие (меньше лишних слов) — первыми."""
+    want = [w for w in _stems(name) if w != "дом" and not w.startswith("пожалуй")]
+    if not want:
+        return []
+    out = []
     for s in ha_states(domains):
         nm = (s["attributes"].get("friendly_name", "") + " " + s["entity_id"]).lower().replace("ё", "е")
-        sc = sum(w in nm for w in want)
-        if sc > top:
-            best, top = s, sc
-    return best if best and top >= max(1, len(want) // 2) else None
+        dom = s["entity_id"].split(".")[0]
+        if all(w in nm or any(re.match(rx, w) and dom in ds for rx, ds in TYPE_DOM) for w in want):
+            out.append((len(_stems(s["attributes"].get("friendly_name", "") or s["entity_id"])), s))
+    out.sort(key=lambda x: x[0])
+    return [s for _, s in out]
+
+
+def ha_find(name: str, domains: tuple[str, ...] = CTRL) -> dict | None:
+    """Одна сущность или None (нет совпадения или несколько равных — тогда переспросить через ha_match)."""
+    c = ha_match(name, domains)
+    if len(c) > 1 and len(_stems(c[0]["attributes"].get("friendly_name", "") or c[0]["entity_id"])) == \
+            len(_stems(c[1]["attributes"].get("friendly_name", "") or c[1]["entity_id"])):
+        return None
+    return c[0] if c else None
 
 
 SAFE_SVC = {"turn_on", "turn_off", "toggle", "open_cover", "close_cover", "set_temperature", "media_play",
@@ -160,9 +179,12 @@ def ha_switch(phrase: str, on: bool | None, state: dict | None = None) -> str:
         return "DRY"
     name = re.sub(r"^(включи|выключи|отключи|запусти|активируй|сцену|сцена|режим)\s+", "", phrase.lower().strip()).strip()
     try:
-        s = ha_find(name)
+        c = ha_match(name)
+        s = ha_find(name) if len(c) > 1 else (c[0] if c else None)
     except Exception as e:  # noqa: BLE001
         return f"HA не ответил: {str(e)[:60]}."
+    if not s and len(c) > 1:   # nb95: несколько похожих — переспрашиваем, а не включаем первое
+        return "Подходят: " + ", ".join(x["attributes"].get("friendly_name", x["entity_id"]) for x in c[:4]) + ". Какое именно?"
     if not s:
         return f"В Home Assistant нет устройства «{name}». Скажите «список устройств дома»."
     dom = s["entity_id"].split(".")[0]
@@ -541,7 +563,7 @@ def handle(t: str, low: str, state: dict) -> str | None:
         if k == "sunrise":
             return sunrise_start(float(m.group("m") or 10))
     except Exception as e:  # noqa: BLE001
-        A.log("home_plus_error", kind=k, error=str(e)[:150])
+        A.log("home_plus_error", which=k, error=str(e)[:150])
         return f"Не получилось: {str(e)[:80]}."
     return None
 

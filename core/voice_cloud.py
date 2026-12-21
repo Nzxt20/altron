@@ -42,6 +42,11 @@ def warm() -> None:
         _client().get("https://api.groq.com/openai/v1/models", timeout=3)
     except Exception:  # noqa: BLE001
         pass
+    try:   # 20.12: и с Google (узбекская речь идёт в Gemini) — без ключа, только рукопожатие
+        if (ROOT / "config" / "gemini.key").exists():
+            _client().get("https://generativelanguage.googleapis.com/", timeout=3)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _wav(audio: np.ndarray) -> bytes:
@@ -71,14 +76,17 @@ def stt(audio: np.ndarray, lang: str | None, prompt: str = "", timeout: float = 
         r = _client().post(GROQ_STT, headers={"Authorization": f"Bearer {key_file.read_text().strip()}"},
                            files={"file": ("cmd.wav", _wav(audio), "audio/wav")}, data=data,
                            timeout=httpx.Timeout(timeout, connect=min(1.5, timeout)))
-    except Exception:  # noqa: BLE001 — таймаут/сеть
+    except Exception as e:  # noqa: BLE001 — таймаут/сеть
         _state["busy_until"] = time.time() + 20
+        _stt_log("whisper-large-v3-turbo", f"{type(e).__name__} {round(time.time() - t0, 1)}с", "groq")   # 21.12: отказы были немыми
         return None
     LIMITS.update({k[len("x-ratelimit-"):]: v for k, v in r.headers.items() if k.startswith("x-ratelimit-")})
     if r.status_code == 429:
         _state["busy_until"] = time.time() + 60
+        _stt_log("whisper-large-v3-turbo", "http 429", "groq")
         return None
     if r.status_code != 200:
+        _stt_log("whisper-large-v3-turbo", f"http {r.status_code}", "groq")
         return None
     j = r.json()
     segs = j.get("segments") or []
@@ -86,6 +94,19 @@ def stt(audio: np.ndarray, lang: str | None, prompt: str = "", timeout: float = 
     nsp = float(np.mean([s.get("no_speech_prob", 0) for s in segs])) if segs else 0.0
     return {"text": (j.get("text") or "").strip(), "lang": lang or j.get("language"), "lp": round(lp, 2),
             "nsp": round(nsp, 2), "secs": round(time.time() - t0, 2), "model": "groq-whisper"}
+
+
+GEMINI_STT_ALT = ["gemini-3.1-flash-lite", "gemini-flash-latest"]   # запасные модели распознавания (своя квота у каждой)
+GEMINI_STT_REST = 600
+_gem_rest: dict[str, float] = {}
+
+
+def _stt_log(model: str, why: str, provider: str = "gemini") -> None:
+    try:
+        import altron as A
+        A.log("stt_error", provider=provider, model=model, why=why)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def gemini_stt(audio: np.ndarray, lang: str | None = None, timeout: float = 6.0) -> dict | None:
@@ -101,19 +122,46 @@ def gemini_stt(audio: np.ndarray, lang: str | None = None, timeout: float = 6.0)
     names = {"ru": "русском", "uz": "узбекском", "en": "английском"}
     ask = "Дословно запиши речь из аудио" + (f" на {names[lang]} языке" if lang in names else "") + \
         ". Только текст, без пояснений. Если речи нет — пустой ответ."
-    model = "gemini-2.5-flash"
-    try:
-        r = httpx.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                       params={"key": key_file.read_text().strip()}, timeout=timeout,
-                       json={"contents": [{"parts": [{"text": ask}, {"inline_data": {
-                           "mime_type": "audio/wav", "data": base64.b64encode(_wav(audio)).decode()}}]}],
-                           "generationConfig": {"temperature": 0}})
-        parts = r.json()["candidates"][0]["content"]["parts"]
-        text = " ".join(p.get("text", "") for p in parts).strip()
+    if lang == "uz":   # 20.12: хозяин мешает узбекский с русским — писать на том языке, на котором сказано, не переводить
+        ask = ("Сначала определи, на каком языке говорят в аудио: на русском или на узбекском (помощника зовут Альтрон / Altron). "
+               "Если речь русская — запиши её дословно по-русски кириллицей. Если узбекская — дословно по-узбекски латиницей. "
+               "Язык записи обязан совпадать с языком речи: не переводи и не транслитерируй. "
+               "В ответе только сама запись, без пояснений. Если речи нет — пустой ответ.")
+    try:   # 20.12: «gemini-2.5-flash» сняли (404) — распознавание через Google молча не работало; модель берём из одного места
+        import llm_pool
+        model = llm_pool.GEMINI_MODEL
     except Exception:  # noqa: BLE001
+        model = "gemini-3.5-flash-lite"
+    # 21.12: ночью стенды выбрали квоту основной модели (429) — узбекская речь молча ушла запасному Whisper и вышла
+    # мусором («Al-Trum. Salam, ya, Akshay, Musan.», 7 с). У каждой модели квота своя: отказала — пробуем следующую,
+    # отказавшую не трогаем GEMINI_STT_REST секунд, причину пишем в журнал.
+    models = [model] + [m for m in GEMINI_STT_ALT if m != model]
+    body = {"contents": [{"parts": [{"text": ask}, {"inline_data": {
+        "mime_type": "audio/wav", "data": base64.b64encode(_wav(audio)).decode()}}]}],
+        "generationConfig": {"temperature": 0}}
+    key, text, used = key_file.read_text().strip(), None, ""
+    for m in models:
+        left = timeout - (time.time() - t0)
+        if _gem_rest.get(m, 0) > time.time() or left < 0.6:
+            continue
+        try:
+            # 20.12: общее живое соединение вместо httpx.post (рукопожатие ~1,5 с на каждый запрос): 2,5 → 0,8 с
+            r = _client().post(f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
+                               params={"key": key}, timeout=left, json=body)
+            if r.status_code != 200:
+                if r.status_code in (429, 404, 403):
+                    _gem_rest[m] = time.time() + GEMINI_STT_REST
+                _stt_log(m, f"http {r.status_code}")
+                continue
+            parts = r.json()["candidates"][0]["content"]["parts"]
+            text, used = " ".join(p.get("text", "") for p in parts).strip(), m
+            break
+        except Exception as e:  # noqa: BLE001
+            _stt_log(m, type(e).__name__)
+    if text is None:
         return None
     return {"text": text, "lang": lang or "ru", "lp": 0.0, "nsp": 0.0, "secs": round(time.time() - t0, 2),
-            "model": "gemini-stt"}
+            "model": "gemini-stt", "via": used}
 
 
 # ---------- Edge TTS ----------

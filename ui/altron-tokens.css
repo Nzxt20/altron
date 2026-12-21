@@ -1,0 +1,24 @@
+/* Альтрон V3 — дизайн-токены (ТЗ V3, раздел 05/15). Единый источник для чёлки (ui/notch.html) и панели (ui/mini.html).
+   Медь — из оригинального нейрона (ui/altron-motion.js → neural). Синий/фиолетовый — только для будущих тем. */
+:root{
+  /* цвета */
+  --a-copper:#FF754C; --a-amber:#FFAB74; --a-orange:#FF8756; --a-hot:#FFD0A0; --a-copper-deep:#B94C32;
+  --a-coral:#FF563F;                                  /* микрофон */
+  --a-obsidian:#07080A; --a-graphite:#15171C; --a-smoke:#252830;
+  --a-white:#F8FAFF; --a-text2:#ADB2BD; --a-text3:#858B98;
+  --a-success:#64DCA7; --a-warning:#FFB85C;
+  /* стекло */
+  --a-glass:rgba(37,40,48,.34); --a-glass-2:rgba(255,255,255,.10); --a-glass-3:rgba(255,255,255,.16);
+  --a-edge:rgba(255,255,255,.16); --a-edge-hi:rgba(255,255,255,.28);
+  /* шрифт: один — системный (SF Pro Display/Text сам выбирает macOS) */
+  --a-font:-apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display",sans-serif;
+  --a-mono:ui-monospace,"SF Mono",Menlo,monospace;
+  --a-t-title:20px; --a-t-title2:16px; --a-t-body:14px; --a-t-status:13px; --a-t-hint:11.5px;
+  /* отступы 4·6·8·12·16·20·24·32·40 */
+  --a-s1:4px; --a-s2:6px; --a-s3:8px; --a-s4:12px; --a-s5:16px; --a-s6:20px; --a-s7:24px; --a-s8:32px; --a-s9:40px;
+  --a-r-panel:28px; --a-r-card:24px;
+  /* движение */
+  --a-press:85ms; --a-hover:130ms; --a-expand:330ms; --a-collapse:260ms; --a-state:220ms; --a-morph:550ms;
+  --a-spring:cubic-bezier(.32,.72,0,1); --a-out:cubic-bezier(.2,.8,.2,1);
+}
+@media (prefers-reduced-motion:reduce){:root{--a-press:0ms;--a-hover:0ms;--a-expand:0ms;--a-collapse:0ms;--a-state:0ms;--a-morph:0ms}}

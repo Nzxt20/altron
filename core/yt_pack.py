@@ -326,11 +326,18 @@ def download(url: str, audio: bool = False, dst: Path | None = None) -> Path:
 
 def play(query: str) -> str:
     """«включи на ютубе X» → первый результат сразу (не страница поиска)."""
-    r = subprocess.run([YTDLP, f"ytsearch1:{query}", "--flat-playlist", "--print", "id", "--print", "title"],
-                       capture_output=True, text=True, timeout=60)
-    ln = r.stdout.split("\n")
+    try:   # 21.12 стенд: 60 с → 8 с; ничего не нашёл / завис — страница поиска, а не «не нашёл»
+        r = subprocess.run([YTDLP, f"ytsearch1:{query}", "--flat-playlist", "--print", "id", "--print", "title"],
+                           capture_output=True, text=True, timeout=8)
+        ln = r.stdout.split("\n")
+    except (subprocess.TimeoutExpired, OSError):
+        ln = []
     if not ln or not ln[0].strip():
-        return f"На YouTube не нашёл «{query}»."
+        from urllib.parse import quote
+        import apps
+        if os.environ.get("ALTRON_SELFTEST") != "1":
+            apps.chrome("https://www.youtube.com/results?search_query=" + quote(query))
+        return f"Сразу видео не нашёл — открыл поиск YouTube по «{query}»."
     if os.environ.get("ALTRON_SELFTEST") != "1":
         subprocess.Popen(["open", f"https://www.youtube.com/watch?v={ln[0].strip()}"])
     return f"Включаю: {ln[1].strip() if len(ln) > 1 else ln[0]}"

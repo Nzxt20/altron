@@ -120,12 +120,20 @@ def key_file(name: str) -> str:
 
 def num(s: str) -> float | None:
     s = s.lower().replace(" ", " ").strip()
-    m = re.match(r"^(\d[\d\s]*(?:[.,]\d+)?)\s*(тысяч\w*|тыс\.?|к\b|миллион\w*|млн\.?|млрд\.?|миллиард\w*)?", s)
-    if not m:
+    m = re.match(r"^(-?\d(?:[\d\s]*\d)?(?:[.,]\d+)?)(?:\s*(тысяч\w*|тыс\.?|миллион\w*|млн\.?|млрд\.?|миллиард\w*)|([кk])\b)?", s)
+    if not m and re.match(r"[а-яё]", s):   # 21.12 r3: «полтора миллиона», «сто тысяч» словами → None
+        try:
+            import web_plus
+            s2 = web_plus._words_to_digits(s)
+            if s2 != s and re.match(r"\d", s2):
+                return num(s2)
+        except Exception:  # noqa: BLE001
+            pass
+    if not m:   # 21.12 bug-hunt: «к» только слитно — «500 к отпуску» было 500 000
         return None
     v = float(re.sub(r"\s", "", m.group(1)).replace(",", "."))
-    u = m.group(2) or ""
-    if u.startswith(("тыс", "к")):
+    u = m.group(2) or m.group(3) or ""
+    if u.startswith(("тыс", "к", "k")):
         v *= 1_000
     elif u.startswith(("миллиард", "млрд")):
         v *= 1_000_000_000

@@ -370,7 +370,8 @@ def from_shell(n: int = 30, name: str = "") -> str:
     except OSError:
         return "Не вижу историю терминала (~/.zsh_history)."
     cmds = [re.sub(r"^: \d+:\d+;", "", l).strip() for l in raw if l.strip()][-n:]
-    cmds = [c for c in cmds if c and not re.search(r"парол|password|token|secret|export\s+\w*KEY|sk-|gsk_", c, re.I)]
+    cmds = [c for c in cmds if c and not re.search(r"парол|password|token|secret|export\s+\w*KEY|sk-|gsk_"
+                                                   r"|\b(?:mysql\w*|mariadb)\b.*\s-p\S|sshpass|Bearer\s|ghp_|AIza|xox[abp]-", c, re.I)]   # hunt-d HD11
     if not cmds:
         return "Команд для навыка нет."
     p = _llm_recipe(name or "повторить то, что хозяин сделал в терминале", "Команды хозяина по порядку:\n" + "\n".join(cmds))
@@ -417,8 +418,10 @@ def hint(task: str) -> str:
 def _pick(x: str) -> dict | None:
     w = _words(x)
     rows = skills()
-    return next((s for s in rows if s["slug"] == _slug(x)), None) or max(
-        rows, key=lambda s: len(w & _words(s["slug"].replace("-", " ") + " " + s["desc"])), default=None)
+    sc = lambda s: len(w & _words(s["slug"].replace("-", " ") + " " + s["desc"]))  # noqa: E731
+    best = next((s for s in rows if s["slug"] == _slug(x)), None) or max(rows, key=sc, default=None)
+    # hunt-d HD1: без общего слова — не «похожий», а чужой навык (раньше «удали рецепт борща» убирал первый попавшийся)
+    return best if best and (best["slug"] == _slug(x) or sc(best) > 0) else None
 
 
 def command(text: str) -> str | None:
@@ -426,7 +429,7 @@ def command(text: str) -> str | None:
     if LIST.match(t):
         rows = skills()
         return ("Мои навыки (рецепты после удачных задач):\n" + "\n".join(
-            f"• {s['slug']} v{s['version']} — {s['desc']} (использован {s['uses']} раз)" for s in rows)) if rows else \
+            f"• {s['slug']} v{s['version']} — {s['desc']} (использован {__import__('ru_plural').pl(s['uses'], 'раз', 'раза', 'раз')})" for s in rows)) if rows else \
             "Навыков пока нет: они появляются после удачной задачи из 5+ шагов без ошибок."
     if re.match(r"^черновики навыков\??$", t, re.I):
         ds = drafts()
@@ -464,9 +467,9 @@ def command(text: str) -> str | None:
     m = DROP.match(t)
     if m:
         s = _pick(m.group("x"))
-        if not s:
-            return "Такого навыка нет."
-        trash = ROOT / "cache" / "skills-trash"
+        if not s:   # «удали рецепт борща» — не про навыки: пусть разберут заметки/списки
+            return None if m.group(2).lower().startswith("рецепт") else "Такого навыка нет."
+        trash =ROOT / "cache" / "skills-trash"
         trash.mkdir(parents=True, exist_ok=True)
         shutil.move(str(DIR / s["slug"]), str(trash / f"{s['slug']}-{int(time.time())}"))
         return f"Навык {s['slug']} убрал (копия в cache/skills-trash)."

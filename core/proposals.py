@@ -117,7 +117,7 @@ def report(done: list[str]) -> Path:
 
 def morning_line() -> str:
     n = len(collect())
-    return f"На одобрении {n} пунктов — скажите «что на одобрение»." if n else ""
+    return f"На одобрении {__import__('ru_plural').pl(n, 'пункт', 'пункта', 'пунктов')} — скажите «что на одобрение»." if n else ""
 
 
 def command(text: str) -> str | None:

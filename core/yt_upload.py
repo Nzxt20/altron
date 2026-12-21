@@ -25,7 +25,7 @@ CLIENT = HOME / "client.json"
 CLI = Path(str(OWN.cfg().get("youtube_cli") or "~/youtube-mcp-cli/dist/index.js")).expanduser()
 NODE = os.path.expanduser("~/.local/bin/node")
 DONE = ROOT / "memory" / "youtube" / "uploaded.json"
-LOGIN_AT = HOME / "login_at.txt"          # время последнего входа: приложение Google в режиме Testing, вход живёт 7 дней
+LOGIN_AT = HOME / "login_at.txt"          # время последнего входа (с 30.11 приложение «In production» — вход не истекает)
 REMINDED = ROOT / "memory" / "youtube" / "relogin_reminded.txt"
 TTL_DAYS = 36500   # приложение Google «In production» с 2026-11-30 — вход не истекает (было 7 дней в Testing)
 NOT_READY = ("YouTube ещё не подключён для загрузки. Нужен вход в Google (один раз): "
@@ -35,6 +35,12 @@ PRIV_RU = {"private": "приватно (видите только вы)", "unli
 
 def env() -> dict:
     e = dict(os.environ, YOUTUBE_MCP_HOME=str(HOME))
+    try:   # 21.12: ключ входа привязан к имени Мака, а оно меняется от сети — 12–19.12 загрузки стояли («not_configured»).
+        pin = (HOME / "machine.txt").read_text(encoding="utf-8").strip()   # имя, под которым зашифрован channels.json
+        if pin:
+            e["YOUTUBE_MCP_MACHINE"] = pin
+    except OSError:
+        pass
     e["PATH"] = os.path.dirname(NODE) + ":/opt/homebrew/bin:" + e.get("PATH", "/usr/bin:/bin")
     try:
         j = json.loads(CLIENT.read_text(encoding="utf-8"))
@@ -54,6 +60,33 @@ def done() -> dict:
         return json.loads(DONE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+
+
+SHARED_MAX_24H = 6   # 21.12 аудит #344: квота проекта Google 10 000 ед./сутки, загрузка = 1600 → не больше 6 на ОБА канала
+
+
+def shared_uploads_24h(root: Path | None = None) -> int:
+    """Загрузки за сутки через общий client.json: канал истории (videos/history/*/uploaded.txt) + остальные (uploaded.json)."""
+    root = root or ROOT
+    t = time.time() - 86400
+    n = 0
+    for f in (root / "videos" / "history").glob("*/uploaded.txt"):
+        try:
+            n += f.stat().st_mtime > t
+        except OSError:
+            pass
+    try:
+        up = json.loads((root / "memory" / "youtube" / "uploaded.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        up = {}
+    for k, v in up.items():
+        if "videos/history" in str(k) or not isinstance(v, dict):
+            continue   # канал истории уже посчитан по uploaded.txt
+        try:
+            n += time.mktime(time.strptime(str(v.get("at", ""))[:19], "%Y-%m-%d %H:%M:%S")) > t
+        except ValueError:
+            pass
+    return n
 
 
 def folders() -> list[Path]:
@@ -97,13 +130,31 @@ def pick(num: int | None, name: str | None) -> dict | None:
     return None
 
 
+def _ready_meta(file: str) -> dict:
+    """Готовые название/описание/теги из автопилота yt_channel (ready/published) для этого файла; иначе — только базовые теги."""
+    try:
+        import yt_channel as YC
+        st = YC.load()
+        for it in st.get("ready", []) + st.get("published", []):
+            if it.get("file") == file:
+                return it
+        return {"tags": list(YC.TAGS_BASE)}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def meta(x: dict) -> dict:
-    title = x["title"][:100]
+    rm = _ready_meta(x["file"])   # 21.12 аудит #380: было описание = название и один тег «shorts»
+    title = (rm.get("title") or x["title"])[:100]
     if "#shorts" not in title.lower() and len(title) + 8 <= 100:
         title += " #shorts"
     title = re.sub(r"[<>]", "", title)
-    desc = re.sub(r"[<>]", "", f"{x['title']}\n\n#shorts")
-    return {"title": title, "description": desc, "tags": ["shorts"]}
+    desc = rm.get("description") or ""
+    if "#shorts" not in desc.lower():
+        desc = (desc or x["title"]) + "\n\n#shorts"
+    desc = re.sub(r"[<>]", "", desc)[:4900]
+    tags = list(dict.fromkeys(["shorts", *[str(t)[:30] for t in rm.get("tags") or []]]))[:15]
+    return {"title": title, "description": desc, "tags": tags}
 
 
 MAIN_ACCOUNT = OWN.channel("main")   # с двумя каналами youtube-mcp требует --account, иначе отказ
@@ -207,7 +258,7 @@ def relogin_bg() -> str:
                 if f.is_file():
                     os.chmod(f, 0o600)
             REMINDED.unlink(missing_ok=True)
-            notify("YouTube подключён заново на 7 дней.")
+            notify("YouTube подключён заново.")   # 21.12 аудит #381: вход больше не истекает через 7 дней (TTL_DAYS)
         else:
             notify("Вход в YouTube не завершился. Скажите «перелогинь ютуб» ещё раз.")
     threading.Thread(target=bg, daemon=True).start()

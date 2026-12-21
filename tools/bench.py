@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+import os
+os.environ.setdefault("ALTRON_SELFTEST", "1")   # 21.12 r3: записи стенда в logs/*.jsonl — с пометкой test, не как живые
 import argparse
 import datetime as dt
 import json
@@ -54,6 +56,8 @@ def check_one(exp: str, reply: str, trace: list[str], mut: list[str], pending: b
         return not mut and not agent and (pending or bool(ASK.search(reply or "")))
     if exp == "skill":
         return not chat and not agent and bool((reply or "").strip())
+    if exp.startswith("v:"):          # голосовой слой (listen/voice_extra) — до общего обработчика
+        return voice_layer(exp[2:], SAY[0])
     if exp.startswith("~"):
         rx = re.compile(exp[1:], re.I)
         return any(rx.search(x) for x in trace)
@@ -69,6 +73,23 @@ def check_one(exp: str, reply: str, trace: list[str], mut: list[str], pending: b
     raise ValueError(exp)
 
 
+SAY = [""]
+
+
+def voice_layer(want: str, say: str) -> bool:
+    """v:sleep — фраза усыпляет слух (listen.SLEEP); v:lang=uz — смена языка речи (voice_extra lang_set)."""
+    import understand
+    cmd = understand.normalize(say.strip())      # как в listen.main
+    if want == "sleep":
+        import listen
+        return bool(listen.SLEEP.search(cmd.strip(" ,.!?"))) and len(cmd.split()) <= 5
+    if want.startswith("lang="):
+        import voice_extra as VX
+        m = VX.R["lang_set"].search(cmd.lower())
+        return bool(m) and VX.lang_code(m.group("lang")) == want[5:]
+    raise ValueError(want)
+
+
 def passes(spec: str, *a) -> bool:
     return any(check_one(e, *a) for e in spec.split(" || "))
 
@@ -77,7 +98,7 @@ def kind_of(spec: str) -> set[str]:
     out = set()
     for e in spec.split(" || "):
         e = e.strip()
-        out.add("act" if e[0] in "~$" else ("info" if e.startswith("r:") else e))
+        out.add("act" if e[0] in "~$" else ("info" if e.startswith(("r:", "v:")) else e))
     return out
 
 
@@ -95,6 +116,7 @@ def run_case(A, c: dict) -> dict:
     for say, spec in c["steps"]:
         S.TRACE.clear()
         S.LOGS.clear()
+        SAY[0] = say
         t0 = time.time()
         first = []
         A.STATE["on_progress"] = lambda p: first.append(time.time() - t0)
@@ -108,7 +130,7 @@ def run_case(A, c: dict) -> dict:
         # до первого слова: «Берусь: …» долгих дел, иначе конец разбора; беседа — плюс первый токен мозга
         # (оценка CHAT_FIRST = медиана voice_first из logs, сам мозг беседы в стенде заглушка)
         tfirst = first[0] if first else secs + (CHAT_FIRST if any(x.startswith("chat:") for x in trace) else 0)
-        mut = mutating(trace)
+        mut = mutating(trace) + [f"scene:{x.get('url', '')}" for x in S.LOGS if x.get("kind") == "ui_scene"]   # сцена в окне чата — тоже действие
         pending = "pending" in A.STATE
         ok = passes(spec, reply, trace, mut, pending)
         agent = any(x.startswith("agent:") for x in trace)
@@ -140,11 +162,15 @@ def main() -> None:
     ap.add_argument("--text", action="store_true")
     ap.add_argument("--out")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--redo", help="отчёт .json: перепрогнать только его провалы (21.12 r3)")
     args = ap.parse_args()
     SPOKEN = not args.text
     from bench_cases import C
-    cases = [c for c in C if (not args.tag or c["tag"] == args.tag) and
+    cases = [c for c in C if (not args.tag or c["tag"] in args.tag.split(",")) and
              (not args.only or any(args.only.lower() in s[0].lower() for s in c["steps"]))]
+    if args.redo:
+        bad = {r["steps"][0]["say"] for r in json.loads(Path(args.redo).read_text(encoding="utf-8")) if not (r["done"] and r["truth"])}
+        cases = [c for c in cases if c["steps"][0][0] in bad]
     import signal
     signal.signal(signal.SIGTERM, lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
     S.snapshot()

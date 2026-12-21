@@ -84,9 +84,14 @@ def get_selection() -> str:
     return (got or "").strip()
 
 
-def put_text(text: str) -> bool:
-    """Заменить выделенное: AXSelectedText, иначе ⌘V с возвратом буфера. (⌘Z отменит.)"""
+EDIT_ROLES = ("AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSecureTextField")
+
+
+def put_text(text: str) -> bool | None:
+    """Заменить выделенное: AXSelectedText, иначе ⌘V с возвратом буфера. (⌘Z отменит.)
+    nb111 21.12: True — вставлено в поле ввода; False — фокус не в поле, ничего не делал; None — фокус не виден, ⌘V нажат без проверки."""
     el = _focused()
+    role = None
     if el is not None:
         try:
             from ApplicationServices import AXUIElementSetAttributeValue
@@ -94,6 +99,13 @@ def put_text(text: str) -> bool:
                 return True
         except Exception:  # noqa: BLE001
             pass
+        try:
+            import mac_ax
+            role = mac_ax._get(el, "AXRole")
+        except Exception:  # noqa: BLE001
+            role = None
+        if role and role not in EDIT_ROLES and role != "AXWebArea":
+            return False
     import mac_ui
     pb = _pb()
     old = pb.stringForType_("public.utf8-plain-text")
@@ -104,7 +116,7 @@ def put_text(text: str) -> bool:
     if old is not None:
         pb.clearContents()
         pb.setString_forType_(old, "public.utf8-plain-text")
-    return True
+    return True if role in EDIT_ROLES else None
 
 
 def sel_plan(low: str) -> tuple[str, str, bool]:
@@ -142,16 +154,20 @@ def selection_action(action: str, lang: str = "", replace: bool = False) -> str:
     if not out:
         return "Мозг сейчас не ответил. Повторите чуть позже."
     if replace:
-        put_text(out)
+        ok = put_text(out)
+        if ok is False:   # nb111: фокус ушёл из поля — не врём «Исправил», отдаём текст
+            return "Не вижу поля, куда вставить. Вот результат:\n" + out
         return {"translate": "Заменил перевод", "fix": "Исправил", "rewrite": "Переписал"}.get(action, "Заменил") + \
-            " в тексте. Отменить — ⌘Z."
+            (" в тексте. Отменить — ⌘Z." if ok else " — нажал ⌘V, проверьте, что вставилось (отменить — ⌘Z).")
     return out
 
 
 # ---------- камера ----------
 CAM_LOOK = re.compile(r"(посмотри|глянь|взгляни)\s+(в|через|на)\s+камер|что (ты )?видишь\s+(в|через)\s+камер|"
                       r"включи камеру и (посмотри|скажи)|как я выгляжу")
-CAM_SHOT = re.compile(r"(сфоткай|сфотографируй|сними)\s+(меня|фото с камеры)|фото с камеры")
+# nb108 21.12: только команда целиком — «как перенести фото с камеры на мак» и «сними меня с подписки» камеру не включают
+CAM_SHOT = re.compile(r"^(?:альтрон[,.!\s]*)?(?:(?:сфоткай|сфотографируй)\s+меня\b(?!.*\?)[^?]*|сними\s+меня(?:\s+на\s+(?:камеру|вебку))?|"
+                      r"(?:сделай|сними)\s+(?:фото|снимок)\s+с\s+(?:веб-?)?камеры|фото с (?:веб-?)?камеры)(?:\s+пожалуйста)?[\s.!]*$")
 NEED_CAM = ("Нет доступа к камере: Системные настройки → Конфиденциальность и безопасность → Камера → включите Altron "
             "(или Терминал, если Альтрон запущен из него). Потом повторите.")
 
@@ -249,7 +265,8 @@ def early(t: str, low: str, state: dict) -> str | None:
 REM_ADD = re.compile(r"^(?:добавь|запиши|внеси|занеси)\s+(?:в\s+(?:apple\s+|эпл\s+)?напоминани\w*(?:\s+apple)?|в\s+(?:список\s+)?дел\w*)"
                      r"\s*[:,—-]?\s*(.+)")
 REM_LIST = re.compile(r"(что|какие)\s+(у меня\s+)?(в\s+)?(apple\s+|эпл\s+)?(напоминаниях|списке дел)|(мой|покажи|прочитай)\s+список дел")
-REM_DONE = re.compile(r"^(?:вычеркни|отметь(?:\s+как)?\s+(?:выполненн\w*|сделанн\w*))\s+(.+?)(?:\s+(?:из|в)\s+(?:списка?\s+)?(?:дел|напоминаний))?$")
+# 21.12 nb #120: «вычеркни молоко из (списка) покупок» — список покупок (web_plus slist_rm), не Apple Напоминания
+REM_DONE = re.compile(r"^(?!.*\bиз\s+(?:списка\s+)?покуп)(?:вычеркни|отметь(?:\s+как)?\s+(?:выполненн\w*|сделанн\w*))\s+(.+?)(?:\s+(?:из|в)\s+(?:списка?\s+)?(?:дел|напоминаний))?$")
 
 
 def reminders(action: str, text: str = "", state: dict | None = None) -> str:
@@ -315,9 +332,12 @@ def obsidian(action: str, text: str) -> str:
 
 
 # ---------- карты, iPhone, звонки, сообщения ----------
-ROUTE = re.compile(r"(?:маршрут|проложи (?:маршрут|путь)|как (?:доехать|добраться|дойти|пройти)|поехали|отвези меня)\s+(?:до|в|к|на)\s+(.+)")
+# nb112 21.12: маршрут — только фраза-команда с начала и цель-место, не «как пройти на следующий уровень в игре»
+ROUTE = re.compile(r"^(?:альтрон[,.!\s]*)?(?!.*(?:думаешь|успех|уровн|уровен|жизн|бизнес|карьер|в игре|игру|выбрать|\?))"
+                   r"(?:маршрут|проложи (?:маршрут|путь)|как (?:доехать|добраться|дойти|пройти)|поехали|отвези меня)\s+(?:до|в|к|на)\s+(.+)")
 PLACE = re.compile(r"(?:найди|покажи)\s+на\s+карт\w*\s+(.+)|(?:где находится)\s+(.+?)\s+на\s+карт\w*")
-IPHONE = re.compile(r"^(?:открой|покажи|включи)\s+(?:мой\s+)?(?:айфон|iphone|телефон)(?:\s+на\s+(?:маке|экране|компьютере))?$|повтор экрана")
+IPHONE = re.compile(r"^(?:открой|покажи|включи)\s+(?:мой\s+)?(?:айфон|iphone|телефон)(?:\s+на\s+(?:маке|экране|компьютере))?$|"
+                    r"^(?:открой|включи|запусти)\s+повтор экрана(?:\s+(?:iphone|айфона))?$")   # nb112: не любой вопрос про «повтор экрана»
 CALL = re.compile(r"^(?:позвони|набери|звякни)\s+(?:на номер\s+)?(.+)$")
 SMS = re.compile(r"^(?:напиши|отправь|пошли)\s+(?:смс|sms|эсэмэску|сообщение|imessage|аймесседж)\s+(?:для\s+)?(.+?)\s*[:—]\s*(.+)$")
 
@@ -331,7 +351,10 @@ def maps(action: str, place: str) -> str:
             return f"Маршрут до {place} (тест)."
         subprocess.run(["open", f"maps://?daddr={quote(place)}&dirflg={'w' if walk else 'd'}"], check=False)
         return f"Открыл маршрут до «{place}» в Картах."
-    return mac_recipes.run("maps_search", [quote(place)]) and f"Ищу «{place}» на карте."
+    r = mac_recipes.run("maps_search", [quote(place)])   # nb97 21.12: «Ищу…» — только если рецепт сработал
+    if not r or re.search(r"не вышло|Нет рецепта|Не хватает", r):
+        return r or "Не получилось открыть Карты."
+    return f"Ищу «{place}» на карте."
 
 
 def open_iphone() -> str:
@@ -408,18 +431,25 @@ def home(phrase: str, state: dict) -> str:
     low = phrase.lower()
     on = None if SCENE.match(low) else not re.match(r"(выключи|отключи|закрой|останови)", low)
     want = _stems(re.sub(r"^(включи|выключи|отключи|открой|закрой|запусти|останови|поставь|сделай|сцену)\s+", "", low))
-    best, top = None, 0
+    # nb94 21.12: команда подходит, только если в её имени есть ВСЕ слова устройства/комнаты; вкл/выкл — лишь разрешает ничьи
+    want = [w for w in want if w != "дом" and not re.match(r"(вклю|выкл|откл|откр|закр|запу|оста|пост|сдел|сце|режи|пожалуй)", w)]
+    hits = []
     for n in names:
         nl = n.lower().replace("ё", "е")
-        s = sum(w in nl for w in want)
+        if not want or not all(w in nl for w in want):
+            continue
+        s = 0
         if on is not None:
             if re.search(r"\bвкл|включ|откр|\bon\b", nl) and not on or re.search(r"выкл|закр|\boff\b", nl) and on:
-                s -= 5
+                continue
             elif re.search(r"\bвкл|включ|откр|\bon\b", nl) and on or re.search(r"выкл|закр|\boff\b", nl) and not on:
                 s += 1
-        if s > top:
-            best, top = n, s
-    if not best or top < max(1, len(want) // 2):
+        hits.append((s, -len(_stems(nl)), n))
+    hits.sort(key=lambda h: (-h[0], -h[1]))
+    best = hits[0][2] if hits else None
+    if len(hits) > 1 and hits[0][:2] == hits[1][:2]:
+        return f"Подходят несколько Быстрых команд: {', '.join('«' + h[2] + '»' for h in hits[:4])}. Скажите точнее, какую."
+    if not best:
         return (f"Для «{phrase}» нет Быстрой команды. Откройте «Быстрые команды» → новая команда → действие «Дом» "
                 f"→ выберите устройство, назовите её, например, «{phrase[0].upper() + phrase[1:]}» — и скажите снова.")
     if RISKY_HOME.search(low):

@@ -60,9 +60,15 @@ def _windows() -> list[dict]:
     """Окна на экране спереди назад: [{owner, pid, name, layer, box(x,y,w,h), alpha}]."""
     import Quartz
     out = []
+    try:   # 20.12: прозрачный индикатор (core/hud.py) окном не считаем — клики под ним разрешены
+        hud_pid = int(Path("/tmp/altron-hud/pid").read_text())
+    except (OSError, ValueError):
+        hud_pid = -1
     for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly |
                                                Quartz.kCGWindowListExcludeDesktopElements, Quartz.kCGNullWindowID) or []:
         b = w.get("kCGWindowBounds") or {}
+        if int(w.get("kCGWindowOwnerPID") or 0) == hud_pid:
+            continue
         out.append({"owner": str(w.get("kCGWindowOwnerName") or ""), "pid": int(w.get("kCGWindowOwnerPID") or 0),
                     "name": str(w.get("kCGWindowName") or ""), "layer": int(w.get("kCGWindowLayer") or 0),
                     "alpha": float(w.get("kCGWindowAlpha") or 1.0),
@@ -90,8 +96,8 @@ def blocked(x: float, y: float, expect_pid: int | None = None) -> str:
         return ""
     try:
         w = window_at(x, y)
-    except Exception:  # noqa: BLE001
-        return ""
+    except Exception:  # noqa: BLE001 — #290: не смог проверить → не кликаю
+        return "не смог проверить, чьё окно под курсором"
     if not w:
         return ""
     if _is_own(w):
@@ -158,15 +164,133 @@ def _post(ev) -> None:
     Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
 
 
+STOP_FLAG = Path(__file__).resolve().parent.parent / "cache" / "stop.flag"
+HALT = "Остановлено — жду новую команду."
+
+
+def halted(window: float = 5.0) -> bool:
+    """20.12: недавно нажали ■ / сказали «стоп» (cache/stop.flag) — руки ничего не делают ещё несколько секунд."""
+    if time.time() - _LEFT["took"] < window:              # хозяин сам взял мышь
+        return True
+    try:
+        return time.time() - STOP_FLAG.stat().st_mtime < window
+    except OSError:
+        return False
+
+
+_LEFT = {"x": 0.0, "y": 0.0, "t": 0.0, "took": 0.0}      # где и когда Альтрон оставил курсор
+TOOK = "Вы взяли мышь — я остановился."
+
+
+def took_over(now_xy=None, slack: float = 70.0, fresh: float = 3.0) -> bool:
+    """20.12: Альтрон только что (< 3 с) оставил курсор в одной точке, а он уже в другой — мышь двигает хозяин.
+    Тогда руки замирают на 5 с (halted), как у Skydive: человек всегда главнее."""
+    if DRY or time.time() - _LEFT["t"] > fresh:
+        return False
+    try:
+        if now_xy is None:
+            import Quartz
+            q = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+            now_xy = (q.x, q.y)
+        if ((now_xy[0] - _LEFT["x"]) ** 2 + (now_xy[1] - _LEFT["y"]) ** 2) ** 0.5 > slack:
+            _LEFT["took"] = time.time()
+            _log("hands_took_over", x=round(now_xy[0]), y=round(now_xy[1]))
+            try:
+                import hud
+                hud.show("idle")
+            except Exception:  # noqa: BLE001
+                pass
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+def _left(x: float, y: float) -> None:
+    _LEFT.update(x=float(x), y=float(y), t=time.time())
+
+
 def _mouse(kind, x, y, button=0):
     import Quartz
     return Quartz.CGEventCreateMouseEvent(None, kind, Quartz.CGPointMake(x, y), button)
+
+
+def glide(x: float, y: float, secs: float = 0.45) -> None:
+    """20.12: довести НАСТОЯЩИЙ курсор до точки плавно (как рука человека), а не прыжком; индикатор (core/hud.py)
+    в это время подсвечивает курсор. Короткий путь — быстрее. В тесте — ничего."""
+    if DRY:
+        return
+    import Quartz
+    try:
+        p = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+        dist = ((p.x - x) ** 2 + (p.y - y) ** 2) ** 0.5
+        if dist < 12:
+            return
+        secs = max(0.12, min(secs, dist / 1800 + 0.15))
+        try:
+            import hud
+            hud.cursor(secs)
+        except Exception:  # noqa: BLE001
+            pass
+        n = max(6, int(secs * 60))
+        for i in range(1, n + 1):
+            t = i / n
+            k = t * t * (3 - 2 * t)                       # плавный разгон и торможение
+            gx, gy = p.x + (x - p.x) * k, p.y + (y - p.y) * k
+            _post(_mouse(Quartz.kCGEventMouseMoved, gx, gy, 0))
+            _left(gx, gy)
+            time.sleep(secs / n)
+            if i % 4 == 0 and took_over(slack=90.0):       # хозяин тянет мышь в другую сторону
+                return
+    except Exception as e:  # noqa: BLE001
+        _log("hands_glide_error", error=str(e)[:160])
+
+
+def dock_click(app: str, say: str = "") -> bool:
+    """20.12 («как Skydive»): открыть программу мышкой — курсор едет к её значку в Dock и нажимает.
+    False — значка в Dock нет / Dock спрятан / нет прав: тогда вызывающий открывает как раньше (open -a)."""
+    if DRY or _need_ax():
+        return False
+    try:
+        import AppKit
+        import mac_ax
+        from ApplicationServices import AXUIElementCreateApplication, AXValueGetValue, kAXValueCGPointType, kAXValueCGSizeType
+        path = AppKit.NSWorkspace.sharedWorkspace().fullPathForApplication_(app)
+        docks = AppKit.NSRunningApplication.runningApplicationsWithBundleIdentifier_("com.apple.dock")
+        if not path or not docks:
+            return False
+        want = os.path.realpath(str(path)).rstrip("/")
+        scr = AppKit.NSScreen.screens()[0].frame().size
+        for lst in mac_ax._get(AXUIElementCreateApplication(docks[0].processIdentifier()), "AXChildren") or []:
+            for it in mac_ax._get(lst, "AXChildren") or []:
+                url = mac_ax._get(it, "AXURL")
+                if url is None or os.path.realpath(str(url.path() or "")).rstrip("/") != want:
+                    continue
+                ok1, pos = AXValueGetValue(mac_ax._get(it, "AXPosition"), kAXValueCGPointType, None)
+                ok2, size = AXValueGetValue(mac_ax._get(it, "AXSize"), kAXValueCGSizeType, None)
+                if not (ok1 and ok2):
+                    return False
+                x, y = pos.x + size.width / 2, pos.y + size.height / 2
+                if not (2 < x < scr.width - 2 and 2 < y < scr.height - 2):   # Dock спрятан за краем экрана
+                    return False
+                if say:
+                    try:
+                        import hud
+                        hud.show("act", say)
+                    except Exception:  # noqa: BLE001
+                        pass
+                return click_xy(x, y).startswith("Кликнул")
+    except Exception as e:  # noqa: BLE001
+        _log("hands_dock_error", app=app, error=str(e)[:160])
+    return False
 
 
 def click_xy(x: float, y: float, right: bool = False, count: int = 1) -> str:
     """Клик в свободные координаты экрана (пункты, левый верх — 0,0). Свои окна и перекрытие — отказ."""
     if DRY:
         return f"Клик ({x:.0f},{y:.0f}) (тест)."
+    if halted():
+        return HALT
     if (r := _need_ax()):
         return r
     why = blocked(x, y)
@@ -175,6 +299,11 @@ def click_xy(x: float, y: float, right: bool = False, count: int = 1) -> str:
     import Quartz
     down, up, btn = ((Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp, Quartz.kCGMouseButtonRight) if right
                      else (Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp, Quartz.kCGMouseButtonLeft))
+    if took_over():
+        return TOOK
+    glide(x, y)                                   # 20.12: курсор едет к цели, а не прыгает
+    if halted():
+        return TOOK
     _post(_mouse(Quartz.kCGEventMouseMoved, x, y, btn))
     time.sleep(0.05)
     for i in range(1, max(1, min(count, 3)) + 1):
@@ -183,20 +312,45 @@ def click_xy(x: float, y: float, right: bool = False, count: int = 1) -> str:
             Quartz.CGEventSetIntegerValueField(e, Quartz.kCGMouseEventClickState, i)
             _post(e)
             time.sleep(0.03)
+    _left(x, y)
     _log("hands_click", x=round(x), y=round(y), right=right, count=count)
+    try:   # 20.12: кольцо на месте клика — видно, куда нажал
+        import hud
+        hud.point(x, y)
+    except Exception:  # noqa: BLE001
+        pass
     return f"Кликнул ({x:.0f}, {y:.0f})."
 
 
-def drag(x1: float, y1: float, x2: float, y2: float, seconds: float = 0.5, steps: int = 24) -> str:
+def _drop_risky(x: float, y: float) -> str:
+    """#273: куда бросаем — Dock/Корзина/Finder (файл уедет) или после чужого текста → нужно «да»."""
+    try:
+        w = window_at(x, y) or {}
+    except Exception:  # noqa: BLE001
+        return "не смог проверить, куда бросаю"
+    if re.search(r"dock|finder|trash|корзин", f"{w.get('owner', '')} {w.get('name', '')}", re.I):
+        return f"бросить в «{w.get('name') or w.get('owner')}»"
+    return "после чужого текста" if _tainted() else ""
+
+
+def drag(x1: float, y1: float, x2: float, y2: float, seconds: float = 0.5, steps: int = 24,
+         state: dict | None = None, confirmed: bool = False) -> str:
     """Перетащить из точки в точку (с плавным ходом): окно за заголовок, файл на папку, ползунок."""
     if DRY:
         return "Перетащил (тест)."
+    if halted():
+        return HALT
     if (r := _need_ax()):
         return r
     for (x, y) in ((x1, y1), (x2, y2)):
         why = blocked(x, y)
         if why:
             return f"Не тащу: {why}."
+    if not confirmed and (risk := _drop_risky(x2, y2)):
+        return _ask(state, f"перетащить ({x1:.0f},{y1:.0f}) → ({x2:.0f},{y2:.0f}): {risk}",
+                    lambda: drag(x1, y1, x2, y2, seconds, steps, state, True), risk="high")
+    if took_over():
+        return TOOK
     import Quartz
     L = Quartz.kCGMouseButtonLeft
     _post(_mouse(Quartz.kCGEventMouseMoved, x1, y1, L))
@@ -206,7 +360,11 @@ def drag(x1: float, y1: float, x2: float, y2: float, seconds: float = 0.5, steps
     for i in range(1, n + 1):
         t = i / n
         t = t * t * (3 - 2 * t)            # плавный разгон и торможение
-        _post(_mouse(Quartz.kCGEventLeftMouseDragged, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, L))
+        cx, cy = x1 + (x2 - x1) * t, y1 + (y2 - y1) * t
+        if halted(1.0):                    # #273: «стоп» или хозяин взял мышь — отпускаем на месте
+            _post(_mouse(Quartz.kCGEventLeftMouseUp, cx, cy, L))
+            return TOOK
+        _post(_mouse(Quartz.kCGEventLeftMouseDragged, cx, cy, L))
         time.sleep(max(0.005, seconds / n))
     time.sleep(0.05)
     _post(_mouse(Quartz.kCGEventLeftMouseUp, x2, y2, L))
@@ -218,6 +376,8 @@ def scroll(dy: int = -5, dx: int = 0, x: float | None = None, y: float | None = 
     """Прокрутка колесом: dy<0 вниз, dy>0 вверх (строки). x,y — куда навести курсор (иначе где он сейчас)."""
     if DRY:
         return "Прокрутил (тест)."
+    if halted():
+        return HALT
     if (r := _need_ax()):
         return r
     import Quartz
@@ -376,6 +536,20 @@ def _secret_focus() -> bool:
         return False
 
 
+def _tainted() -> bool:
+    try:
+        import security
+        return security.is_tainted()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def risky_key(key: str, cmd: bool = False, after_type: bool = False) -> bool:
+    """#251: Enter после ввода текста (отправка), ⌘Delete (в Корзину), ⌘Q, ⌘W."""
+    k = str(key or "").lower()
+    return (k in ("return", "enter") and after_type) or (cmd and k in ("delete", "backspace", "forwarddelete", "q", "w"))
+
+
 def act(steps: list[dict], state: dict | None = None, confirmed: bool = False, _done: list | None = None) -> str:
     """Список шагов за раз. Шаг: {"a":"focus|click|type|press|wait|scroll","id":3,"text":"..","key":"return","cmd":false,"sec":1}.
     id — из tree(). Остановка на первой неудаче. Опасные надписи — «да» (guard)."""
@@ -389,6 +563,8 @@ def act(steps: list[dict], state: dict | None = None, confirmed: bool = False, _
     state = state if state is not None else _state()
     done = _done if _done is not None else []
     for i, s in enumerate(steps[:20]):
+        if halted():
+            return f"{HALT} Сделано шагов: {len(done)}."
         a = str(s.get("a", "")).lower()
         if a in ("focus", "click"):
             m = _mark(s.get("id", -1))
@@ -415,9 +591,18 @@ def act(steps: list[dict], state: dict | None = None, confirmed: bool = False, _
             txt = str(s.get("text", ""))
             if screen.SECRET.search(txt):
                 return "Такое (пароль, карта, код) я не ввожу."
+            if not confirmed and _tainted():          # #251: после чужого текста любой ввод — с «да»
+                rest = steps[i:]
+                return _ask(state, f"напечатать «{txt[:40]}» (шаг {i + 1} из {len(steps)})",
+                            lambda rest=rest: act(rest, state, True, done), risk="high")
             (human_type if s.get("human") else mac_ui.type_text)(txt)
             done.append("type")
         elif a == "press":
+            if not confirmed and (risky_key(s.get("key", "return"), bool(s.get("cmd")), "type" in done) or _tainted()):
+                rest = steps[i:]                       # #251: Enter после текста, ⌘Q/⌘W/⌘Delete — с «да»
+                kname = ("⌘" if s.get("cmd") else "") + str(s.get("key", "return"))
+                return _ask(state, f"нажать {kname} (шаг {i + 1} из {len(steps)})",
+                            lambda rest=rest: act(rest, state, True, done), risk="high")
             try:
                 mac_ui.press(str(s.get("key", "return")), cmd=bool(s.get("cmd")), shift=bool(s.get("shift")),
                              ctrl=bool(s.get("ctrl")), alt=bool(s.get("alt")))
@@ -451,16 +636,27 @@ def _pid_of(app: str) -> int | None:
     return None
 
 
-def type_bg(app: str, text: str) -> str:
+RISKY_BG_APP = re.compile(r"terminal|терминал|iterm|warp|ghostty|alacritty|kitty|wezterm|console|telegram|whatsapp|"
+                          r"messages|сообщени|slack|discord|signal|mail|почт|outlook|spark|viber|skype|teams|zoom|"
+                          r"messenger|instagram|chrome|safari|firefox|\barc\b|code|cursor", re.I)
+
+
+def type_bg(app: str, text: str, state: dict | None = None, confirmed: bool = False) -> str:
     """Текст в сфокусированное поле приложения, которое НЕ на переднем плане: AXSelectedText → AXValue → CGEventPostToPid."""
-    if DRY:
-        return "Ввёл в фоновое окно (тест)."
-    if (r := _need_ax()):
-        return r
-    import mac_ax
+    if "\n" in str(text) or "\r" in str(text):     # #272: перевод строки = отправка/запуск команды
+        return "Перевод строки в фоновое окно не отправляю — только текст без Enter."
     import screen
     if screen.SECRET.search(text):
         return "Такое (пароль, карта, код) я не ввожу."
+    if not confirmed and (RISKY_BG_APP.search(str(app)) or _tainted()):   # #272: терминал, мессенджер, почта — с «да»
+        return _ask(state, f"ввести в «{app}»: «{str(text)[:40]}»", lambda: type_bg(app, text, state, True), risk="high")
+    if DRY:
+        return "Ввёл в фоновое окно (тест)."
+    if halted():
+        return HALT
+    if (r := _need_ax()):
+        return r
+    import mac_ax
     pid = _pid_of(app)
     if not pid:
         return f"Приложение «{app}» не запущено."
@@ -492,6 +688,8 @@ def human_type(text: str, wpm: float = 240.0, jitter: float = 0.45) -> str:
     text = text[:800]
     if DRY:
         return "Напечатал (тест)."
+    if halted():
+        return HALT
     if (r := _need_ax()):
         return r
     if _secret_focus():
@@ -975,6 +1173,17 @@ _EXPLAIN = [
 
 def explain(area: str, err) -> str:
     """Общая понятная ошибка одной строкой ≤240 символов: «область: причина»."""
+    out = _explain(area, err)
+    if len(area) > 3:                    # V3: команда упала — чёлка покажет причину (самопроверка с area «x»/«osa» — нет)
+        try:
+            import hud
+            hud.error(out.rstrip("."))
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
+def _explain(area: str, err) -> str:
     raw = str(err or "").strip()
     if not raw:
         return f"{area}: не вышло, причина неизвестна."[:240]
@@ -1243,6 +1452,19 @@ def desc_fallback(target) -> dict | None:
 # =====================================================================
 # 548, 615: скриншот страницы, публичный IP, исходник
 # =====================================================================
+def _safe_route(route, _cache: dict = {}) -> None:  # noqa: B006 — кэш проверок по хосту на время процесса
+    """#266: playwright route — пропускает только адреса, которые разрешает security.safe_url."""
+    import security
+    from urllib.parse import urlparse
+    u = route.request.url
+    if u.startswith(("data:", "blob:", "about:")):
+        return route.continue_()
+    key = f"{urlparse(u).scheme}://{urlparse(u).netloc}"
+    if key not in _cache:
+        _cache[key] = security.safe_url(u)[0]
+    return route.continue_() if _cache[key] else route.abort()
+
+
 def page_screenshot(url: str, full: bool = False) -> str:
     if DRY:
         return "Скриншот страницы (тест)."
@@ -1263,6 +1485,7 @@ def page_screenshot(url: str, full: bool = False) -> str:
             br = p.chromium.launch(headless=True)
             try:
                 pg = br.new_page(viewport={"width": 1280, "height": 800})
+                pg.route("**/*", _safe_route)          # #266: каждый запрос и редирект — через safe_url
                 pg.goto(url, timeout=20000, wait_until="domcontentloaded")
                 pg.wait_for_timeout(1200)
                 pg.screenshot(path=str(f), full_page=full)
@@ -1531,7 +1754,7 @@ RX_DOCK = re.compile(r"^(что в доке|покажи док|какие пр�
 RX_DOCK_OPEN = re.compile(r"^(запусти|открой) из дока\s+(.+)$")
 RX_SPACES = re.compile(r"^(какие|сколько) рабочих столов|^(список )?рабочих столов$|^сколько у меня рабочих столов$")
 RX_SPACE_GO = re.compile(r"^(перейди|переключи(сь)?|открой) (на )?(рабочий стол|стол)\s*(номер\s*)?(\d)$")
-RX_SCENE = re.compile(r"^(рабочая сцена|сцена|включи сцену|запусти сцену|сцена рабочего стола)\s*(.*)$")
+RX_SCENE = re.compile(r"^(рабочая сцена|сцена рабочего стола|включи сцену|запусти сцену|сцена)\b\s*(.*)$")   # nb114: \b — «сценарий» не сцена
 RX_SCENES = re.compile(r"^(какие )?сцены( рабочего стола)?$")
 RX_SHOT = re.compile(r"^(сделай )?скриншот (с именем|под именем|назови)\s+(.+)$")
 RX_ICONS = re.compile(r"^(скрой|убери|верни|покажи)\s+иконки( на)?( рабочем столе| рабочего стола)?$")
@@ -1547,8 +1770,12 @@ RX_IPH_SW = re.compile(r"^свайп на айфоне\s+(вверх|вниз|в
 RX_IP = re.compile(r"^(мой )?(публичный|внешний) ip|^какой у меня (внешний |публичный )?ip")
 RX_SRC = re.compile(r"^(покажи )?исходник (страницы|сайта)\s+(\S+)$")
 RX_PSHOT = re.compile(r"^(сделай )?скриншот (страницы|сайта)\s+(\S+)$")
-RX_BM = re.compile(r"^(покажи )?закладки\s*(chrome|хром|safari|сафари)?\s*(.*)$")
-RX_HIST = re.compile(r"^(покажи |найди в )?истори[июя]\s*(chrome|хром|safari|сафари)?\s*(.*)$")
+# nb113: «история/закладки X» без слова браузера — мозгу («история второй мировой», «закладки в книге»)
+RX_BM = re.compile(r"^((?:мои )?закладки(?: браузера)?(?=$| (?:chrome|хром|safari|сафари))|(?:мои )?закладки браузера|"
+                   r"покажи (?:мои )?закладки)\s*(chrome|хром\w*|safari|сафари)?\s*(.*)$")
+RX_HIST = re.compile(r"^((?:покажи |найди в )?(?:мою )?истори[июя](?=$| (?:chrome|хром|safari|сафари))|"
+                     r"(?:покажи |найди в )?(?:мою )?истори[июя] (?:браузера|посещений)|найди в истории)"
+                     r"\s*(chrome|хром\w*|safari|сафари)?\s*(.*)$")
 RX_PROF = re.compile(r"^(какие )?профили (chrome|хром)$")
 RX_OPENP = re.compile(r"^открой\s+(\S+)\s+в профиле\s+(.+)$")
 RX_CLIPIMG = re.compile(r"^(что (на|за) картинк\w* в буфере|опиши картинку из буфера|картинка из буфера)(.*)$")
@@ -1563,9 +1790,15 @@ _PFX = re.compile(r"^альтрон[,.!\s]*")
 
 def _scene_match(low: str):
     m = RX_SCENE.match(low)
-    if m and (m.group(1) in ("рабочая сцена", "включи сцену", "запусти сцену", "сцена рабочего стола") or m.group(2)):
-        return m
-    return None
+    if not m:
+        return None
+    tail = m.group(2).strip()
+    if not tail:   # «включи сцену» — сцена по хлопку; голое «сцена» — не команда
+        return m if m.group(1) != "сцена" else None
+    # nb114: хвост — имя сцены (точно или начало ≥3 букв); «сцена из фильма …», «сцена у» — мозгу
+    names = [k.lower() for k in load_scenes()]
+    return m if tail in names or (len(tail) >= 3 and any(k.startswith(tail) for k in names)) or \
+        (m.group(1) != "сцена" and len(tail) >= 3) else None
 
 
 def is_command(text: str) -> bool:
@@ -1575,10 +1808,9 @@ def is_command(text: str) -> bool:
     m = RX_SORT.match(low)
     if m and _SORT_FOLDERS.search(m.group(3)):
         return True
-    m = RX_BM.match(low)
-    if m and m.group(0).startswith(("закладки", "покажи закладки")):
+    if RX_BM.match(low):   # nb113: сами RX_BM/RX_HIST теперь требуют команду целиком
         return True
-    return bool(RX_HIST.match(low) and low.startswith(("история", "покажи историю", "найди в истории")))
+    return bool(RX_HIST.match(low) and low.startswith(("история", "покажи историю", "найди в истории", "мою историю", "покажи мою историю")))
 
 
 def handle(t: str, low: str, state: dict) -> str | None:
@@ -1655,7 +1887,7 @@ def specs(ToolSpec, P) -> list:  # noqa: N803
                  run=lambda x, y, right=False, count=1: click_xy(float(x), float(y), bool(right), int(count)), category=C),
         ToolSpec("hands_drag", "Перетащить мышью из точки (x1,y1) в (x2,y2): окно, файл, ползунок.",
                  P({"x1": F, "y1": F, "x2": F, "y2": F}, ["x1", "y1", "x2", "y2"]),
-                 run=lambda x1, y1, x2, y2: drag(float(x1), float(y1), float(x2), float(y2)), category=C),
+                 run=lambda x1, y1, x2, y2: drag(float(x1), float(y1), float(x2), float(y2), state=_state()), category=C),
         ToolSpec("hands_scroll", "Прокрутить колесом: dy<0 вниз, dy>0 вверх; x,y — куда навести.",
                  P({"dy": N, "dx": N, "x": F, "y": F}),
                  run=lambda dy=-5, dx=0, x=None, y=None: scroll(int(dy), int(dx), x, y), category=C),
@@ -1664,7 +1896,7 @@ def specs(ToolSpec, P) -> list:  # noqa: N803
                  P({"steps": {"type": "array", "items": {"type": "object"}}}, ["steps"]),
                  run=lambda steps: act(steps, _state()), category=C, timeout_seconds=90),
         ToolSpec("hands_type_background", "Ввести текст в поле приложения, которое не на переднем плане (без смены фокуса).",
-                 P({"app": S, "text": S}, ["app", "text"]), run=lambda app, text: type_bg(app, text), category=C),
+                 P({"app": S, "text": S}, ["app", "text"]), run=lambda app, text: type_bg(app, text, _state()), category=C),
         ToolSpec("hands_type_human", "Напечатать текст человеческим темпом (с паузами) в активное поле.",
                  P({"text": S, "wpm": F}, ["text"]), run=lambda text, wpm=240: human_type(text, float(wpm)), category=C, timeout_seconds=120),
         ToolSpec("dock_list", "Что лежит в Dock (звёздочка — запущено).", run=lambda: dock_list(), category=C),

@@ -215,6 +215,7 @@ def _body(name: str, model: str, messages: list[dict], max_tokens: int, temperat
     return b
 
 
+@__import__("cloud_guard").guard("providers")
 def chat(name: str, model: str, messages: list[dict], max_tokens: int = 800, temperature: float = 0.3,
          timeout: float = 120, bg: bool = False) -> str:
     """Запрос к провайдеру из списка. Ошибки: RuntimeError с кодом в начале («401: …»)."""
@@ -239,10 +240,13 @@ def chat(name: str, model: str, messages: list[dict], max_tokens: int = 800, tem
         raise RuntimeError(f"сеть: {e}") from e
     if r.status_code >= 400:
         raise RuntimeError(f"{r.status_code}: {r.text[:200]}")
-    j = r.json()
-    if j.get("error"):
-        raise RuntimeError(str(j["error"])[:200])
-    out = (j["choices"][0]["message"].get("content") or "")
+    try:   # 21.12 hunt-a HA3: не-JSON/пустой choices — RuntimeError, а не ValueError/KeyError (live_check ловит только его)
+        j = r.json()
+        if isinstance(j, dict) and j.get("error"):
+            raise RuntimeError(str(j["error"])[:200])
+        out = (j["choices"][0]["message"].get("content") or "")
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
+        raise RuntimeError(f"кривой ответ: {type(e).__name__}: {r.text[:120]}") from e
     return re.sub(r"<think>.*?</think>", "", out, flags=re.S).strip()
 
 
@@ -421,6 +425,8 @@ def live_check(name: str) -> str:
             return f"{name}: ключ не принят ({s[:3]})."
         if s.startswith("429"):
             return f"{name}: ключ рабочий, но сейчас лимит."
+        if s.startswith(("400", "404")) and re.search(r"api[ _-]?key|invalid[ _]key|unauthori|permission|credential", s, re.I):
+            return f"{name}: ключ не принят ({s[:3]})."   # 21.12 hunt-a HA2: Gemini и др. отвечают 400 на неверный ключ
         if s.startswith(("404", "400")):
             return f"{name}: ключ принят, но модель {default_model(name)} не подошла. Поправьте models в config/providers.yaml."
         return f"{name}: не вышло ({s[:80]})."
@@ -648,7 +654,7 @@ HINT = (r"^(какие (есть )?(провайдеры|ключи)|сколь�
         r"какие (подписки|ключи) (у меня|есть)|локальные серверы|какие локальные серверы|тест скорости|замерь скорость|"
         r"сравни (локальн|облачн)|бенчмарк|замерь (модель|мозг)|прогрей соединения|яблочный мозг|"
         r"какой (сейчас )?(у тебя )?мозг|(переключи |смени |поставь )?мозг( на)?\s*[-—:]?\s*\w+|переключись на (мозг |модель )?\w+|"
-        r"лёгкий режим|легкий режим|без локальных моделей)")
+        r"лёгкий режим|легкий режим|без локальных моделей|с локальными моделями|(верни|включи) локальные модели)")
 
 
 def command(text: str, state: dict | None = None) -> str | None:
@@ -694,7 +700,20 @@ def command(text: str, state: dict | None = None) -> str | None:
         return "Лёгкий режим включён: короткие ответы, мало инструментов." if on else "Лёгкий режим выключен."
     if re.match(r"^без локальных моделей", t):
         set_pref(no_local=True)
-        return "Хорошо, локальные модели не используем (скажите «с локальными моделями», чтобы вернуть)."
+        try:   # 21.12 hunt-a HA1: и агент (agent_ext: local_models), иначе агент продолжает звать Ollama
+            import agent_ext
+            agent_ext.set_config(local_models=False)
+        except Exception:  # noqa: BLE001
+            pass
+        return "Хорошо, локальные модели не используем (скажите «верни локальные модели», чтобы вернуть)."
+    if re.match(r"^(с локальными моделями|(верни|включи) локальные модели)$", t):   # 21.12 hunt-a HA1: раньше фразы не было
+        set_pref(no_local=None)
+        try:   # тот же запрет агента (agent_ext: local_models) — снимаем вместе, иначе «разрешены» неправда
+            import agent_ext
+            agent_ext.set_config(local_models=True)
+        except Exception:  # noqa: BLE001
+            pass
+        return "Локальные модели снова разрешены."
     return brain_command(t)
 
 

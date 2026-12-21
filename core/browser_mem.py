@@ -68,7 +68,7 @@ def learn(days: int = 7) -> str:
     n = 0
     for day, items in by_day.items():
         n += brain.add("browser", f"история {day}", f"браузер {day}", "\n".join(items), origin="browser_mem")
-    return f"Изучил историю браузера за {days} дн.: {len(seen)} страниц ({n} новых кусков). Спросите «что я читал в браузере про …»."
+    return f"Изучил историю браузера за {__import__('ru_plural').pl(days, 'день', 'дня', 'дней')}: {__import__('ru_plural').pl(len(seen), 'страница', 'страницы', 'страниц')} ({__import__('ru_plural').pl(n, 'новый кусок', 'новых куска', 'новых кусков')}). Спросите «что я читал в браузере про …»."
 
 
 def command(text: str) -> str | None:
@@ -80,7 +80,7 @@ def command(text: str) -> str | None:
         import brain
         with brain._lock, brain._db() as con:
             n = con.execute("DELETE FROM docs WHERE kind='browser'").rowcount
-        return f"Историю браузера из памяти удалил ({n} кусков)."
+        return f"Историю браузера из памяти удалил ({__import__('ru_plural').pl(n, 'кусок', 'куска', 'кусков')})."
     m = ASK.match(t)
     if m:
         import brain

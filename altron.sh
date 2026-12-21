@@ -118,6 +118,8 @@ WATCH="$WATCH $!"
 pause=2
 while true; do
   t0=$(date +%s)
+  # 21.12 audit #36: журнал слуха > 10 МБ — в listen.log.1 (как rot в launch.sh)
+  if [ -f logs/listen.log ] && [ "$(stat -f %z logs/listen.log 2>/dev/null || echo 0)" -gt 10485760 ]; then mv -f logs/listen.log logs/listen.log.1; fi
   if [ -f "$APP_DIR/mic_off" ]; then
     "$PY" -u core/greeter.py >> logs/listen.log 2>&1
   else

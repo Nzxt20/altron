@@ -135,7 +135,7 @@ def camera_watch(every_s: int = 20, minutes: int = 3, question: str = "Что п
             time.sleep(every_s)
         _WATCH.clear()
     threading.Thread(target=run, daemon=True, name="camwatch").start()
-    return f"Смотрю в камеру раз в {every_s} с в течение {minutes} мин. Сказать стоп: «стоп наблюдение»."
+    return f"Смотрю в камеру раз в {__import__('ru_plural').pl(every_s, 'секунду', 'секунды', 'секунд')} в течение {__import__('ru_plural').pl(minutes, 'минуты', 'минут', 'минут')}. Сказать стоп: «стоп наблюдение»."
 
 
 def camera_watch_stop() -> str:
@@ -398,7 +398,8 @@ def keepawake(minutes: int = 120, off: bool = False) -> str:
     if off:
         try:
             pid = json.loads(f.read_text()).get("pid")
-            if pid and not DRY:
+            import psutil   # 21.12 nb92: только свой живой caffeinate, не чужой процесс с тем же pid
+            if pid and not DRY and "caffeinate" in psutil.Process(int(pid)).name().lower():
                 os.kill(int(pid), 15)
         except Exception:  # noqa: BLE001
             pass
@@ -411,7 +412,7 @@ def keepawake(minutes: int = 120, off: bool = False) -> str:
     p = subprocess.Popen(["caffeinate", "-s", "-i", "-t", str(minutes * 60)], start_new_session=True)
     f.write_text(json.dumps({"pid": p.pid, "until": time.time() + minutes * 60}), encoding="utf-8")
     plugged = "AC Power" in _run(["pmset", "-g", "batt"])
-    return (f"Мак не уснёт {minutes} мин." + ("" if plugged else " Сейчас питание от батареи — caffeinate -s работает только от сети.") +
+    return (f"Мак не уснёт {__import__('ru_plural').pl(minutes, 'минута', 'минуты', 'минут')}." + ("" if plugged else " Сейчас питание от батареи — caffeinate -s работает только от сети.") +
             " Для закрытой крышки выполните в Терминале: sudo pmset -a disablesleep 1 (потом sudo pmset -a disablesleep 0).")
 
 
@@ -467,13 +468,13 @@ def perf_report(days: int = 1) -> str:
 
     def st(v: list[float]) -> str:
         v = sorted(v)
-        return f"{len(v)} шт, медиана {v[len(v) // 2]:.1f}, p95 {v[min(len(v) - 1, int(len(v) * .95))]:.1f}, макс {v[-1]:.1f}"
+        return f"{__import__('ru_plural').pl(len(v), 'замер', 'замера', 'замеров')}, медиана {v[len(v) // 2]:.1f}, p95 {v[min(len(v) - 1, int(len(v) * .95))]:.1f}, макс {v[-1]:.1f}"
     if not llm and not mean:
         return "В логах нет замеров времени."
     out = [f"{m}: {st(v)} с" for m, v in sorted(llm.items(), key=lambda kv: -sum(kv[1]))[:5]]
     if mean:
         out.append(f"разбор фраз: {st(mean)} мс")
-    return "Скорость за " + (f"{days} дн: " if days > 1 else "сегодня: ") + "; ".join(out) + "."
+    return "Скорость за " + (__import__('ru_plural').pl(days, 'день', 'дня', 'дней') + ": " if days > 1 else "сегодня: ") + "; ".join(out) + "."
 
 
 # ===================================================================== фокус: оценка (853) и lock (206)
@@ -493,7 +494,8 @@ def focus_score(day: dt.date | None = None) -> str:
     sc = round(100 * prod / max(1, prod + dis + 0.5 * (tot - prod - dis)))
     top = max(u.items(), key=lambda kv: kv[1])
     verdict = "хороший фокус" if sc >= 65 else "средний фокус" if sc >= 40 else "много отвлечений"
-    return f"Фокус {sc} из 100 — {verdict}. Рабочие приложения {prod} мин, отвлекающие {dis} мин, больше всего в «{top[0]}» ({top[1]} мин)."
+    mn = lambda n: __import__('ru_plural').pl(n, 'минута', 'минуты', 'минут')  # noqa: E731 — 21.12 nb91: голосом полные слова
+    return f"Фокус {sc} из 100 — {verdict}. Рабочие приложения {mn(prod)}, отвлекающие {mn(dis)}, больше всего в «{top[0]}» ({mn(top[1])})."
 
 
 LOCK = MEM / "focus_lock.json"
@@ -508,7 +510,7 @@ def focus_lock(minutes: int = 25, off: bool = False) -> str:
     minutes = max(1, min(240, int(minutes)))
     if not DRY:
         LOCK.write_text(json.dumps({"until": time.time() + minutes * 60, "last": 0}), encoding="utf-8")
-    return f"Фокус на {minutes} минут. Если откроете отвлекающий сайт или приложение, я напомню. (Проверяет фоновый цикл.)"
+    return f"Фокус на {__import__('ru_plural').pl(minutes, 'минуту', 'минуты', 'минут')}. Если откроете отвлекающий сайт или приложение, я напомню. (Проверяет фоновый цикл.)"
 
 
 def _front_url() -> str:
@@ -619,14 +621,15 @@ def health_summary() -> str:
 NUM = r"(\d{1,3})"
 R = {
     "cam_list": re.compile(r"^(?:какие камеры|список камер|покажи камеры)$"),
-    "cam_look": re.compile(r"^(?:посмотри|глянь|что (?:видно|видит)) (?:в|на|через) (?:камер\w*|айфон\w*)(?:\s+(?:айфона|iphone))?(?P<q>.*)$"),
-    "cam_iphone": re.compile(r"^(?:посмотри|что видно|что видит|глянь)\s+(?:через|с|на)\s+(?:камер\w*\s+)?(?:айфон\w*|iphone)(?P<q>.*)$"),
+    "cam_look": re.compile(r"^(?:посмотри|глянь|что (?:видно|видит)) (?:в|на|через) камер\w*(?:\s+(?:айфона|iphone))?(?P<q>.*)$"),   # 21.12 nb116: «на айфоне …» — не камера
+    "cam_iphone": re.compile(r"^(?:посмотри|что видно|что видит|глянь)\s+(?:(?:через|с)\s+(?:камер\w*\s+)?|на\s+камер\w*\s+)(?:айфон\w*|iphone)(?P<q>.*)$"),
     "cam_watch": re.compile(r"^(?:наблюдай|следи|смотри)\s+(?:за камерой|в камеру)(?:\s+раз в\s+" + NUM + r"\s*сек\w*)?(?:\s+(?:в течение|на)\s+" + NUM + r"\s*мин\w*)?$"),
     "cam_stop": re.compile(r"^(?:стоп|хватит|останови)\s+(?:наблюдени\w*|слежени\w*)$"),
     "aud_list": re.compile(r"^(?:куда (?:идёт|идет) звук|какие (?:есть )?(?:колонки|устройства звука|выходы звука)|список колонок)$"),
     "aud_set": re.compile(r"^(?:выводи|переключи|включи|пусти)\s+звук\s+(?:на|в)\s+(?P<n>.+)$"),
     "air_list": re.compile(r"^(?:какие (?:есть )?airplay(?: устройства)?|список airplay|мультирум список)$"),
-    "air_set": re.compile(r"^(?:играй|пусти музыку|музыку)\s+(?:на|в)\s+(?P<n>.+?)\s*(?:через airplay)?$"),
+    "air_set": re.compile(r"^(?:играй|пусти музыку|музыку)\s+(?:на|в(?=\s+(?:спальн|кухн|гостин|зал\b|детск|комнат|кабинет|ванн)))\s+"   # 21.12 nb115
+                          r"(?!.*\b(?:как|почему|зачем|что|где|можно|скачать|подключить|слова|города)\b)(?P<n>.+?)\s*(?:через airplay)?$"),
     "net": re.compile(r"^(?:статус сети|что с роутером|роутер работает|статус (?:роутера|nas|нас)|что в (?:моей )?сети)$"),
     "uptime": re.compile(r"^(?:проверь (?:мои )?(?:сайты|серверы|аптайм)|статус (?:сайтов|серверов)|мои сайты работают)$"),
     "temp": re.compile(r"^(?:температура (?:мака|компьютера|процессора|батареи)|не перегрев\w*|насколько горяч\w*(?: мак)?)$"),
@@ -668,7 +671,7 @@ def handle(t: str, low: str, state: dict) -> str | None:
         if k in ("cam_look", "cam_iphone"):
             return camera_look((g.get("q") or "").strip(), "iphone" if k == "cam_iphone" or "айфон" in low else "")
         if k == "cam_watch":
-            return camera_watch(int(nums[0]) if nums else 20, int(nums[1]) if len(nums) > 1 else 3)
+            return camera_watch(int(m.group(1) or 20), int(m.group(2) or 3))   # 21.12 nb90: группы по номеру
         if k == "cam_stop":
             return camera_watch_stop()
         if k == "aud_list":
@@ -709,7 +712,7 @@ def handle(t: str, low: str, state: dict) -> str | None:
         if k == "health_sum":
             return health_summary()
     except Exception as e:  # noqa: BLE001
-        A.log("devices_error", kind=k, error=str(e)[:150])
+        A.log("devices_error", which=k, error=str(e)[:150])
         return f"Не получилось: {str(e)[:80]}."
     return None
 

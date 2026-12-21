@@ -29,7 +29,11 @@ OTHER_URL = re.compile(r"https?://(?!(?:www\.)?github\.com)[^\s]+", re.I)
 INSTALL = re.compile(r"\b(установ\w*|поставь|скачай|install\w*|ustanov\w*|postav\w*|skachai|skachay)\b", re.I)
 SOURCE = re.compile(r"github|git\s*hub|гитхаб|гитхуб|гитхаба|репозитор|\bрепо\b|скилл|скил\b|навык|агент|бот[а-я]*\b|"
                     r"плагин|skill|skil|agent|plugin|plagin|repo|repaz|navik|navyk|расширени", re.I)
-YES = re.compile(r"^(да|давай|ок|окей|ok|okay|yes|da|устанавливай|установи|ставь|запускай|удаляй)\b", re.I)
+# 21.12 nb-sec (#64): отрицание или «потом» в ответе — это НЕ «да» («давай не будем», «ок подожди»), как skills.NEG (#44)
+_NEG_W = (r"нет|не|ни|нельзя|отмен\w*|стоп|стой|позже|попозже|потом|подожд\w*|погод\w*|передумал\w*|нафиг|рано|"
+          r"yo.?q|emas|keyin|kutib|to.?xta\w*|net|ne|no|not|stop|later|wait|don.?t")
+NEG = re.compile(rf"(?<!\w)({_NEG_W})(?!\w)|^да[, ]+ну\b", re.I)
+YES = re.compile(rf"^(?!.*(?<!\w)({_NEG_W})(?!\w))(?!да[, ]+ну\b)(да|давай|ок|окей|ok|okay|yes|da|устанавливай|установи|ставь|запускай|удаляй)\b", re.I)
 NO = re.compile(r"^(нет|не надо|не нужно|отмена|отмени|стоп|net|no)\b", re.I)
 WORDS = {"ютуб": "youtube", "ютюб": "youtube", "аудит": "audit", "аудита": "audit", "скилл": "skill",
          "скил": "skill", "навык": "skill", "агент": "agent", "агента": "agent", "агентов": "agents",
@@ -175,10 +179,10 @@ def make_plan(i: dict) -> list[dict]:
     if i["python"]:
         steps.append({"do": "venv", "say": "Создать отдельное окружение Python (uv venv)"})
         steps.append({"do": "pip", "say": "Поставить зависимости Python: " +
-                      ("uv pip install -r requirements.txt" if i["python"] == "requirements" else "uv pip install -e .")})
+                      ("uv pip install -r requirements.txt" if i["python"] == "requirements" else "uv pip install -e . (пакет выполнит свой код сборки — в песочнице без доступа к личным файлам)")})
     if i["node"]:
         steps.append({"do": "node", "say": "Поставить зависимости Node: " +
-                      ("bun install" if i["node"] == "bun" else "npm install --ignore-scripts")})
+                      ("bun install --ignore-scripts" if i["node"] == "bun" else "npm install --ignore-scripts")})
     if i["skills"]:
         steps.append({"do": "skills", "say": f"Подключить навыки (SKILL.md, {len(i['skills'])} шт.) к Альтрону как справочный текст"})
     if i["agents"]:
@@ -204,7 +208,7 @@ def plan_text(i: dict, steps: list[dict], agent: dict | None) -> str:
         out += ["", "Ему нужны ключи, их введёте сами (я ключи и пароли не ввожу): " + ", ".join(i["secrets"]) + "."]
     if agent:
         out += ["", f"Привяжу к агенту «{agent['name']}» (по названию этого чата)."]
-    out += ["", "Всё ставится только в папку репозитория, без sudo. **Установить? да / нет**"]
+    out += ["", "Всё ставится только в папку репозитория, без sudo; код установки идёт в песочнице без доступа к личным файлам и памяти. **Установить? да / нет**"]
     return "\n".join(out)
 
 
@@ -214,6 +218,13 @@ def _profile(dest: Path) -> Path:
             HOME / ".aws", HOME / ".config" / "gh", HOME / ".claude", HOME / "Library" / "Keychains",
             HOME / "Library" / "Application Support", HOME / "Documents", HOME / "Desktop"]
     rules = "\n".join(f'(deny file-read* (subpath "{p}"))' for p in deny)
+    # 21.12 nb-sec (#61): setup.py/сборщик и скрипты пакетов — чужой код. Чтение содержимого ВСЕГО $HOME и диска Альтрона
+    # запрещено (история оболочки, куки, журналы, переписка, соседние агенты); открыто: папка репозитория и сами uv/node/bun.
+    vol = Path(os.path.realpath(ROOT.parent.parent))
+    ok = [dest.resolve(), HOME / ".local" / "bin", HOME / ".local" / "opt", HOME / ".local" / "share" / "uv",
+          Path(os.path.realpath(ROOT.parent / "bun"))]
+    rules = (f'(deny file-read-data (subpath "{os.path.realpath(HOME)}") (subpath "{vol}"))\n'
+             + "\n".join(f'(allow file-read-data (subpath "{p}"))' for p in ok) + "\n" + rules)   # allow той же операцией, что deny, иначе не перекрывает
     prof = dest / ".altron" / "sandbox.sb"
     prof.parent.mkdir(parents=True, exist_ok=True)
     prof.write_text('(version 1)\n(allow default)\n'
@@ -299,7 +310,7 @@ def execute(i: dict, steps: list[dict], agent_id: str | None = None) -> str:
             code, out = run_step([uv, "pip", "install", "--python", ".venv/bin/python", *tail], dest, 900)
         elif do == "node":
             tool = _tool("bun") if i["node"] == "bun" else _tool("npm")
-            args = ["install"] if i["node"] == "bun" else ["install", "--ignore-scripts", "--no-audit", "--no-fund"]
+            args = ["install", "--ignore-scripts"] if i["node"] == "bun" else ["install", "--ignore-scripts", "--no-audit", "--no-fund"]
             code, out = run_step([tool, *args], dest, 900) if tool else (1, "нет npm/bun")
         elif do in ("skills", "agents"):
             for rel in i[do]:
@@ -448,7 +459,7 @@ def command(text: str, state: dict) -> str | None:
     pend = state.get("install_pending")
     if pend and time.time() - pend["at"] > 600:
         pend = state.pop("install_pending", None) and None
-    if pend and NO.match(low):
+    if pend and (NO.match(low) or NEG.search(low)):
         state.pop("install_pending", None)
         return "Хорошо, отменил. Ничего не установлено." if pend["kind"] != "remove" else "Хорошо, не удаляю."
     if pend and YES.match(low) and len(low.split()) <= 3:

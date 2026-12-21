@@ -260,7 +260,7 @@ def _subs_line(snap: dict, net: str, week: bool) -> str:
     else:
         g, days = growth(snap, net, 7 if week else 1)
         if g is not None:
-            period = "сутки" if days == 1 else "неделю" if days == 7 else f"{days} дн."
+            period = "сутки" if days == 1 else "неделю" if days == 7 else __import__('ru_plural').pl(days, 'день', 'дня', 'дней') + ""
             parts.append(f"за {period} {'примерно ' if approx else ''}{sign(g)}")
         else:
             parts.append("прирост покажу со следующего замера")
@@ -356,6 +356,13 @@ def handle(text: str, low: str) -> str | None:
     if not ASK.search(low):
         return None
     if re.search(r"конкурент", low):
+        return None
+    # 21.12 hunt-f HF11: «что такое охват», «как увеличить подписчиков», «сколько подписчиков у мистера биста» — вопрос-совет
+    # или чужой канал, а не «наша статистика»: раньше запускался полный сбор (yt-dlp до 2×180 с) и ответ был не про то.
+    if re.search(r"^(?:а\s+)?(?:как\s+(?:мне\s+)?(?:увелич|набра|наб[её]р|подня|подним|раскрут|получ|привле|собра|расти|выраст|работает|счита|посчита|узна)"
+                 r"|что\s+такое|что\s+значит|зачем|почему\s+(?:ютуб|youtube|инстаграм|телеграм)|сколько\s+\w+\s+нужно)", low) \
+            or re.search(r"\bу\s+(?!меня\b|нас\b|канал|моего\b|моей\b|нашего\b|нашей\b|phone\b)[а-яёa-z]{3,}", low) \
+            or re.search(r"посоветуй|порекоменд|лучш\w+\s+(?:видео|пост\w*|публикац\w*)\s+(?:про|о|об|для|чтобы|посмотреть|на\s+тему)\b", low):
         return None
     return stats(week=bool(re.search(r"недел", low)))
 

@@ -356,7 +356,8 @@ def agent(text: str) -> str | None:
     if pend and NO.match(t):
         LAST["pending"] = None
         return "Хорошо, не выполняю."
-    if DING_OFF.search(t):
+    if DING_OFF.search(t) and not re.fullmatch(r"\s*(?:выключи|отключи|убери)\s+(?:звук|zvuk)\w*(?:\s+на\s+\w+)?\s*[.!]?\s*", t, re.I):
+        # 21.12 стенд Мака: голое «выключи звук» — это звук Мака (mac_control.mute), а не звонок терминала
         set_pref("ding", False)
         return "Хорошо, без звука."
     if SPEAK_OFF.search(t):

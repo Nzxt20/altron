@@ -950,7 +950,7 @@ def vps_run(cmd: str, state: dict | None = None) -> str:
     try:
         import security
         v = security.check_shell(cmd)
-        if isinstance(v, dict) and v.get("blocked"):
+        if isinstance(v, dict) and v.get("verdict") == "block":     # #263: поле называется verdict
             return "Эту команду на сервере не запускаю: " + str(v.get("reason", "опасно"))[:100]
     except Exception:  # noqa: BLE001
         pass
@@ -984,7 +984,7 @@ def habits(days: int = 14, min_days: int = 4) -> str:
     top = sorted(((len(v), k) for k, v in seen.items() if len(v) >= min_days), reverse=True)[:3]
     if not top:
         return "Повторяющихся привычек пока не вижу."
-    return " ".join(f"Вы {n} дней из {days} около {k[1] * 3}–{k[1] * 3 + 3} часов делаете «{k[0]}». Сделать из этого рецепт?" for n, k in top)
+    return " ".join(f"Вы {__import__('ru_plural').pl(n, 'день', 'дня', 'дней')} из {days} около {k[1] * 3}–{k[1] * 3 + 3} часов делаете «{k[0]}». Сделать из этого рецепт?" for n, k in top)
 
 
 # ---------- инструменты мозга ----------

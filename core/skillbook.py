@@ -188,7 +188,7 @@ def _create(name: str, answers: list[str]) -> str:
     (d / "meta.json").write_text(json.dumps({"version": 1, "uses": 0, "from_task": "интервью с хозяином",
                                              "created": int(time.time())}, ensure_ascii=False, indent=1), encoding="utf-8")
     bad = lint(txt)
-    return f"Навык «{slug}» создан ({len(steps)} шагов)." + (f" Замечания: {'; '.join(bad)}." if bad else "") + \
+    return f"Навык «{slug}» создан ({__import__('ru_plural').pl(len(steps), 'шаг', 'шага', 'шагов')})." + (f" Замечания: {'; '.join(bad)}." if bad else "") + \
         " Агент возьмёт его сам, когда задача похожа."
 
 

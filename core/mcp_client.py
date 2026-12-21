@@ -189,10 +189,26 @@ def tools_of(name: str) -> list[dict]:
         return _tools[name]
 
 
-def schemas() -> list[dict]:
+# 21.12 nb-mcp M1: на шум/беседу («расскажи анекдот», «сделай громкость на») tool_route звал schemas() → 4 процесса
+# app_mcp.py (blender/resolve/ae/unreal), +2,5–6,6 с. Серверы приложений стартуют, только если приложение названо в тексте.
+APP_HINT = {"blender": r"бл[еэ]ндер|blender|отрендер|рендер|render|3[dд]\b|bpy|моделир|сцен[аеуы]? в бл",
+            "resolve": r"р[еэ]золв|давинч|davinci|resolve|таймлайн|timeline|монтаж",
+            "ae": r"афт[еэ]р\s*[эе]ффект|after\s*effects|\bae\b|композици|aep\b|jsx",
+            "unreal": r"анр[иеэ]л|unreal|\bue\s?5\b|метахьюман|metahuman|сцен[аеуы]? (в )?unreal"}
+
+
+def wanted(name: str, text: str | None) -> bool:
+    """Нужен ли сервер под этот текст. Без текста (каталог, проверка) — все; уже запущенный/в кэше — бесплатно."""
+    rx = APP_HINT.get(name)
+    if text is None or not rx or name in _tools:
+        return True
+    return bool(re.search(rx, str(text), re.I))
+
+
+def schemas(text: str | None = None) -> list[dict]:
     """Схемы для мозга. Серверы не стартуют, пока их нет в списке; кэш — на время работы Альтрона."""
     out = []
-    for name in servers():
+    for name in [n for n in servers() if wanted(n, text)]:
         for t in tools_of(name):
             out.append({"type": "function", "function": {
                 "name": f"mcp__{name}__{t['name']}"[:64],

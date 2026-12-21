@@ -65,8 +65,15 @@ _ORD = {"первый": 1, "первое": 1, "первая": 1, "второй":
 
 
 def _pick(text: str, opts: list[str]) -> int | None:
-    t = text.strip().lower().rstrip(".!?")
+    t = text.strip().lower().replace("ё", "е").rstrip(".!?")
     t = re.sub(r"^(вариант|номер|выбираю|давай|пусть будет)\s+", "", t)
+    # 21.12 аудит #81: «первый вариант», «второй пожалуйста», «третью», «четвёртая», «последний»
+    t = re.sub(r"[,\s]+(вариант|пожалуйста|давай|наверное)$", "", t).strip(" ,")
+    if re.fullmatch(r"последн\w*|крайн\w*", t):
+        return len(opts) - 1 if opts else None
+    for stem, n in (("перв", 1), ("втор", 2), ("трет", 3), ("четверт", 4), ("пят", 5), ("шест", 6), ("седьм", 7), ("восьм", 8), ("девят", 9)):
+        if re.fullmatch(stem + r"(ый|ой|ий|ое|ая|ую|ью|ье|ья|ого|ой)", t):
+            return n - 1 if n <= len(opts) else None
     if re.fullmatch(r"\d", t) and 1 <= int(t) <= len(opts):
         return int(t) - 1
     if t in _ORD and _ORD[t] <= len(opts):
@@ -85,7 +92,8 @@ def _choice_cmd(text: str, state: dict) -> str | None:
         state.pop("_choice", None)
         return None
     t = text.strip().lower().rstrip(".!?")
-    if t in ("отмена", "отмени", "не надо", "забудь"):
+    if t in ("отмена", "отмени", "не надо", "забудь", "нет", "стоп", "никакой", "никакая", "никакое", "ни один", "хватит",
+             "не нужно", "передумал", "yo'q", "yoq", "kerak emas"):   # 21.12 аудит #81: «нет» отменяет выбор
         state.pop("_choice", None)
         return "Хорошо, отменил."
     i = _pick(text, ch["opts"])
@@ -217,8 +225,30 @@ def note_answer(text: str, answer) -> None:
 
 
 def _safe_file(path: str, write=True):
+    """21.12 аудит #82: переименование/удаление — проверка как запись: только рабочие папки, не код и не настройки Альтрона."""
     import security_ops
-    ok, why = security_ops.safe_path(path, write=False)
+    import tempfile
+    if not write:
+        return security_ops.safe_path(path, write=False)
+    home, root = Path.home(), Path(__file__).resolve().parent.parent
+    roots = [home / "Desktop", home / "Documents", home / "Downloads", home / "Movies", home / "Pictures", home / "Altron-code",
+             Path("<внешний диск>"), Path("/tmp"), Path("/private/tmp"), Path(tempfile.gettempdir())]
+    ok, why = security_ops.safe_path(path, roots=roots, write=True)
+    if ok:
+        try:
+            rp = Path(path).expanduser().resolve()
+        except (OSError, RuntimeError):
+            return False, "плохой путь"
+        for d in ("core", "config", "ui", "mini", "venv", "tools", "tests"):
+            if (root / d).resolve() in rp.parents:
+                return False, f"это файл самого Альтрона ({d}/)"
+        # 21.12 nb-sec (#53): в папке агентов — только результаты работы (видео, шорты, проекты, отчёты); память, журналы,
+        # launch.sh, ключи и чужие агенты <папка Альтрона>/* «удали это / переименуй его» не трогает
+        agents = root.resolve().parent
+        if rp == agents or agents in rp.parents:
+            outs = [(root / d).resolve() for d in ("videos", "shorts", "projects", "reports")]
+            if not any(o in rp.parents for o in outs):
+                return False, "это служебный файл Альтрона или другого агента"
     return ok, why
 
 
@@ -467,7 +497,7 @@ def suggest(state: dict, lines=None) -> str:
         return tasks_sched.add({"kind": "daily", "hm": top["hm"], "cmd": top["phrase"]}, confirmed=True)
     import guard
     q = guard.ask(state, f"поставить «{top['phrase']}» на каждый день в {top['hm']}", do, key=f"auto:{top['phrase']}", risk="medium")
-    return f"Чаще всего вы просите «{top['phrase']}» — {top['count']} раз за неделю, обычно около {top['hm']}. " + (f"Ещё: {rest}. " if rest else "") + q
+    return f"Чаще всего вы просите «{top['phrase']}» — {__import__('ru_plural').pl(top['count'], 'раз', 'раза', 'раз')} за неделю, обычно около {top['hm']}. " + (f"Ещё: {rest}. " if rest else "") + q
 
 
 def suggest_tick(now: float | None = None) -> str | None:
@@ -481,7 +511,7 @@ def suggest_tick(now: float | None = None) -> str | None:
             st["told"].append(x["phrase"])
             st["at"] = now
             _save(SUGG_F, st)
-            msg = f"Вы часто просите «{x['phrase']}» ({x['count']} раз за неделю). Скажите «предложи автоматизацию», и я поставлю это по расписанию."
+            msg = f"Вы часто просите «{x['phrase']}» ({__import__('ru_plural').pl(x['count'], 'раз', 'раза', 'раз')} за неделю). Скажите «предложи автоматизацию», и я поставлю это по расписанию."
             try:
                 _A().progress(msg)
             except Exception:  # noqa: BLE001

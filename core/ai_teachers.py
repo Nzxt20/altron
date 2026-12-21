@@ -229,14 +229,16 @@ def daemon() -> None:
             pass
     PID.write_text(str(os.getpid()))
     out("ai_teachers: старт")
+    import supervisor   # 21.12 audit #305: метка «я жив» для сторожа
     while True:
+        supervisor.beat("ai_teachers")
         st = load()
         try:
             step(st)
         except P.RateLimited as e:
             out(f"все модели в лимите, пауза {min(e.wait, 1800) / 60:.0f} мин")
             save(st)
-            time.sleep(min(e.wait, 1800))
+            supervisor.nap("ai_teachers", min(e.wait, 1800))
             continue
         except Exception as e:  # noqa: BLE001 — демон не падает
             out(f"ошибка: {e}")

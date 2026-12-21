@@ -1,0 +1,20 @@
+почему рендер в кикле такой шумный и долгий, как сделать умнее	cycles-vyborka-i-adaptivnyj-shum
+объясни, зачем в рендере альбедо и нормали для шумодава	cycles-denoise-shumopodavlenie
+на рендере белые точки, найди причину	cycles-otskoki-i-fireflies
+сделай прозрачный фон у рендера	cycles-film-filtr-i-prozrachnyj-fon
+блендер вылетает по памяти на рендере, что настроить	cycles-performance-pamyat-i-tajly
+почему тени в ивви шумят	eevee-sampling-i-teni
+объясни, как работает рейтрейсинг в ивви	eevee-raytracing-nastrojki
+сделай материал кожи с мягким светом внутри	principled-subsurface-kozha-vosk
+объясни, что такое метал и шероховатость в принсипл	principled-osnovnye-vhody
+сделай лак на машине в шейдере	principled-sloi-i-thin-wall
+почему яркий свет на рендере пересвечивается и цвета кислотные	cvet-view-transform-agx
+сделай небо из хдри картинки	world-hdri-osveshchenie-ibl
+сделай мягкий прожектор с плавным краем	svet-point-spot-lamp
+сделай размытый фон за предметом	kamera-glubina-rezkosti-dof
+как убрать завал вертикалей в интерьере на камере	kamera-obektiv-fokus-shift
+сделай отверстие в стене вычитанием	modifikator-boolean-vychitanie
+сделай забор из одной доски	modifikator-array-povtory
+найди ошибку: ткань проходит сквозь стол	cloth-kollizii-i-bake
+отправь проект так, чтобы текстуры не потерялись	sobrat-fajl-pack-resources
+почему мой объект в сцене не того размера, объясни единицы	edinicy-masshtab-sceny

@@ -113,7 +113,7 @@ def learn(path: str) -> str:
     (DIR / f"{name}.json").write_text(json.dumps(graph, ensure_ascii=False), encoding="utf-8")
     (DIR / f"{name}.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     brain.add("code", name, f"карта проекта {name}", "\n".join(md)[:20000])
-    return f"Изучил код «{name}»: {len(graph['files'])} файлов, {sum(len(i['symbols']) for i in graph['files'].values())} функций/классов. Спросите «где в проекте {name} функция …»."
+    return f"Изучил код «{name}»: {__import__('ru_plural').pl(len(graph['files']), 'файл', 'файла', 'файлов')}, {sum(len(i['symbols']) for i in graph['files'].values())} функций/классов. Спросите «где в проекте {name} функция …»."
 
 
 def _graph(proj: str | None) -> dict | None:

@@ -93,13 +93,17 @@ def load(name: str) -> dict | None:
 
 
 # ---------- выполнение ----------
-def _tpl(s, prev: str, vars_: dict) -> str:
+def _tpl(s, prev: str, vars_: dict, quote: bool = False) -> str:
+    """quote=True — для shell: подставленные значения в кавычках shlex.quote (#253, аудит 21.12)."""
+    import shlex
+    q = shlex.quote if quote else str
+
     def rep(m):
         k = m.group(1)
         if k == "prev":
-            return prev
+            return q(str(prev))
         k = k.removeprefix("vars.")
-        return str(vars_.get(k, m.group(0)))
+        return q(str(vars_[k])) if k in vars_ else m.group(0)
     return re.sub(r"\{([\w.]+)\}", rep, str(s))
 
 
@@ -134,7 +138,7 @@ def _step(n: dict, prev: str, vars_: dict, state: dict) -> str:
         return str(text or "").strip()
     if t == "shell":
         import security as Sec
-        cmd = _tpl(n["cmd"], prev, vars_)
+        cmd = _tpl(n["cmd"], prev, vars_, quote=True)
         v = Sec.check_shell(cmd)
         if v["verdict"] != "safe":
             raise RuntimeError(f"команду не запускаю ({v['verdict']}: {v.get('reason','')})")
@@ -535,7 +539,7 @@ def create(description: str, state: dict) -> str:
         import events
         events.atomic_write(path, raw + "\n")
         return f"Сохранил воркфлоу «{name}»."
-    return guard.ask(state, f"сохранить воркфлоу «{name}» из {len(wf['nodes'])} шагов", save,
+    return guard.ask(state, f"сохранить воркфлоу «{name}» из {len(wf['nodes'])} {__import__('ru_plural').word(len(wf['nodes']), 'шага', 'шагов', 'шагов')}", save,
                      key=f"wf_create:{name}", risk="medium")
 
 

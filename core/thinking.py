@@ -132,9 +132,15 @@ def _idea_finish(st: dict) -> str:
 
 
 def _idea(low: str, text: str, state: dict) -> str | None:
-    st = U.alive(state, IDEA_KEY)
+    st = U.alive(state, IDEA_KEY, 600)   # 21.12 nb #99: ответ на вопрос ждём 10 минут (было 30)
+    if st and ("?" in text or re.match(r"^(?:альтрон\w*|открой|закрой|включи|выключи|запусти|останови|напомни|поставь|покажи|"
+                                       r"найди|скажи|позвони|напиши|отправь|удали|добавь|переведи|прочитай|посчитай|"
+                                       r"какая|какой|сколько|громче|тише)(?![\w-])", low)
+               or re.search(r"(?<![\w-])(?:напомни|погод\w*|открой|включи)(?![\w-])", low)):
+        state.pop(IDEA_KEY, None)   # команда/вопрос — не ответ про идею: обсуждение снимаем, фразу разберут другие
+        return None
     if st:
-        if re.match(r"^(?:стоп|отмена|хватит|не надо)$", low):
+        if re.match(r"^(?:стоп|отмена|отмени\w*|хватит|не надо|выйди)(?:\s.*)?$", low):
             state.pop(IDEA_KEY, None)
             return "Хорошо, остановил обсуждение идеи."
         if re.match(r"^(?:готово|запиши(?:\s+дизайн)?|достаточно|закончили)$", low) or len(st["qa"]) + 1 >= IDEA_MAX:
@@ -248,7 +254,7 @@ def make_template(task: str) -> str:
     d[name] = {"task": task, "fields": j.get("fields") or [], "steps": j["steps"], "check": j.get("check", ""), "ts": time.time()}
     U.save("templates.json", d)
     U.write_text("templates/FACTORY.md", FACTORY_DOC)
-    return f"Шаблон «{name}» создан: {len(j['steps'])} шагов, поля: {', '.join(d[name]['fields']) or 'нет'}. Запуск: «запусти шаблон {name}: поле=значение»."
+    return f"Шаблон «{name}» создан: {__import__('ru_plural').pl(len(j['steps']), 'шаг', 'шага', 'шагов')}, поля: {', '.join(d[name]['fields']) or 'нет'}. Запуск: «запусти шаблон {name}: поле=значение»."
 
 
 def _factory(low: str, text: str) -> str | None:
@@ -257,13 +263,13 @@ def _factory(low: str, text: str) -> str | None:
         return make_template(m.group(1).strip())
     if re.match(r"^мои\s+шаблоны$|^какие\s+шаблоны$", low):
         d = U.load("templates.json", {})
-        return ("Шаблоны: " + ", ".join(f"{k} ({len(v['steps'])} шагов)" for k, v in d.items())) if d else "Шаблонов пока нет. Скажите: сделай шаблоном: <повторяющаяся задача>."
+        return ("Шаблоны: " + ", ".join(f"{k} ({__import__('ru_plural').pl(len(v['steps']), 'шаг', 'шага', 'шагов')})" for k, v in d.items())) if d else "Шаблонов пока нет. Скажите: сделай шаблоном: <повторяющаяся задача>."
     m = re.match(r"^(запусти\s+)?шаблон\s+(\w+)(?:[:\s]+(.+))?$", text.strip(), re.I)
     if m:
         d = U.load("templates.json", {})
         t = d.get(m.group(2).lower())
-        if not t:
-            return f"Шаблона «{m.group(2)}» нет."
+        if not t:   # 21.12 nb #118: «шаблон резюме/договора…» без «запусти» — просьба составить шаблон, к мозгу
+            return f"Шаблона «{m.group(2)}» нет." if m.group(1) else None
         vals = dict(re.findall(r"(\w+)\s*=\s*([^,;]+)", m.group(3) or ""))
         steps = []
         for i, s in enumerate(t["steps"], 1):

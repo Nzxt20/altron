@@ -154,14 +154,21 @@ def invoice(name: str, item: str, amount: str) -> str:
     mid = (KEYS / "Payme" / "merchant_id.txt")
     if mid.exists():
         import base64
-        amt = int(re.sub(r"\D", "", amount) or 0) * (1_000_000 if "млн" in amount else 1000 if "тыс" in amount else 1) * 100
-        link = "https://checkout.paycom.uz/" + base64.b64encode(
-            f"m={mid.read_text().strip()};ac.order_id={n};a={amt}".encode()).decode()
+        num = (re.match(r"\s*([\d\s\u00a0.,]+)", amount) or re.match("", "")).group(0).strip().replace("\u00a0", " ")
+        try:   # 21.12 hunt-f HF14: «1,5 млн» было 15 млн (запятая выбрасывалась); «$» шёл в Payme как сумы
+            val = float(num.replace(" ", "")) if re.fullmatch(r"\d{1,3}(?: \d{3})+", num) else float(num.replace(" ", "").replace(",", "."))
+        except ValueError:
+            val = 0.0
+        amt = round(val * (1_000_000 if "млн" in amount else 1000 if "тыс" in amount else 1) * 100)
+        if amt > 0 and "$" not in amount:
+            link = "https://checkout.paycom.uz/" + base64.b64encode(
+                f"m={mid.read_text().strip()};ac.order_id={n};a={amt}".encode()).decode()
     txt = (f"Счёт №{n} от {time.strftime('%d.%m.%Y')}\n{OWN.shop_line() or 'Мой магазин'}\n"
            f"Клиент: {name}\nТовар: {item}\nСумма: {amount}\n" + (f"Оплата: {link}\n" if link else "Оплата: в магазине / перевод по реквизитам у продавца\n"))
     f = INVOICES / f"{time.strftime('%F')}-{n}-{re.sub(r'[^\w]+', '_', name)}.txt"
     f.write_text(txt, encoding="utf-8")
-    return txt + f"\nФайл: {f}" + ("" if link else f"\n(Ссылка на оплату Payme — готово, нужен ключ: merchant_id в {OWN.api_dir()}/Payme/merchant_id.txt)")
+    return txt + f"\nФайл: {f}" + ("" if link else "\n(Payme принимает только сумы — ссылку не делал.)" if mid.exists() else
+                                    f"\n(Ссылка на оплату Payme — готово, нужен ключ: merchant_id в {OWN.api_dir()}/Payme/merchant_id.txt)")
 
 
 # ---------- визиты ----------
@@ -401,6 +408,12 @@ HINT = re.compile(r"заметк\w*\s+к|заказ|долг|должен|qarz|�
                   r"найди\s+лид|итоги?\s+звонка|позвони\s+\+|автопилот\s+продаж", re.I)
 
 
+_NOT_NAME = {"я", "ты", "он", "она", "оно", "мы", "вы", "они", "кто", "это", "этот", "эта", "каждый", "никто", "все", "всё", "меня", "тебя",
+             "его", "её", "ее", "нас", "вас", "их", "себя", "мне", "задачу", "напоминание", "встречу", "заметку", "мысль", "идею", "в", "во",
+             "текст", "видео", "звук", "голос", "экран", "файл", "сюда", "туда", "тут", "там", "что", "ничего", "всех",
+             "уже", "ещё", "еще", "не", "мой", "моя", "моё", "мое", "наш", "наша", "уж", "тоже", "же", "и", "а", "но", "на", "из", "с", "вот"}
+
+
 def handle(text: str, low: str, state: dict) -> str | None:
     if not HINT.search(low):
         return None
@@ -411,18 +424,25 @@ def handle(text: str, low: str, state: dict) -> str | None:
     if m := re.search(r"заказ\w*\s+(\S+)\s+(выдан|готов|приех\w*|отмен\w*|в пути)", low):
         st = {"готов": "готов", "в пути": "в пути"}.get(m.group(2), "выдан" if m.group(2) == "выдан" else
                                                        "отменён" if m.group(2).startswith("отмен") else "приехал")
-        return order_status(m.group(1), st)
+        if m.group(1) not in _NOT_NAME:   # 21.12 hunt-f HF20: «мой заказ уже в пути» → было «Заказа «уже» нет.»
+            return order_status(m.group(1), st)
     if re.fullmatch(r"\s*(покажи\s+)?заказы\s*", low):
         return orders_text()
-    if m := re.search(r"(\S+)\s+(вернул|отдал|закрыл|погасил)\s+долг", low):
-        return debt_paid(m.group(1))
-    if m := re.match(r"\s*(\S+)\s+(?:должен|qarz)\s+([\d\s.,]+\s*(?:млн|тыс|\$|сум|so'?m|mln|ming)?)(.*)", text, re.I):
-        return debt_add(m.group(1), m.group(2), m.group(3))
+    if (m := re.search(r"(\S+)\s+(вернул|отдал|закрыл|погасил)\s+долг", low)) and m.group(1) not in _NOT_NAME:
+        return debt_paid(m.group(1))   # 21.12 hunt-f HF20: «я вернул долг» → было «Открытого долга «я» нет.»
+    if m := re.match(r"\s*(\S+)\s+(?:должен|qarz)\s+([\d\s.,]+\s*(?:млн|тыс|\$|сум|so'?m|mln|ming|долл\w*|usd|евро|руб\w*)?)(.*)", text, re.I):
+        # 21.12 hunt-f HF12: «я должен 5 минут поспать», «ты должен 2 раза проверить» записывались долгом клиента
+        if not (m.group(1).lower() in _NOT_NAME or re.match(r"\s*(?:раз\w*|минут\w*|час\w*|секунд\w*|дн\w*|день|недел\w*|месяц\w*|"
+                                                                  r"лет|год\w*|процент\w*|%|км|шаг\w*|штук\w*|страниц\w*|задач\w*|балл\w*)\b", m.group(3), re.I)):
+            return debt_add(m.group(1), m.group(2), m.group(3))
     if re.fullmatch(r"\s*(покажи\s+)?(долги|кто\s+должен)\s*", low):
         return debts_text()
-    if m := re.match(r"\s*сч[её]т\s+для\s+(\S+)\s+(.+?)\s+([\d\s.,]+\s*(?:млн|тыс|\$|сум)?)\s*$", text, re.I):
+    # 21.12 hunt-f HF14: «iPhone 17 1,5 млн» — сумма была «17 1,5 млн», товар «iPhone», ссылка Payme на 1,7 млрд
+    if m := re.match(r"\s*сч[её]т\s+для\s+(\S+)\s+(.+?)\s+((?:\d{1,3}(?:[ \u00a0]\d{3})+|\d+(?:[.,]\d+)?)\s*(?:млн|тыс\w*|\$|сум)?)\s*$", text, re.I):
         return invoice(m.group(1), m.group(2), m.group(3))
-    if m := re.match(r"\s*запиши\s+(\S+)\s+на\s+(.+)", text, re.I):
+    m = re.match(r"\s*запиши\s+(\S+)\s+на\s+(.+)", text, re.I)
+    # 21.12 hunt-f HF13: «запиши меня на стрижку», «запиши это на диктофон» — не визит клиента (и не событие в календаре)
+    if m and m.group(1).lower() not in _NOT_NAME and m.group(1)[:1].isupper():
         return visit_add(m.group(1), m.group(2))
     if re.fullmatch(r"\s*(покажи\s+)?визиты\s*", low):
         return visits_text()

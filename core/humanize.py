@@ -20,6 +20,14 @@ import owner as OWN  # noqa: E402  — хозяин, город, магазин,
 
 TIMEOUT = 1.5   # 03.12 release: было 3.0 — курс/напоминания/таймер звучали через 3–4,5 с; не успел — готовый текст
 _RECENT: deque[str] = deque(maxlen=4)      # последние живые ответы — чтобы не повторяться
+_READY: deque[str] = deque(maxlen=16)      # 21.12 r3-bugs: ответы, уже готовые для голоса (курс, погода) — не пересказывать
+
+
+def ready(text: str) -> str:
+    """Пометить ответ как готовый для голоса: пересказ мозгом стоил 1,1–1,7 с и однажды выдумал «рубль укрепился» про сум."""
+    if text:
+        _READY.append(text)
+    return text
 
 SYS = (
     f"Ты Альтрон — личный голосовой помощник {OWN.name('gen')}, говоришь как живой человек, а не как отчёт. "
@@ -48,9 +56,15 @@ def wanted(question: str, reply: str) -> bool:
         return False
     if not reply or not question or not (40 <= len(reply) <= 900):
         return False
+    if reply in _READY:                       # 21.12 r3-bugs: уже живая фраза из данных — сразу озвучить
+        return False
+    if re.search(r"\(курс ЦБ|по ЦБ Узбекистана —", reply):   # пересчёт валют: числа точные, пересказ — лишние 1,5 с
+        return False
     if not re.search(r"\d", reply):          # шаблонные отчёты всегда с числами
         return False
     if _SKIP.search(reply) or reply.count("/") > 2:
+        return False
+    if re.search(r"Я ничего не ввожу и не покупаю|забронируй первый", reply):   # 08.12 hotels: названия, цены и «оплата — вы сами» не пересказываем
         return False
     try:   # 03.12 jarvis-security: ждём «да» — вопрос не пересказываем; секреты/личное — не отправляем в облако
         import altron
@@ -142,5 +156,11 @@ _CLAIM = re.compile(r"\b(готово|сделал|сделано|отправи
 def _same_claims(src: str, out: str) -> bool:
     """03.12 jarvis-security: пересказ не добавляет «сделал/отправил…», которых не было в шаблоне, и не теряет «не»."""
     if {m.lower()[:6] for m in _CLAIM.findall(out)} - {m.lower()[:6] for m in _CLAIM.findall(src)}:
+        return False
+    # 21.12 r3-bugs: «Батарея 26 процентов, заряжается» → «почти на нуле, лучше подключить зарядку» — ложь и лишняя тревога
+    if re.search(r"заряжа", src, re.I) and re.search(r"подключ\w*\s+(к\s+)?зарядк|постав\w*\s+на\s+зарядк|на\s+нуле|сядет", out, re.I):
+        return False
+    m = re.search(r"Батарея (\d+)", src)
+    if m and int(m.group(1)) >= 20 and re.search(r"на\s+нуле|почти\s+сел|разряжен", out, re.I):
         return False
     return not (re.search(r"\bне\b", src, re.I) and not re.search(r"\bне\b|\bнет\b|\bни\b", out, re.I))

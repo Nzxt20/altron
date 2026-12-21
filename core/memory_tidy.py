@@ -59,23 +59,46 @@ def tidy(dry: bool = False, jobs: bool = True) -> str:
     if len(gone) > n * 0.5:
         return f"Модель ({model}) хотела убрать {len(gone)} из {n} фактов — слишком много, ничего не менял."
     now = dt.datetime.now().isoformat(timespec="seconds")
-    new_rows, merged_at = [], {ids[0]: t for ids, t in merges}
-    for i, f in enumerate(clean):
-        if i in merged_at:
-            new_rows.append({"text": merged_at[i], "source": "tidy", "ts": now})
-        elif i not in gone:
-            new_rows.append(f)
-    new = [r["text"] for r in new_rows]
+
+    def merged(ids: list[int], t: str) -> dict:
+        # 21.12 nb#7: слитый факт наследует источник (pin > «хозяин сказал»), срок годности и теги — не выпадает из ядра
+        grp = [clean[i] for i in ids]
+        src = next((s for s in ("pin", "хозяин сказал") if any(g.get("source") == s for g in grp)), "tidy")
+        r = {"text": t, "source": src, "ts": now, "by": "tidy"}
+        if all(g.get("until") for g in grp):
+            r["until"] = max(str(g["until"]) for g in grp)
+        tags = [x for g in grp for x in (g.get("tags") or [])]
+        if tags:
+            r["tags"] = list(dict.fromkeys(tags))[:3]
+        return r
+    new = [clean[i]["text"] for i in range(n) if i not in gone] + [t for _, t in merges]
     if dry:
         return (f"Было {len(items)}, станет {len(new)} ({model}). Удалить: "
                 + "; ".join(clean[i]["text"][:60] for i in sorted(drop)[:8])
                 + " | Слить: " + "; ".join(t[:60] for _, t in merges[:8]))
+    # 21.12 nb#6: мозг думал до 3 мин — применяем план к СВЕЖЕМУ файлу под замком (факты, записанные за это время, остаются)
+    unsafe = {f["text"] for f in items if not brain.safe_fact(f["text"])}
+    gone_t = {clean[i]["text"] for i in gone} | unsafe
+    first = {clean[ids[0]]["text"]: merged(ids, t) for ids, t in merges}
+    in_grp = {clean[i]["text"]: clean[ids[0]]["text"] for ids, _ in merges for i in ids}
     stamp = dt.datetime.now().strftime("%F-%H%M")
-    shutil.copy2(brain.FACTS, ROOT / "cache" / f"facts-backup-{stamp}.jsonl")
-    rows = new_rows + dead
-    tmp = brain.FACTS.with_suffix(".tmp")
-    tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
-    tmp.replace(brain.FACTS)
+    with brain.facts_lock():
+        cur = brain._load_all()
+        rows, done = [], set()
+        for f in cur:
+            t = f.get("text")
+            if t not in gone_t:
+                rows.append(f)
+                continue
+            k = in_grp.get(t)
+            if k is not None and k not in done:   # слитый факт — на место первого живого из группы
+                done.add(k)
+                rows.append(first[k])
+        if brain.FACTS.exists():
+            shutil.copy2(brain.FACTS, ROOT / "cache" / f"facts-backup-{stamp}.jsonl")
+        tmp = brain.FACTS.with_suffix(".tmp")
+        tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+        tmp.replace(brain.FACTS)
     # поисковая память (docs kind='fact'): убрать ушедшие, добавить новые
     keep = {r["text"] for r in rows}
     con = brain._db()
@@ -85,7 +108,7 @@ def tidy(dry: bool = False, jobs: bool = True) -> str:
                 con.execute("DELETE FROM docs WHERE id=?", (i,))
     con.close()
     for r in rows:
-        if r.get("source") == "tidy":
+        if r.get("by") == "tidy":
             brain.add("fact", "tidy", "факт о хозяине", r["text"])
     return f"Навёл порядок в памяти: было {len(items)} фактов, стало {len(rows)}. Копия: cache/facts-backup-{stamp}.jsonl"
 
@@ -225,12 +248,16 @@ def autotag(limit: int = 60) -> int:
         tags = json.loads(m.group(0)) if m else {}
     except ValueError:
         return 0
+    got = {todo[int(k)][1]["text"]: [str(x)[:20] for x in v[:3]] for k, v in tags.items()
+           if str(k).isdigit() and int(k) < len(todo) and isinstance(v, list)}
     n = 0
-    for k, v in tags.items():
-        if str(k).isdigit() and int(k) < len(todo) and isinstance(v, list):
-            items[todo[int(k)][0]]["tags"] = [str(x)[:20] for x in v[:3]]
-            n += 1
-    brain._save_all(items)
+    with brain.facts_lock():   # 21.12 r3: мозг думал до 2 мин — пишем в свежий файл, а не в старый снимок (затирал новые факты)
+        items = brain._load_all()
+        for f in items:
+            if f.get("text") in got and not f.get("tags"):
+                f["tags"] = got[f["text"]]
+                n += 1
+        brain._save_all(items)
     return n
 
 

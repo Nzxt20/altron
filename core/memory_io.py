@@ -26,15 +26,17 @@ SNAP = ROOT / "cache" / "memory-snapshots"
 ICLOUD = Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs" / "Altron-memory"
 FILES = ["owner/facts.jsonl", "owner/owner.md", "owner/suppressed.jsonl", "goals.json", "standing.json", "lists.json",
          "entities.json", "chat_lessons.txt", "HEARTBEAT.md"]
-EXPORT = re.compile(r"^(экспортируй|выгрузи|сохрани)\s+(мою\s+|свою\s+|всю\s+)?память", re.I)
-IMPORT = re.compile(r"^(импортируй|загрузи|подтяни)\s+(мою\s+)?память\s+из\s+(?P<p>.+)$", re.I)
+# 21.12 hunt-f HF17: «сохрани память о нашей встрече» — просьба запомнить, а не выгрузка всей памяти в файл
+EXPORT = re.compile(r"^(экспортируй|выгрузи|сохрани)\s+(мою\s+|свою\s+|всю\s+)?память(?:\s+альтрона)?"
+                    r"(?:\s+(?:в\s+(?:файл|json|md|markdown|отч[её]т|reports)|наружу|целиком|полностью))?$", re.I)
+IMPORT = re.compile(r"^(импортируй|загрузи|подтяни)\s+(мою\s+)?память\s+из\s+(?:файла\s+)?(?P<p>.+)$", re.I)
 AGENTS_IMPORT = re.compile(r"^импортируй настройки (?:из|от)\s+(?P<a>claude|openclaw|cursor|chatgpt|codex)(?:\s+(?P<p>[~/].+))?$", re.I)
 CONFIRM = re.compile(r"^(подтверди|да,? импортируй|отмени) импорт$", re.I)
 CONTINUE = re.compile(r"^(продолжи разговор|продолжим) (с другого мака|с другого устройства|из облака)$", re.I)
 PEND = ROOT / "cache" / "memory_import_pending.json"
 AGENT_PATHS = {"claude": ["~/.claude/CLAUDE.md", "~/.claude/projects/*/memory/*.md"], "openclaw": ["~/.openclaw/*.md", "~/.openclaw/memory/*.md"],
                "cursor": ["~/.cursor/rules/*.md", "~/.cursorrules"], "codex": ["~/.codex/AGENTS.md", "~/.codex/*.md"], "chatgpt": []}
-PULL = re.compile(r"^(подтяни|синхронизируй|забери)\s+(мою\s+)?память\s+(из облака|с другого мака|из icloud)", re.I)
+PULL = re.compile(r"^(подтяни|синхронизируй|забери|загрузи|импортируй)\s+(мою\s+)?память\s+(из облака|с другого мака|из icloud)", re.I)
 
 
 def _cfg() -> dict:
@@ -177,6 +179,25 @@ def import_agent(name: str, path: str | None = None) -> str:
     return f"Из {name}: правил {len(rules[:15])} → в уроки. " + preview(str(out))
 
 
+def _cur_keys(brain) -> set:
+    """21.12 hunt-f HF1: однозначные ключи (город, имя, работа…) живых фактов — импорт/облако их не перебивают."""
+    return {k for k in (brain.unique_key(x.get("text") or "") for x in brain.facts()) if k}
+
+
+def _may_add(brain, f, cur: set) -> bool:
+    """Факт из старого экспорта/другого Мака: забытое не возвращаем (даже с source «хозяин сказал»),
+    текущий город/имя старым не заменяем."""
+    t = f.get("text") if isinstance(f, dict) else None
+    if not isinstance(t, str) or not t.strip() or not brain.alive(f) or brain.is_suppressed(t):
+        return False
+    k = brain.unique_key(t)
+    if k and k in cur:
+        return False
+    if k:
+        cur.add(k)
+    return True
+
+
 def import_file(path: str) -> str:
     import brain
     p = Path(path.strip().strip("«»\"'")).expanduser()
@@ -188,7 +209,8 @@ def import_file(path: str) -> str:
     except ValueError:
         data = None
     if isinstance(data, dict) and "facts" in data:   # свой экспорт
-        n = sum(1 for f in data["facts"] if brain.alive(f) and brain.add_fact(f["text"], source=f.get("source", "импорт")))
+        cur = _cur_keys(brain)
+        n = sum(1 for f in data["facts"] if _may_add(brain, f, cur) and brain.add_fact(f["text"], source=f.get("source", "импорт")))
         return f"Импортировал {n} фактов из экспорта Альтрона."
     lines = _chatgpt_lines(data) if data is not None else []
     if lines:
@@ -234,6 +256,7 @@ def pull() -> str:
     if not ICLOUD.exists():
         return "В iCloud нет папки Altron-memory. Включите на другом Маке: config.yaml → memory_sync: icloud."
     have = {hashlib.sha1(brain._norm(f["text"]).encode()).hexdigest() for f in brain.facts(all=True)}
+    cur = _cur_keys(brain)
     host = re.sub(r"\W+", "-", os.uname().nodename)[:30]
     n = 0
     for z in ICLOUD.glob("*.zip"):
@@ -245,8 +268,10 @@ def pull() -> str:
             except KeyError:
                 continue
         for f in rows:
+            if not _may_add(brain, f, cur):   # 21.12 hunt-f HF1: забытое и старый город/имя с другого Мака не возвращаем
+                continue
             h = hashlib.sha1(brain._norm(f["text"]).encode()).hexdigest()
-            if h not in have and brain.alive(f) and brain.add_fact(f["text"], source=f"с {z.stem}"):
+            if h not in have and brain.add_fact(f["text"], source=f"с {z.stem}"):
                 have.add(h)
                 n += 1
     return f"Из облака добавил {n} новых фактов."

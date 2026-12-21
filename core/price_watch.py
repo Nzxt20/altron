@@ -101,6 +101,7 @@ def fetch(url: str) -> str | None:
     if r.status_code != 200:
         out(f"{r.status_code}: {url}")
         return None
+    f.parent.mkdir(parents=True, exist_ok=True)   # 21.12 аудит #365: папку кэша удалили — 5 часов ошибок подряд
     f.write_text(r.text, encoding="utf-8")
     return r.text
 
@@ -237,7 +238,9 @@ def report(rows: list[dict], prev: list[dict] | None) -> tuple[Path, str]:
                 new.append(f"- {r['name']} — {money(r['price'])}, {r['shop']} — [ссылка]({r['url']})")
     table = [f"| {k} | {money(r['price'])} | {r['shop']} |" for k, r in sorted(cur.items())]
     md = [f"# Цены на смартфоны — {now:%d.%m.%Y %H:%M}", "",
-          f"Магазины: {', '.join(CFG['shops'])}. Всего телефонов в выборке: {len(rows)}.", ""]
+          f"Магазины: {', '.join(CFG['shops'])}. Всего телефонов в выборке: {len(rows)}"
+          # 21.12 аудит #384: нераспознанные раньше молча выпадали из «лучших цен»
+          f", из них не в списке слежения (config/price_watch.yaml → watch): {sum(1 for r in rows if not r.get('model'))}.", ""]
     if prev is None:
         md += ["_Первый замер — сравнивать пока не с чем, изменения появятся со следующего раза._", ""]
     md += ["## 📉 Подешевело", *(down or ["- нет"]), "", "## 📈 Подорожало", *(up or ["- нет"]), "",
@@ -257,9 +260,17 @@ def run_once() -> str:
         return "Цены не собрались (сайты не ответили)."
     snaps = snapshots()
     prev = json.loads(snaps[-1].read_text(encoding="utf-8")) if snaps else None
+    # 21.12 аудит #366: магазин не ответил (0 телефонов) — берём его прошлые цены, иначе ложные «новинки»/«подорожало»
+    silent = sorted(set(CFG["shops"]) - {r["shop"] for r in rows})
+    if prev and silent:
+        rows = rows + [{**r, "stale": True} for r in prev if r.get("shop") in silent]
+    HIST.mkdir(parents=True, exist_ok=True)
     (HIST / f"{dt.datetime.now():%Y-%m-%d_%H%M}.json").write_text(
         json.dumps(rows, ensure_ascii=False), encoding="utf-8")
     path, brief = report(rows, prev)
+    if silent:
+        brief += f" Не ответили: {', '.join(silent)} — взяты прошлые цены."
+        (REPORTS / f"prices-{dt.datetime.now():%Y-%m-%d}.brief.txt").write_text(brief, encoding="utf-8")
     out(f"{brief} → {path.relative_to(ROOT)}")
     return brief
 
@@ -267,27 +278,45 @@ def run_once() -> str:
 def morning_brief() -> str:
     """Для утренней сводки: последняя короткая строка о ценах (или пусто)."""
     files = sorted(REPORTS.glob("prices-*.brief.txt"))
-    return files[-1].read_text(encoding="utf-8") if files else ""
+    text = files[-1].read_text(encoding="utf-8") if files else ""
+    snaps = snapshots()   # 21.12 аудит #368: простой сутками был не виден — старую сводку честно помечаем
+    if text and snaps:
+        h = (time.time() - snaps[-1].stat().st_mtime) / 3600
+        if h > 2 * CFG["every_hours"] + 1:
+            text = f"(Цены не обновлялись {__import__('ru_plural').pl(round(h), 'час', 'часа', 'часов')}.) " + text
+    return text
 
 
 def daemon() -> None:
-    if PID.exists():
-        try:
-            os.kill(int(PID.read_text()), 0)
-            sys.exit("price_watch уже работает")
-        except (ProcessLookupError, ValueError):
-            pass
+    import bg_health   # 21.12 аудит #377: PID чужого процесса после перезагрузки не мешает старту
+    if bg_health.pid_alive(PID, "price_watch.py"):
+        sys.exit("price_watch уже работает")
     PID.write_text(str(os.getpid()))
     out(f"price_watch: старт, каждые {CFG['every_hours']} ч")
+    fails = 0
+    import supervisor   # 21.12 audit #305: метка «я жив» для сторожа
     while True:
+        supervisor.beat("price_watch")
         snaps = snapshots()
         last = snaps[-1].stat().st_mtime if snaps else 0
         if time.time() - last >= CFG["every_hours"] * 3600:
             try:
                 run_once()
+                fails = 0
             except Exception as e:  # noqa: BLE001
-                out(f"ошибка: {e}")
+                fails += 1
+                out(f"ошибка: {type(e).__name__}: {e}")
+                if fails == 3:   # 21.12 аудит #365: раньше молча падал 5 часов подряд
+                    alert(f"Слежение за ценами: 3 ошибки подряд — {str(e)[:120]}")
         time.sleep(900)
+
+
+def alert(text: str) -> None:
+    try:
+        import alerts
+        alerts.deliver(text, "цены", priority=3)
+    except Exception as e:  # noqa: BLE001
+        out(f"уведомление не ушло: {e}")
 
 
 if __name__ == "__main__":

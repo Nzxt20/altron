@@ -32,10 +32,12 @@
   const orig = window.ask;
   if (typeof orig === 'function') window.ask = async function (text) {
     const m = $('xm').value, nm = $('xn').value.trim(); let t = text;
-    if (m !== 's' && nm && !/^(очисти|почисти)/i.test(text)) t = (m === 'n' ? 'по заметке «' : 'по коллекции «') + nm + '»: ' + text;
+    if (m !== 's' && nm && !/^(очисти|почисти)/i.test(text) && !/^по (заметке|коллекции) «/i.test(text)) t = (m === 'n' ? 'по заметке «' : 'по коллекции «') + nm + '»: ' + text;
     const n0 = log.querySelectorAll('.a').length; const r = await orig(t);
     const last = [...log.querySelectorAll('.a')].pop();
-    if (last && log.querySelectorAll('.a').length > n0 && /```altron/.test(last.textContent) && window.AltronCards) { window.AltronCards.onSay = s => window.ask(s); last.textContent = window.AltronCards.mount(last, last.textContent); }
+    if (last && log.querySelectorAll('.a').length > n0 && /```altron/.test(last.textContent) && window.AltronCards) { window.AltronCards.onSay = s => window.ask(s);   // nb #133: сначала текст, потом карточки (mount+textContent стирал карточки)
+      const mdl = last.querySelector('.mdl'); if (mdl) mdl.remove(); const cr = window.AltronCards.extract(last.textContent);
+      last.textContent = cr.text; cr.specs.forEach(sp => last.appendChild(window.AltronCards.render(sp))); if (mdl) last.append(mdl); }
     return r;
   };
 })();

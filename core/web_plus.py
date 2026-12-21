@@ -259,12 +259,15 @@ def check_all(notify: bool = True) -> str:
     if DRY:
         return "DRY"
     res = []
+    failed = 0      # 21.12 nb110: неоткрывшиеся страницы — не «без изменений»
     for url, w in list(d.items()):
         try:
             new = _wnorm(page_text(fetch_html(url), markdown=False))
         except Exception:  # noqa: BLE001
+            failed += 1
             continue
         if not new:
+            failed += 1
             continue
         w["checked"] = dt.datetime.now().isoformat(timespec="minutes")
         h = hashlib.md5(new.encode()).hexdigest()
@@ -279,7 +282,10 @@ def check_all(notify: bool = True) -> str:
             if notify:
                 _notify(msg)
     _wsave(d)
-    return "\n\n".join(res) if res else "Отслеживаемые страницы без изменений."
+    if failed and failed >= len(d):
+        return "Отслеживаемые страницы сейчас не открываются — проверить не смог."
+    tail = f"\n\nНе открылось страниц: {failed} из {len(d)}." if failed else ""
+    return ("\n\n".join(res) if res else "Отслеживаемые страницы без изменений.") + tail
 
 
 # ---------------------------------------------------------------- Википедия
@@ -427,6 +433,12 @@ def portfolio_value() -> str:
     return ("Портфель: " + "; ".join(lines) + f". Итого {total:,.0f} долларов.").replace(",", " ")
 
 
+STOCK_NAME = {"apple": "AAPL", "эппл": "AAPL", "эпл": "AAPL", "tesla": "TSLA", "тесла": "TSLA", "теслы": "TSLA", "google": "GOOGL",
+              "гугл": "GOOGL", "гугла": "GOOGL", "alphabet": "GOOGL", "microsoft": "MSFT", "майкрософт": "MSFT", "nvidia": "NVDA",
+              "нвидиа": "NVDA", "нвидия": "NVDA", "amazon": "AMZN", "амазон": "AMZN", "амазона": "AMZN", "meta": "META",
+              "netflix": "NFLX", "нетфликс": "NFLX", "intel": "INTC", "amd": "AMD", "samsung": "005930.KS"}
+
+
 def portfolio_set(k: str, qty: float) -> str:
     f = _mem("finance", "portfolio.json")
     pf = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
@@ -458,22 +470,42 @@ def safe_eval(expr: str) -> float:
 
 
 SCALE = {"миллиард": 10 ** 9, "млрд": 10 ** 9, "миллион": 10 ** 6, "млн": 10 ** 6, "тысяч": 1000, "тыс": 1000, "к": 1000}
-WORDS = {"ноль": 0, "один": 1, "одну": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6, "семь": 7, "восемь": 8,
-         "девять": 9, "десять": 10, "двадцать": 20, "тридцать": 30, "сорок": 40, "пятьдесят": 50, "шестьдесят": 60,
-         "семьдесят": 70, "восемьдесят": 80, "девяносто": 90, "сто": 100, "двести": 200, "триста": 300, "пятьсот": 500}
+WORDS = {"ноль": 0, "один": 1, "одну": 1, "одна": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6, "семь": 7,
+         "восемь": 8, "девять": 9, "десять": 10, "одиннадцать": 11, "двенадцать": 12, "тринадцать": 13, "четырнадцать": 14,
+         "пятнадцать": 15, "шестнадцать": 16, "семнадцать": 17, "восемнадцать": 18, "девятнадцать": 19,
+         "двадцать": 20, "тридцать": 30, "сорок": 40, "пятьдесят": 50, "шестьдесят": 60,
+         "семьдесят": 70, "восемьдесят": 80, "девяносто": 90, "сто": 100, "двести": 200, "триста": 300, "четыреста": 400,
+         "пятьсот": 500, "шестьсот": 600, "семьсот": 700, "восемьсот": 800, "девятьсот": 900}
 
 
 def _words_to_digits(s: str) -> str:
+    """«сто двадцать пять» → 125 (20.12: раньше «сто двадцать» давало «100 20» → 10020), «восемь,» → «8,»."""
     toks, out, i = s.split(), [], 0
+
+    def val(tok: str):
+        w = tok.rstrip(".,!?;:")
+        return (WORDS[w], tok[len(w):]) if w in WORDS else None
+
     while i < len(toks):
-        w = toks[i]
-        if w in WORDS and WORDS[w] >= 20 and i + 1 < len(toks) and toks[i + 1] in WORDS and WORDS[toks[i + 1]] < 10:
-            out.append(str(WORDS[w] + WORDS[toks[i + 1]]))
-            i += 2
+        v = val(toks[i])
+        if not v:
+            out.append(toks[i])
+            i += 1
             continue
-        out.append(str(WORDS[w]) if w in WORDS else w)
+        num, tail = v
         i += 1
-    return " ".join(out)
+        while not tail and i < len(toks):      # сотни → десятки → единицы, пока разряд убывает
+            nx = val(toks[i])
+            last = num % 100 if num % 100 else num
+            if not nx or nx[0] == 0 or not ((last >= 100 and nx[0] < 100) or (20 <= last < 100 and last % 10 == 0 and nx[0] < 10)):
+                break
+            num += nx[0]
+            tail = nx[1]
+            i += 1
+        out.append(str(num) + tail)
+    # 21.12 r3: «полтора миллиона» → 1 000 000, «три с половиной миллиона» → 3
+    res = re.sub(r"\bполтор[аы]\b", "1.5", " ".join(out))
+    return re.sub(r"(\d+)\s+с\s+половин\w*", r"\1.5", res)
 
 
 def parse_amount(s: str) -> float | None:
@@ -498,8 +530,43 @@ def _fmt(x: float) -> str:
     return f"{x:,.4f}".rstrip("0").rstrip(".").replace(",", " ")
 
 
+CALC_FAIL = ("Не смог посчитать.", "Не понял выражение.")
+_CCY = re.compile(r"(доллар|бакс|евро|рубл|\$|€|₽|\b(usd|eur|rub)\b).{0,40}\b(в|на)\s+сум|\bсум\w*\s+(в|на)\s+(доллар|евро|рубл)"
+                  r"|(доллар|бакс|евро|рубл|dollar|\$)\w*.{0,25}\b(сколько|necha|qancha)\s+(в\s+)?(сум|so'?m)", re.I)   # 21.12 аудит #78
+
+
 def calc_text(text: str) -> str:
+    """20.12: «семь умножить на восемь, ответь одним коротким предложением» → хвост ломал счёт («Не смог посчитать»).
+    Сначала вся фраза; не вышло — по частям до запятой / «и скажи…», первая посчитанная часть — ответ."""
+    if _CCY.search(text):            # 21.12: «сто долларов в сумах» — это курс валют, а не пример (отвечал «100»)
+        try:
+            import life
+            low = re.sub(r"(?<![\d\s])\s*\b(миллион\w*|тысяч\w*)", r" 1 \1", " " + _words_to_digits(re.sub(r"бакс\w*", "долларов", text.lower())))
+            low = re.sub(r"(?<=\d)\s+1\s+(?=миллион|тысяч)", " ", low)
+            c = life._convert(low)
+            if c:                      # вслух: «долларов», а не «USD»
+                for code, w in (("USD", "долларов"), ("EUR", "евро"), ("RUB", "рублей")):
+                    c = c.replace(f" {code}", f" {w}")
+                c = c.replace(": 1 долларов", ": 1 доллар").replace(": 1 рублей", ": 1 рубль")
+                return c
+        except Exception:  # noqa: BLE001
+            pass
+    r = _calc_one(text)
+    if r not in CALC_FAIL:
+        return r
+    for part in re.split(r"[,;!?]\s+|\.\s+(?=\D)|\s+(?:и\s+)?(?:ответь|скажи|только|коротко|одним|кратко)\b", text.strip()):
+        if part and part != text and re.search(r"\d|[а-яё]{3}", part, re.I):
+            r2 = _calc_one(part)
+            if r2 not in CALC_FAIL:
+                return r2
+    return r
+
+
+_CALC_OK = set("сколько будет будут посчитай посчитать подсчитай вычисли реши реши-ка решить равно равен равна чему это а ну и альтрон пожалуйста скажи получится выйдет ответь одним одно коротко кратко только число числом итого мне быстро ка e".split())
+
+def _calc_one(text: str) -> str:
     s = _words_to_digits(text.lower().replace(",", "."))
+    s = re.sub(r"(\d+)\s*/\s*(\d+)\s+от\s+", r"\1/\2*", s)   # 21.12 opt №84: «3/4 от 100» → 3/4*100
     m = re.search(r"(\d+(?:\.\d+)?)\s*(?:%|процент\w*)\s*от\s*(.+)", s)
     if m:
         base = parse_amount(m.group(2).replace(".", ","))
@@ -508,10 +575,29 @@ def calc_text(text: str) -> str:
         return _fmt(float(m.group(1)) / 100 * base)
     s = re.sub(r"(\d+(?:\.\d+)?)\s*(миллиард\w*|млрд|миллион\w*|млн|тысяч\w*)",
                lambda x: f"({x.group(1)}*{next(v for k, v in SCALE.items() if x.group(2).startswith(k))})", s)
+    # 21.12 r3-bugs: «2 в десятой» → «2» (слово выкидывалось). Порядковые и «в 10 степени» → **N
+    # 21.12 opt: «в шестнадцатой» ловилось как «шест…» → 2**6 («2 в 16-й минус 36» = «28» вместо 65 500), «пятнадцатой» → 5,
+    # «семнадцатой» выпадало вовсе. Теперь длинные основы первыми; «степень», которую не поняли, — не считаем (ответит мозг).
+    _ord = {"одиннадцат": 11, "двенадцат": 12, "тринадцат": 13, "четырнадцат": 14, "пятнадцат": 15, "шестнадцат": 16,
+            "семнадцат": 17, "восемнадцат": 18, "девятнадцат": 19, "двадцат": 20, "тридцат": 30, "сорок": 40, "пятидесят": 50,
+            "сот": 100, "втор": 2, "трет": 3, "четв": 4, "пят": 5, "шест": 6, "седьм": 7, "восьм": 8, "девят": 9, "десят": 10}
+    _ord_rx = "|".join(sorted(_ord, key=len, reverse=True))
+    s = re.sub(rf"(?<=\d)\s+во?\s+({_ord_rx})\w*(\s+степен\w*)?", lambda x: "**" + str(_ord[x.group(1)]), s)
+    s = re.sub(r"(?<=\d)\s+во?\s+(\d+)(?:-?[йоу]\w*)?\s+степен\w*", r"**\1", s)
+    if re.search(r"\bво?\s+(?!степен)[а-яё]+\s+степен", s):   # «в <непонятом порядковом> степени»
+        return "Не понял выражение."
+    # 21.12 r3: «корень из 144» → 144 (слово выкидывалось)
+    s = re.sub(r"(?:кубическ\w*\s+корень|корень\s+кубическ\w*)\s+(?:из\s+)?(\d+(?:\.\d+)?)", r"(\1)**(1/3)", s)
+    s = re.sub(r"(?:квадратн\w*\s+)?корень\s+(?:квадратн\w*\s+)?(?:из\s+)?(\d+(?:\.\d+)?)", r"(\1)**0.5", s)
     for a, b in (("умножить на", "*"), ("умножь на", "*"), ("разделить на", "/"), ("поделить на", "/"), ("делить на", "/"),
                  ("плюс", "+"), ("минус", "-"), ("в степени", "**"), ("в квадрате", "**2"), ("в кубе", "**3"),
                  (" на ", "*"), (" х ", "*"), (" x ", "*"), ("×", "*"), ("÷", "/"), ("^", "**")):
         s = s.replace(a, b)
+    # 21.12 opt №84: буквы раньше просто вырезались и цифры склеивались («у пети 5 яблок он отдал 2» → «52»,
+    # «3 кг мяса» → «3», «2 часа 30 минут плюс 45» → «275»). Осталось слово, кроме служебных, — это не пример: ответит мозг.
+    left = [w for w in re.findall(r"[а-яёa-z]+", s) if w not in _CALC_OK]
+    if left or re.search(r"\d\s*:\s*\d", text):   # «12:30» — время, а не 1230
+        return "Не понял выражение."
     s = re.sub(r"[^\d+\-*/().\s]", " ", s)
     s = re.sub(r"\s+", "", s)
     if not re.search(r"\d", s):
@@ -541,10 +627,40 @@ UNIT_ALIAS = [("миль", "миля"), ("мил", "миля"), ("километ
 
 def _unit(w: str) -> str | None:
     w = w.lower().strip(".")
-    for k, v in UNIT_ALIAS:
+    for k, v in sorted(UNIT_ALIAS + [("дня", "день"), ("дней", "день"), ("день", "день"), ("дни", "день")], key=lambda kv: -len(kv[0])):   # 21.12 nb104: «миллиметр» раньше «мил»
         if w == k or (len(k) > 2 and w.startswith(k)):
             return v
     return None
+
+
+UNIT_FORMS = {"мм": ("миллиметр", "миллиметра", "миллиметров"), "см": ("сантиметр", "сантиметра", "сантиметров"), "м": ("метр", "метра", "метров"),
+              "км": ("километр", "километра", "километров"), "дюйм": ("дюйм", "дюйма", "дюймов"), "фут": ("фут", "фута", "футов"),
+              "ярд": ("ярд", "ярда", "ярдов"), "миля": ("миля", "мили", "миль"), "г": ("грамм", "грамма", "граммов"),
+              "кг": ("килограмм", "килограмма", "килограммов"), "т": ("тонна", "тонны", "тонн"), "унция": ("унция", "унции", "унций"),
+              "фунт": ("фунт", "фунта", "фунтов"), "пуд": ("пуд", "пуда", "пудов"), "мл": ("миллилитр", "миллилитра", "миллилитров"),
+              "л": ("литр", "литра", "литров"), "галлон": ("галлон", "галлона", "галлонов"), "пинта": ("пинта", "пинты", "пинт"),
+              "стакан": ("стакан", "стакана", "стаканов"), "ложка": ("ложка", "ложки", "ложек"), "га": ("гектар", "гектара", "гектаров"),
+              "сотка": ("сотка", "сотки", "соток"), "акр": ("акр", "акра", "акров"), "сек": ("секунда", "секунды", "секунд"),
+              "мин": ("минута", "минуты", "минут"), "час": ("час", "часа", "часов"), "сутки": ("сутки", "суток", "суток"),
+              "день": ("день", "дня", "дней"), "неделя": ("неделя", "недели", "недель")}
+
+
+def _unum(x: float) -> str:
+    """21.12 nb104: число для ответа — запятая, 2 знака (мелкие — 3 значащие), пробел в тысячах."""
+    if abs(x - round(x)) < 1e-9:
+        return f"{round(x):,}".replace(",", " ")
+    s = f"{x:,.2f}" if abs(x) >= 0.995 else f"{x:.3g}" if abs(x) >= 1e-4 else f"{x:.10f}"
+    if "e" not in s and "." in s:
+        s = s.rstrip("0").rstrip(".")
+    return s.replace(",", " ").replace(".", ",")
+
+
+def _uword(x: float, unit: str, said: str) -> str:
+    f = UNIT_FORMS.get(unit)
+    if not f:
+        return said
+    import ru_plural
+    return f[1] if abs(x - round(x)) >= 1e-9 else ru_plural.word(round(x), *f)   # дробь — «6,21 мили»
 
 
 def convert_units(amount: float, a: str, b: str) -> str:
@@ -555,13 +671,14 @@ def convert_units(amount: float, a: str, b: str) -> str:
     if ta and tb:
         c = amount if ta == "C" else (amount - 32) * 5 / 9 if ta == "F" else amount - 273.15
         r = c if tb == "C" else c * 9 / 5 + 32 if tb == "F" else c + 273.15
-        return f"{_fmt(amount)} {ta} = {_fmt(round(r, 2))} {tb}"
+        return f"{_unum(amount)} {ta} = {_unum(round(r, 2))} {tb}"
     ua, ub = _unit(a), _unit(b)
     if not ua or not ub:
         return ""
     for d in UNITS.values():
         if ua in d and ub in d:
-            return f"{_fmt(amount)} {a} = {_fmt(round(amount * d[ua] / d[ub], 4))} {b}"
+            r = amount * d[ua] / d[ub]
+            return f"{_unum(amount)} {a} = {_unum(r)} {_uword(float(_unum(r).replace(' ', '').replace(',', '.')), ub, b)}"
     return "Эти единицы нельзя перевести друг в друга."
 
 
@@ -613,8 +730,13 @@ def expense_add(amount: float, note: str, category: str = "", date: dt.date | No
     cat = category or categorize(note)
     if DRY:
         return f"Записал: {_fmt(amount)} сум, {cat} (тест)."
-    with _efile().open("a", newline="", encoding="utf-8") as fh:
-        csv.writer(fh).writerow([(date or dt.date.today()).isoformat(), int(amount) if amount == int(amount) else amount, cat, note.strip()[:100]])
+    # 21.12 nb #86: один источник трат — memory/finance.json (life._finance: валюта, бюджеты, «расходы за неделю»);
+    # expenses.csv больше не пишем, только читаем старые записи в expense_report
+    import life
+    f = life._load("finance.json", {"spend": [], "budgets": {}, "saving": None})
+    ts = dt.datetime.combine(date, dt.time(12)).timestamp() if date else dt.datetime.now().timestamp()
+    f.setdefault("spend", []).append({"ts": ts, "amount": amount, "cat": cat, "text": note.strip()[:80]})
+    life._save("finance.json", f)
     return f"Записал: {_fmt(amount)} сум, {cat}."
 
 
@@ -642,6 +764,16 @@ def expense_report(period: str = "неделя") -> str:
                 by[r["category"]] = by.get(r["category"], 0) + v
         except (ValueError, KeyError):
             pass
+    try:   # 21.12 nb #86: основное хранилище — finance.json (туда пишет life._finance и expense_add)
+        import life
+        for x in life._load("finance.json", {}).get("spend", []):
+            d = dt.date.fromtimestamp(float(x["ts"]))
+            if d >= since and (not one_day or d == since):
+                v = float(x["amount"])
+                tot += v
+                by[x["cat"]] = by.get(x["cat"], 0) + v
+    except Exception:  # noqa: BLE001
+        pass
     if not tot:
         return f"Трат {name} не записано."
     top = ", ".join(f"{c} {_fmt(v)}" for c, v in sorted(by.items(), key=lambda x: -x[1])[:5])
@@ -699,6 +831,24 @@ def travel_eta(dest: str, mode: str = "d") -> str:
 
 
 def shop_list(action: str = "show", item: str = "") -> str:
+    """21.12 r3-memory: один список покупок — lists.py («покупки» в memory/lists.json). Раньше здесь был второй
+    (finance/shopping.json): «добавь хлеб в список покупок» писал в один, «что мне купить» читал другой — «пуст»."""
+    try:
+        import lists
+        item = item.strip(" .!?")
+        if action == "add" and item:
+            return lists.command(f"добавь {item} в список покупок") or f"Добавил в список покупок: {item}."
+        if action == "remove" and item:
+            return lists.command(f"вычеркни {item} из списка покупок") or "Такого в списке нет."
+        if action == "clear":
+            return lists.command("очисти список покупок") or "Список покупок очищен."
+        old = _mem("finance", "shopping.json")   # старые пункты второго списка — показываем, не теряем
+        legacy = json.loads(old.read_text(encoding="utf-8")) if old.exists() else []
+        cur = [i["text"] for i in lists.load().get("покупки", []) if not i.get("done")]
+        L = cur + [x for x in legacy if x.lower() not in {c.lower() for c in cur}]
+        return ("В списке покупок: " + ", ".join(L) + ".") if L else "Список покупок пуст."
+    except Exception:  # noqa: BLE001 — старый путь
+        pass
     f = _mem("finance", "shopping.json")
     L = json.loads(f.read_text(encoding="utf-8")) if f.exists() else []
     item = item.strip(" .!?")
@@ -803,11 +953,23 @@ def digest() -> str:
 # ---------------------------------------------------------------- голос
 URL = r"(https?://\S+)"
 _SPORT_HINT = re.compile(r"барселон|реал\b|манчестер|ливерпул|челси|арсенал|бавари|ювентус|милан|псж|пахтакор|бунёдкор|зенит|спартак|barcelona|real madrid")
+CITY_TZ = {"токио": "Asia/Tokyo", "москв": "Europe/Moscow", "ташкент": "Asia/Tashkent", "самарканд": "Asia/Samarkand",
+           "лондон": "Europe/London", "нью-йорк": "America/New_York", "нью йорк": "America/New_York", "дуба": "Asia/Dubai",
+           "пекин": "Asia/Shanghai", "шанха": "Asia/Shanghai", "кита": "Asia/Shanghai", "сеул": "Asia/Seoul",
+           "стамбул": "Europe/Istanbul", "париж": "Europe/Paris", "берлин": "Europe/Berlin", "лос-анджелес": "America/Los_Angeles",
+           "алмат": "Asia/Almaty", "дели": "Asia/Kolkata", "сингапур": "Asia/Singapore", "сидне": "Australia/Sydney",
+           "мадрид": "Europe/Madrid", "рим": "Europe/Rome", "бишкек": "Asia/Bishkek", "душанбе": "Asia/Dushanbe",
+           "баку": "Asia/Baku", "киев": "Europe/Kyiv", "япони": "Asia/Tokyo", "коре": "Asia/Seoul", "герман": "Europe/Berlin"}
 _RX = [
+    # 20.12: время и дата — сразу с часов Мака, без мозга и сети (живой замер: «который час» → 8,5 с при плохой сети)
+    ("clock", re.compile(r"^(?:а\s+|скажи\s+)?(который (?:сейчас )?час|сколько (?:сейчас )?(?:времени|время)|время сколько|"
+                         r"какое (?:сегодня |сейчас )?число|какая (?:сегодня )?дата|какой (?:сегодня |сейчас )?день(?: недели)?)$")),
+    ("clock_city", re.compile(r"^(?:а\s+|скажи\s+)?(?:который (?:сейчас )?час|сколько (?:сейчас )?(?:времени|время)|какое (?:сейчас )?время)"
+                              r"\s+(?:сейчас\s+)?(?:в|во)\s+([а-яё -]{3,30})$")),
     ("read", re.compile(r"^(?:прочитай|прочти|разбери|перескажи)\s+(?:мне\s+)?(?:эту\s+)?(?:страниц\w*|ссылк\w*|сайт)\s+" + URL)),
     ("watch", re.compile(r"^(?:следи|наблюдай|отслеживай)\s+за\s+(?:страниц\w*|сайтом|ссылкой)\s+" + URL)),
     ("unwatch", re.compile(r"^(?:перестань|прекрати)\s+(?:следить|отслеживать)\s+за\s+(?:страниц\w*\s+|сайтом\s+)?" + URL)),
-    ("check", re.compile(r"что нового на (?:отслеживаем|страниц|сайт)|проверь отслеживаем\w+|что изменилось на страниц")),
+    ("check", re.compile(r"^(?:что нового на (?:(?:отслеживаем\w+|мо\w+)\s+)?(?:страницах|сайтах)|проверь отслеживаем\w+(?:\s+(?:страницы|сайты))?|что изменилось на (?:(?:отслеживаем\w+|мо\w+)\s+)?страницах)$")),   # 21.12 nb110: только команда целиком
     ("wlist", re.compile(r"за чем (?:ты )?следишь|какие страницы отслеживаешь|список отслеживаем")),
     ("wiki", re.compile(r"^(?:что|кто)\s+(?:в|на)\s+википеди\w+\s+(?:про|о|об)\s+(.+)|^(?:найди|поищи)\s+в\s+википеди\w+\s+(.+)|^википеди\w+[:,]?\s+(.+)")),
     ("rate", re.compile(r"^(?:какой\s+)?курс\s+(?:валют|доллар\w*|евро|рубл\w*|юан\w*|тенге|фунт\w*|лир\w*)|^сколько (?:сейчас )?стоит (?:один )?(?:доллар|евро)")),
@@ -816,18 +978,21 @@ _RX = [
     ("conv_money", re.compile(r"(?:переведи|конвертируй)\s+(.+?)\s+(доллар\w*|евро|рубл\w*|юан\w*|тенге|сум\w*|фунт\w*)\s+(?:в|на)\s+(доллар\w*|евро|рубл\w*|юан\w*|тенге|сум\w*|фунт\w*)\s*$")),
     ("conv", re.compile(r"(?:переведи|конвертируй)\s+(\d+(?:[.,]\d+)?)\s*(\S+)\s+(?:в|на)\s+(\S+)\s*$")),
     ("calc", re.compile(r"^(?:посчитай|вычисли|реши|сколько будет)\s+(.+)")),
-    ("pass", re.compile(r"(?:придумай|сгенерируй|создай|дай)\s+(?:мне\s+)?(?:надёжный |новый |сложный )?пароль|генератор пароля")),
-    ("exp_add", re.compile(r"(?:я\s+)?(?:потратил|заплатил|отдал|израсходовал)\s+(.+?)\s+(?:на|за)\s+(.+)")),
+    # 21.12 nb #87: только просьба ПРИДУМАТЬ пароль; «дай пароль от вайфая» — вопрос о существующем (буфер не трогаем)
+    ("pass", re.compile(r"^(?:(?:придумай|сгенерируй|создай)\s+(?:мне\s+)?(?:(?:надёжный|надежный|новый|сложный|случайный)\s+)?пароль"
+                        r"|дай\s+(?:мне\s+)?(?:надёжный|надежный|новый|сложный|случайный)\s+пароль|генератор пароля)"
+                        r"(?:\s+(?:из|на|длиной|в|для)\s+[^,]{1,40})?$")),
+    ("exp_add", re.compile(r"^(?:я\s+)?(?:потратил|потратила|заплатил|заплатила|отдал|отдала|израсходовал)\s+(.+?)\s+(?:на|за)\s+(.+)")),   # nb #85: якорь
     ("exp_rep", re.compile(r"сколько\s+(?:я\s+)?(?:потратил|трачу|истратил)\s*(?:за\s+|в\s+|на\s+)?(сегодня|вчера|недел\w+|месяц\w*|год\w*)?")),
     ("portfolio", re.compile(r"(?:сколько стоит|что в|покажи|стоимость)\s+(?:мо[ёе]м?\s+)?портфел\w+")),
-    ("pf_set", re.compile(r"в портфеле\s+(\d+(?:[.,]\d+)?)\s+(?:акци\w+\s+|штук\s+)?([a-zA-Z.]+|биткоин\w*|эфир\w*)")),
-    ("tickets", re.compile(r"(?:найди|поищи|посмотри)\s+(?:мне\s+)?(?:авиа)?(?:билет\w*|рейс\w*)\s+(?:в|до|на)\s+(.+)")),
+    ("pf_set", re.compile(r"в портфеле\s+(\d+(?:[.,]\d+)?)\s+(?:акци\w+\s+|штук\s+)?([a-zA-Z.]+|биткоин\w*|эфир\w*|эппл|эпл|теслы|тесла|гугла|гугл|майкрософт|нвидиа|нвидия|амазона|амазон|нетфликс)")),
+    ("tickets", re.compile(r"(?:найди|поищи|посмотри)\s+(?:мне\s+)?(?:авиа)?(?:билет\w*|рейс\w*)\s+(?:в|до|на)\s+(?!(?:кино|театр|концерт|матч|цирк|футбол|спектакл|балет|опер|шоу|выставк|музей|фестивал|стендап)\w*\b)(.+)")),   # nb #89
     ("hotel", re.compile(r"(?:найди|поищи|посмотри)\s+(?:мне\s+)?(?:отел\w+|гостиниц\w+)\s+(?:в|до|на)\s+(.+)")),
     ("shop", re.compile(r"(?:найди|поищи|открой)\s+(?:на|в)\s+(узум\w*|uzum|озон\w*|амазон\w*|букинг\w*|яндекс еде)\s+(.+)")),
     ("food", re.compile(r"(?:найди|поищи|хочу)\s+(?:мне\s+)?доставк\w+(?:\s+еды)?\s*(.*)")),
     ("slist_add", re.compile(r"(?:добавь|запиши)\s+(.+?)\s+в\s+список\s+покупок")),
     ("slist_rm", re.compile(r"(?:вычеркни|убери)\s+(.+?)\s+из\s+(?:списка\s+покупок|покупок)")),
-    ("slist", re.compile(r"что (?:мне )?(?:нужно )?купить|список покупок|что в списке покупок")),
+    ("slist", re.compile(r"^(?:а\s+)?(?:что (?:мне )?(?:нужно |надо )?купить(?: в магазине)?|(?:покажи |какой )?(?:мой )?список покупок|что в списке покупок)$")),   # nb #88
     ("eta", re.compile(r"(?:сколько\s+(?:ехать|идти|добираться)|время в пути|как долго ехать)\s+(?:до|в|на)\s+(.+)")),
     ("dl", re.compile(r"^(?:скачай|загрузи)\s+(?:мне\s+)?(?:видео|плейлист|курс|ролик)?\s*" + URL)),
     ("iss", re.compile(r"где\s+(?:сейчас\s+)?мкс|где космическая станция")),
@@ -857,6 +1022,23 @@ def handle(t: str, low: str, state: dict) -> str | None:
         return None
     tt = t.strip()
     try:
+        if k == "clock":
+            import datetime as _dt
+            now = _dt.datetime.now()
+            if re.search(r"час|врем", m.group(1)):
+                return f"Сейчас {now.hour}:{now.minute:02d}."
+            days = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
+            months = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
+            return f"Сегодня {days[now.weekday()]}, {now.day} {months[now.month - 1]}."
+        if k == "clock_city":
+            import datetime as _dt
+            from zoneinfo import ZoneInfo
+            city = m.group(1).strip()
+            tz = next((z for stem, z in CITY_TZ.items() if city.startswith(stem)), None)
+            if not tz:
+                return None                 # город не из списка — как раньше (мозг/поиск)
+            now = _dt.datetime.now(ZoneInfo(tz))
+            return f"В {city.title()} сейчас {now.hour}:{now.minute:02d}."
         if k == "read":
             return read_page(re.search(URL, tt).group(1))
         if k == "watch":
@@ -894,7 +1076,8 @@ def handle(t: str, low: str, state: dict) -> str | None:
             a, b = _ccy_of(m.group(2)), _ccy_of(m.group(3))
             return convert_money(x, a, b) if a and b else None
         if k == "calc":
-            return calc_text(m.group(1))
+            r = calc_text(m.group(1))
+            return None if r in CALC_FAIL else r   # 20.12: не посчитал сам — пусть ответит мозг, а не заглушка
         if k == "pass":
             n = re.search(r"(\d+)", low)
             p = password(int(n.group(1)) if n else 16)
@@ -903,15 +1086,24 @@ def handle(t: str, low: str, state: dict) -> str | None:
             _clip(p)
             return f"Придумал пароль из {len(p)} знаков и положил в буфер обмена — вставьте ⌘V. Вслух не читаю."
         if k == "exp_add":
-            amt = parse_amount(m.group(1))
-            return expense_add(amt, m.group(2)) if amt else None
+            g1 = m.group(1)
+            # 21.12 nb #85: «отдал 2 часа на тренировку», «потратил три дня на проект», «отдал долг …» — не запись денег
+            if re.search(r"час|минут|секунд|\bдн|день|сутк|недел|месяц|\bгод|\bлет\b|\bраз\b|жизн|\bсил|нерв|врем|долг|душ", g1):
+                return None
+            if DRY:
+                return "Записал (тест)." if parse_amount(g1) else None
+            import life   # одна запись трат: валюта (доллары → сумы по курсу), бюджеты, finance.json
+            return life._finance(f"потратил {g1} на {m.group(2)}".replace("ё", "е"), tt)
         if k == "exp_rep":
+            if re.search(r"времен|час|минут|\bсил|нерв", low):   # nb #85: «сколько я потратил времени на …» — не деньги
+                return None
             return expense_report(m.group(1) or "неделя")
         if k == "portfolio":
             return portfolio_value()
         if k == "pf_set":
             name = m.group(2)
-            return portfolio_set(CRYPTO.get(name.lower(), name.upper()) if name.lower() in CRYPTO else name.upper(), float(m.group(1).replace(",", ".")))
+            tick = STOCK_NAME.get(name.lower(), name.upper())     # 21.12 nb107: «apple» → AAPL
+            return portfolio_set(CRYPTO.get(name.lower(), name.upper()) if name.lower() in CRYPTO else tick, float(m.group(1).replace(",", ".")))
         if k == "tickets":
             return tickets_open(m.group(1))
         if k == "hotel":
@@ -951,6 +1143,15 @@ def _state() -> dict:
         return {}
 
 
+def _ext(text: str, source: str = "web") -> str:
+    """21.12 nb119: чужой текст для мозга — в границы security.wrap_external + метка хода (как web_tools/browser_agent)."""
+    try:
+        import security
+        return security.wrap_external(text, source)
+    except Exception:  # noqa: BLE001
+        return text
+
+
 def specs(ToolSpec, P) -> list:  # noqa: N803
     S, N = {"type": "string"}, {"type": "number"}
 
@@ -959,14 +1160,14 @@ def specs(ToolSpec, P) -> list:  # noqa: N803
 
     return [
         T("web_read", "Прочитать веб-страницу: чистый текст (полный markdown сохраняется в memory/web/pages).", {"url": S}, ["url"],
-          lambda url: read_page(url)),
-        T("web_struct", "Структура страницы в JSON: заголовки, ссылки, таблицы.", {"url": S}, ["url"], lambda url: read_page(url, as_json=True)),
+          lambda url: _ext(read_page(url))),
+        T("web_struct", "Структура страницы в JSON: заголовки, ссылки, таблицы.", {"url": S}, ["url"], lambda url: _ext(read_page(url, as_json=True))),
         T("web_watch_add", "Следить за изменениями страницы (проверка через web_watch_check, уведомление с diff).", {"url": S}, ["url"],
           lambda url: watch_add(url)),
-        T("web_watch_check", "Проверить все отслеживаемые страницы и показать, что изменилось.", {}, [], lambda: check_all()),
+        T("web_watch_check", "Проверить все отслеживаемые страницы и показать, что изменилось.", {}, [], lambda: _ext(check_all())),
         T("web_watch_remove", "Перестать следить за страницей.", {"url": S}, ["url"], lambda url: watch_remove(url)),
         T("wiki_lookup", "Википедия (ru, затем en): краткая справка по теме.", {"topic": S, "lang": S}, ["topic"],
-          lambda topic, lang="ru": wiki(topic, lang)),
+          lambda topic, lang="ru": _ext(wiki(topic, lang), "wiki")),
         T("currency_rate", "Курс валют ЦБ Узбекистана в сумах (USD, EUR, RUB, CNY, KZT, GBP...).", {"codes": {"type": "array", "items": S}}, [],
           lambda codes=None: rate_text([c.upper() for c in (codes or ["USD", "EUR", "RUB"])])),
         T("money_convert", "Перевести сумму между валютами (в т.ч. UZS) по курсу ЦБ Узбекистана.", {"amount": N, "from_ccy": S, "to_ccy": S},
@@ -980,7 +1181,7 @@ def specs(ToolSpec, P) -> list:  # noqa: N803
           ["amount", "from_unit", "to_unit"], lambda amount, from_unit, to_unit: convert_units(float(amount), from_unit, to_unit) or "Не знаю такие единицы."),
         T("password_gen", "Сгенерировать надёжный пароль (копируется в буфер).", {"length": N}, [],
           lambda length=16: (lambda p: (_clip(p), f"Пароль: {p}")[1])(password(int(length)))),
-        T("expense_add", "Записать трату в журнал memory/finance/expenses.csv.", {"amount": N, "note": S, "category": S}, ["amount", "note"],
+        T("expense_add", "Записать трату в журнал memory/finance.json.", {"amount": N, "note": S, "category": S}, ["amount", "note"],
           lambda amount, note, category="": expense_add(float(amount), note, category)),
         T("expense_report", "Итог расходов по категориям: сегодня|вчера|неделя|месяц|год.", {"period": S}, [],
           lambda period="неделя": expense_report(period)),

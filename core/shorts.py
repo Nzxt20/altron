@@ -216,12 +216,22 @@ def score(cands: list[dict]) -> list[dict]:
     for c in cands:
         s = c.get("scores") or {}
         c["total"] = round(sum(s.get(k, 0) * w for k, w in weights.items()) / sum(weights.values()), 2)
+        if c["total"] <= 0 or BAD_TITLE.search(c.get("title") or ""):   # nb102: отказ модели — не заголовок
+            c["title"] = ""
     return cands
+
+
+# nb102 21.12: куски ниже порога в шортс не идут; «Это не обзор…» и подобные отказы модели титром не вжигаются
+MIN_SCORE = 1.5
+BAD_TITLE = re.compile(r"^\W*(это\s+(?:не\b|текст|просто|песня|музыка)|не\s+обзор|не\s+подходит|нет\s+(?:обзора|смысла|заголовка|данных)|не\s+могу|"
+                       r"текст\s+песни|n/?a\b|none\b|not\s+a\b|no\s+title|i\s+can'?t)", re.I)
 
 
 def pick(cands: list[dict], n: int) -> list[dict]:
     chosen: list[dict] = []
     for c in sorted(cands, key=lambda c: -c["total"]):
+        if c["total"] < MIN_SCORE:
+            break
         if all(min(c["end"], d["end"]) - max(c["start"], d["start"]) < 0.25 * (c["end"] - c["start"]) for d in chosen):
             chosen.append(c)
         if len(chosen) == n:
@@ -277,7 +287,7 @@ def make_ass(c: dict, segs: list[dict], path: Path) -> None:
             f"Style: Title,{FONT},74,&H00FFFFFF,&H00FFFFFF,&H00000000,&HC0000000,-1,0,0,0,100,100,0,0,3,18,0,8,60,60,220,1\n\n"
             "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
     ev = []
-    if c.get("title"):
+    if c.get("title") and not BAD_TITLE.search(c["title"]):
         ev.append(f"Dialogue: 1,{ass_time(0)},{ass_time(3.0)},Title,,0,0,0,,{{\\fad(150,250)}}{ass_clean(c['title'])}")
     groups, cur = [], []
     for w in words:  # по 3 слова, новая группа после паузы или конца предложения
@@ -456,6 +466,8 @@ def make(src: Path, n: int = 4, lang: str = LANG, mode: str = "talk") -> dict:
             raise RuntimeError("в видео не нашлось речи — резать не по чему")
         score(cands)
         best = pick(cands, max(1, min(n, 5)))
+        if not best:   # nb102: лучше честно «не получилось», чем ролики с баллом 0
+            raise RuntimeError(f"ни один кусок не набрал проходного балла {MIN_SCORE} — шортсы не делаю")
     times["score"] = round(time.time() - t1)
     out(f"кандидатов {len(cands)}, выбрано {len(best)} ({times['score']} с)")
     t2 = time.time()
@@ -511,7 +523,7 @@ if __name__ == "__main__":
         mode = sys.argv[sys.argv.index("--mode") + 1] if "--mode" in sys.argv else "talk"
         r = make(Path(sys.argv[1]), n, lang, mode)
         if "--notify" in sys.argv:
-            notify(f"Шортсы готовы: {len(r['shorts'])} шт. за {r['times_sec']['total'] // 60} мин")
+            notify(f"Шортсы готовы: {__import__('ru_plural').pl(len(r['shorts']), 'ролик', 'ролика', 'роликов')} за {__import__('ru_plural').pl(r['times_sec']['total'] // 60, 'минуту', 'минуты', 'минут')}")
     except Exception as e:  # noqa: BLE001
         out(f"ошибка: {e}")
         if "--notify" in sys.argv:

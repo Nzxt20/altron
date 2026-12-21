@@ -109,7 +109,9 @@ def flight_status(num: str) -> str:
         U.open_url(f"https://www.flightradar24.com/data/flights/{n.lower()}")
         return f"Статус рейса {n}: нужен ключ (положите бесплатный ключ aviationstack в config/aviationstack.key). Пока открыл ссылку: {links}."
     try:
-        j = U.get(f"http://api.aviationstack.com/v1/flights?access_key={key}&flight_iata={n}&limit=1").json()
+        j = U.get(f"https://api.aviationstack.com/v1/flights?access_key={key}&flight_iata={n}&limit=1").json()
+        if isinstance(j.get("error"), dict):     # #283: бесплатный тариф без https — ключ по http не шлём
+            return f"Статус рейса {n}: сервис ответил «{str(j['error'].get('code', 'ошибка'))[:40]}». Ссылки: {links}."
         f = (j.get("data") or [None])[0]
         if not f:
             return f"По рейсу {n} данных нет. Ссылки: {links}."

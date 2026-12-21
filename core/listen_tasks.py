@@ -19,6 +19,11 @@ def start(speak_fn, log_fn) -> None:
     night_school()
     reminders()
     threading.Thread(target=warm, daemon=True).start()
+    try:   # 21.12 r3-bugs: подогрев погоды и курса (warm() был написан, но нигде не запускался — кэш всегда холодный)
+        import live_tools
+        live_tools.warm()
+    except Exception as e:  # noqa: BLE001
+        log(f"подогрев погоды/курса не запустился: {e}")
 
 
 def night_school() -> None:
@@ -74,7 +79,10 @@ def reminders(stop: threading.Event | None = None) -> threading.Thread:
                             A.log("reminder", text=r["text"], late=int(r["late"]))
                         say = skills.speech(items, A.CFG["owner"])
                         if not all(r.get("notified") for r in items):
-                            skills.notify(say)
+                            try:   # 21.12 r3-bugs: зависшее уведомление не должно отменять напоминание голосом
+                                skills.notify(say)
+                            except Exception as e:  # noqa: BLE001
+                                A.log("reminder_notify_error", error=str(e)[:160])
                         subprocess.run(["afplay", "/System/Library/Sounds/Glass.aiff"], check=False)
                         try:
                             speak(say)

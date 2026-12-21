@@ -267,7 +267,7 @@ def style_learn(author: str, url: str) -> str:
                   "ритм, как заканчивает. 10-12 пунктов. Не цитируй фразы дословно.\n\n" + sample, 900)
     STYLES.mkdir(parents=True, exist_ok=True)
     (STYLES / f"{author.strip().lower()}.md").write_text(card, encoding="utf-8")
-    return f"Записал стиль «{author}» ({len(card)} знаков). Скажите «сценарий про … в стиле {author}»."
+    return f"Записал стиль «{author}» ({__import__('ru_plural').pl(len(card), 'знак', 'знака', 'знаков')}). Скажите «сценарий про … в стиле {author}»."
 
 
 def when_from(text: str) -> tuple[float | None, str]:
@@ -277,12 +277,17 @@ def when_from(text: str) -> tuple[float | None, str]:
         return None, text
     d, _ = _date_in(m.group(1))
     tm = re.search(r"\b(\d{1,2}):(\d{2})\b", m.group(1))
+    tail = text[m.end():]
+    if not tm:   # 21.12 hunt-b: «запланируй на завтра пост в 18:00» — время после слов (до «: текст»), а не 10:00
+        tm = re.search(r"(?:^|\s)в\s+(\d{1,2}):(\d{2})\b", re.split(r":\s", tail, maxsplit=1)[0])
+        if tm:
+            tail = tail[:tm.start()] + tail[tm.end():]
     hh, mm = (int(tm.group(1)), int(tm.group(2))) if tm else (10, 0)
     try:
         ts = time.mktime(time.strptime(f"{d} {hh:02d}:{mm:02d}", "%Y-%m-%d %H:%M"))
     except ValueError:
         return None, text
-    return ts, (text[:m.start()] + text[m.end():]).strip(" :,-")
+    return ts, (text[:m.start()] + tail).strip(" :,-")
 
 
 # ---------- 3. подписи ----------
@@ -348,9 +353,21 @@ def _date_in(text: str) -> tuple[str, str]:
     if m:
         return m.group(1), t.replace(m.group(0), "").strip(" ,:-")
     m = re.search(r"\b(\d{1,2})[./](\d{1,2})\b", t)
-    if m:
-        y = time.localtime().tm_year
-        return f"{y}-{int(m.group(2)):02d}-{int(m.group(1)):02d}", t.replace(m.group(0), "").strip(" ,:-")
+    if m:   # 21.12 bug-hunt: «15.01» в декабре давало прошлый январь; «31.02» — несуществующую дату
+        import datetime as _dt
+        today = _dt.date.today()
+        try:
+            d = _dt.date(today.year, int(m.group(2)), int(m.group(1)))
+        except ValueError:
+            d = None
+        if d:
+            if d < today:
+                try:
+                    d = d.replace(year=today.year + 1)
+                except ValueError:
+                    d = None
+        if d:
+            return d.isoformat(), t.replace(m.group(0), "").strip(" ,:-")
     for w, off in (("сегодня", 0), ("послезавтра", 2), ("завтра", 1)):
         if re.search(w, t, re.I):
             return time.strftime("%Y-%m-%d", time.localtime(base + 86400 * off)), re.sub(w, "", t, flags=re.I).strip(" ,:-")
@@ -637,6 +654,11 @@ HINT = re.compile(
     r"переведи\s+субтитры|шаблоны\b|шаблон\s+\w+|стиль\s+автора|в\s+стиле\s+\w+|запланируй\w*\s+на\s)", re.I)
 
 
+CONTENT_W = re.compile(r"пост|видео|ролик|рилс|reels|шортс|shorts|сторис|контент|публикац|выпуск|инст|instagram|tiktok|тикток|"
+                       r"youtube|ютуб|telegram|телеграм|канал|твит|twitter|linkedin|линкедин|facebook|фейсбук|reddit|реддит|"
+                       r"threads|тредс|\bx\b", re.I)
+
+
 def _after(text: str, pat: str) -> str:
     m = re.search(pat, text, re.I)
     return text[m.end():].strip(" :,.-") if m else ""
@@ -657,9 +679,11 @@ def handle(text: str, low: str, state: dict) -> str | None:
     try:
         if m := re.search(r"стиль\s+автора\s+(\S+)\s+из\s+(https?://\S+)", t, re.I):
             return style_learn(m.group(1), m.group(2))
-        if re.search(r"запланируй\w*\s+на\s", low):
+        if re.search(r"запланируй\w*\s+на\s", low) and CONTENT_W.search(low):   # 21.12 hunt-b: «запланируй на завтра стрижку» — не контент
             ts, rest = when_from(t)
             mm = re.search(r"(?:пост\s+)?(?:в|для)\s+([\w,\sи/]+?)\s*:\s*(.+)", rest, re.I | re.S)
+            if mm and not any(n in NETS for n in re.split(r"[,\s/]+|\sи\s", mm.group(1).lower())):
+                mm = None   # 21.12 hunt-b: «… в 18:00» — это время, а не площадка «18» с текстом «00»
             if not ts:
                 return "Не понял время. Скажите: «запланируй на завтра 18:00 пост в твиттер: текст»."
             if not mm:
@@ -716,11 +740,13 @@ def handle(text: str, low: str, state: dict) -> str | None:
             if not m:
                 return "Скажите: «переведи субтитры <ссылка или путь> на узбекский|русский|английский»."
             return translate_subs(m.group(1), m.group(2))
-        if re.search(r"шаблоны\b", low):
+        if re.fullmatch(r"(?:покажи\s+|какие\s+(?:есть\s+)?|список\s+)?шаблоны(?:\s+(?:контента|видео|постов|роликов))?", low.strip(" .!?")):
             return playbooks()
         m = re.search(r"шаблон\s+(.+)", t, re.I)
-        if m:
-            return playbook(m.group(1))
+        if m:   # 21.12 hunt-b: «найди шаблон резюме» — не наш шаблон контента, отдаём дальше
+            r = playbook(m.group(1))
+            if not r.startswith("Такого шаблона нет"):
+                return r
     except Exception as e:  # noqa: BLE001
         return f"Не получилось: {str(e)[:160]}"
     return None

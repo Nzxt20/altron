@@ -14,7 +14,7 @@
       agent — действие на Mac, которого нет среди навыков (код, сайт, папки проекта, установка, «это/его»);
       chat  — вопрос, мнение, шутка, жалоба, шум распознавания.
   • нет сети/мозг молчит → старая цепочка (как было).
-Голос ждёт мозг не дольше ~1,8 с. Кэш — memory/meaning_cache.json (неделя).
+Голос ждёт мозг до 2,5 с (транслит — до 4,5 с), чат — до 5 с (altron._handle; аудит #96). Кэш — memory/meaning_cache.json (неделя).
 
 Проверка без сети: core/meaning_cases.py (реальные фразы хозяина) + запись ответов мозга в
 core/meaning_fixture.json:  venv/bin/python core/meaning.py --live   (живой прогон, пишет фикстуру)
@@ -40,7 +40,7 @@ ASK = None   # заглушка мозга для тестов: fn(sys, user, ti
 KINDS = ("skill", "agent", "chat")
 DEICTIC = re.compile(r"\b(это|его|её|ее|их|эту|этот|то|eto|ego|yego|etu|etot|teto|ещё|еще|ywe|awe|yesho|eshe)\b", re.I)
 # Слова дел, которых нет в router.TRIGGERS: фраза с ними — не «чистый разговор», её решает мозг.
-ACT = re.compile(r"анализ|аналитик|отч[её]т|доложи|статус|проверь|исправ|почин|запуст|устан|скач|сайт|портфол|локал|хост|репоз|гитхаб|github|проект|шрифт|дизайн|"
+ACT = re.compile(r"в этом репо|в этой папке|посчитай файл|анализ|аналитик|отч[её]т|доложи|статус|проверь|исправ|почин|запуст|устан|скач|сайт|портфол|локал|хост|репоз|гитхаб|github|проект|шрифт|дизайн|"
                  r"переделай|улучш|доложи|реши\b|создай|добавь|поменяй|измени|перейди|зайди|подними|опусти|поставь", re.I)
 # слова-дела латиницей: русский транслит, узбекский, английский. Нет ни одного — это не команда (стенд 02.12).
 LATCMD = re.compile(r"\b(otk|okr|okra|zakr|vkl|vikl|vykl|otkl|sdel|zdel|sdelay|zapus|ostan|napom|grom|tish|potish|yark|svet|tem|"
@@ -52,7 +52,32 @@ LATCMD = re.compile(r"\b(otk|okr|okra|zakr|vkl|vikl|vykl|otkl|sdel|zdel|sdelay|z
                     r"och\b|ochib|yop|qil|ber\b|ko'?rsat|qo'?y|top\b|yoz|eslat|o'?chir|yoq\b|baland|past\b|"
                     r"open|close|turn (on|off)|find|search|install|remind|volume|"
                     r"brightness|screenshot|mac\b|mak\b|macbook|makbuk|"
-                    r"pasayt|kamayt|oshir|ovoz|zaryad|batar|pamyat)", re.I)   # 04.12 night (стенд): «ovozni pasaytir», «zaryad batarei»
+                    r"pasayt|kamayt|oshir|ovoz|zaryad|batar|pamyat|"
+                    r"kerak|yukla|yubor|xabar|to'?xta|toxta|keyingi|oldingi|qayta|stop\b|youtube|yutub|safari|telegram|"
+                    r"chatgpt|chrome|xrom|kalkulyator|instagram|musiqa|video)", re.I)   # 21.12 аудит #73: узбекские дела и программы — мозгу   # 04.12 night (стенд): «ovozni pasaytir», «zaryad batarei»
+# 20.12: начало фразы — чистый вопрос/просьба словами; TALK_NOT — слово-дело или «моё/это/экран/Мак» (там нужны навыки и данные)
+# 21.12 opt: вопрос-задача — «сколько/какой/во сколько/за сколько/кто…» или «?» в конце (речь без «?» тоже)
+WORD_PROBLEM = re.compile(r"\?\s*$|\b(?:сколько|какой|какая|какое|каков|во сколько|за сколько|на сколько|на какой|кого|кто|что купил|чему равн)\b", re.I)
+TALK = re.compile(r"^(а |ну |слушай,? |скажи,? |скажи мне,? )?(почему|зачем|отчего|что такое|что значит|что означает|кто так\w+|"
+                  r"как работа\w+|как устроен\w*|как (ты )?дума\w+|как счита\w+|объясни|расскажи|"
+                  r"(по)?дай (мне )?(\d+ |пару |несколько |три |пять )?(иде\w+|совет\w*)|подскажи (иде\w+|совет\w*)|придумай|посоветуй|сочини|"
+                  r"в ч[её]м разница|чем отлича\w+|правда ли|что лучше|что (ты )?дума\w+|"
+                  r"можешь (объяснить|рассказать|посоветовать|придумать))\b", re.I)
+TALK_NOT = re.compile(r"\b(открой|запусти|включи|выключи|найди|поищи|скачай|установи|создай|сделай|поставь|напомни|отправь|удали|"
+                      r"закрой|выложи|покажи|проверь|запиши|запомни|исправь|смонтируй|загугли|мо[йяеёи]|моего|моей|мо[её]м|моих|мою|"
+                      r"у меня|наш\w*|экран\w*|мак\w*|macbook|новост\w*|погод\w*|курс\w*|цен\w+|стоит|почт\w*|календар\w*|"
+                      r"напоминан\w*|вылож\w*|выклад\w*|это|его|е[ёе]|этот|эту|файл\w*|папк\w*|процесс\w*|памят\w*)\b", re.I)
+HOWTO = re.compile(r"^(?:а |ну |скажи,? |подскажи,? )?как (?:мне )?(?:можно )?(?:включить|выключить|открыть|закрыть|сделать|поставить|"
+                   r"настроить|убрать|поменять|сменить|отключить|установить|удалить)\b(?!.*\b(?:сейчас|тут|здесь|у меня на маке)\b)", re.I)
+# 21.12 fast: «как <до 4 слов> <инфинитив>» — вопрос-объяснение. Не про «здесь и сейчас» (там нужны навыки и данные Мака)
+# и не «как можно скорее / как только / как обычно + команда».
+HOWQ = re.compile(r"^(?:а |ну |скажи,? |подскажи,? )?как (?!можно (?:скорее|быстрее|больше|меньше|лучше|тише|громче)\b|только\b|"
+                  r"обычно\b|всегда\b|раньше\b|будет\b|закончишь\b|сможешь\b|там\b)(?:[\w-]+ ){0,4}?[а-яё]{3,}(?:ть|ться|тись|чь|чься)\b", re.I)
+HOWQ_NOT = re.compile(r"\b(сейчас|тут|здесь|у меня|у нас|мо[йяеёию]|моего|моей|мо[её]м|моих|наш\w*|это|этот|эту|этого|его|е[ёе]|их|"
+                      r"на маке|на макбуке|на компьютере|на экране)\b", re.I)
+ACT_FILE = re.compile(r"посчитай|найди|покажи|перечисли|скажи|исправь|запусти|проверь|прочитай|файл", re.I)
+SKILLQ = re.compile(r"(?:доллар|бакс|евро|рубл)\w*.{0,25}\bсколько\s+(?:в\s+)?сум|"   # 21.12 аудит #78
+                    r"\b(?:мой|какой у меня)\s+(?:внешний\s+|публичный\s+)?ip\b|\bкурс\s+(?:доллар|евро|рубл|сум)|\bсум\w*\s+в\s+(?:доллар|евро|рубл)|(?:доллар|евро|рубл|юан|тенге|фунт)\w*\s+(?:в|на)\s+(?:сум|доллар|евро|рубл|юан|тенге|фунт)", re.I)
 OPEN = re.compile(r"^(открой|зайди в|зайди на)\s+(.+?)[.!]*$", re.I)
 
 
@@ -98,6 +123,7 @@ def _known_open(name: str) -> bool:
         return False
     name = apps.APPS.get(n, n)   # без mdfind (он бывает 10 с): только папки программ
     return any((Path(b) / f"{name}.app").exists() for b in ("/Applications", "/System/Applications",
+                                                            "/System/Applications/Utilities", "/System/Library/CoreServices",
                                                             str(Path.home() / "Applications")))
 
 
@@ -111,23 +137,62 @@ def _exact() -> set:
     return _EX
 
 
-OPEN_APP = re.compile(r"^(?:открой|запусти|open|otkroy|otkroi|zapusti)\s+(?:приложение\s+|программу\s+)?([\w .+-]{2,30}?)[.!]*$", re.I)
+# 20.12 вечер (живой голос хозяина): «открой сообщение» ушло в мозг и агенту на 26 с; «от Кройсафари» не понято вовсе.
+# Быстрый путь теперь знает падежи/ослышки (нечёткое сравнение со словарём) и узбекский порядок слов («Safari ni och»).
+_OPEN_V = r"(?:открой(?:те)?(?:-ка)?|открыть|открои|аткрой|запусти(?:те)?|запустить|open|otkroy|otkroi|zapusti|och|oching)"
+OPEN_APP = re.compile(r"^" + _OPEN_V + r"[\s,]+(?:пожалуйста[\s,]+)?(?:мне\s+)?(?:приложение\s+|программу\s+)?"
+                      r"([\w .+-]{2,30}?)(?:[\s,]+пожалуйста)?[.!?]*$", re.I)
+OPEN_APP_UZ = re.compile(r"^([\w .+-]{2,30}?)\s*(?:ni|ни)?\s+(?:och|oching|ochib\s+ber|оч|очиб\s+бер)[.!?]*$", re.I)
+OPEN_GLUE = re.compile(r"^\s*от\s*кро[йи](?!-ка)\s*", re.I)   # «от Кройсафари» = «открой Сафари»
 _APP_RU = {"терминал": "Terminal", "terminal": "Terminal", "спотифай": "Spotify", "спотифи": "Spotify", "хром": "Google Chrome",
-           "сафари": "Safari", "телеграм": "Telegram", "калькулятор": "Calculator", "заметки": "Notes", "финдер": "Finder"}
+           "сафари": "Safari", "телеграм": "Telegram", "калькулятор": "Calculator", "заметки": "Notes", "финдер": "Finder",
+           "файндер": "Finder", "сообщения": "Messages", "сообщение": "Messages", "настройки": "System Settings",
+           "календарь": "Calendar", "почту": "Mail", "почта": "Mail", "напоминания": "Reminders", "карты": "Maps",
+           "фейстайм": "FaceTime", "фото": "Photos", "монитор активности": "Activity Monitor", "эпстор": "App Store",
+           "safari": "Safari", "kalkulyator": "Calculator", "kalkulator": "Calculator", "xabarlar": "Messages",
+           "sozlamalar": "System Settings", "telegram": "Telegram", "chrome": "Google Chrome", "xrom": "Google Chrome"}
+
+
+def _app_name(name: str) -> str | None:
+    """Имя из фразы → имя программы: словарь, затем падеж/ослышка (сходство ≥ 0,8, слово от 6 букв)."""
+    n = name.lower().strip(" .,!?")
+    if n in _APP_RU:
+        return _APP_RU[n]
+    for suf in ("ni", "ни"):
+        if n.endswith(suf) and n[:-len(suf)] in _APP_RU:
+            return _APP_RU[n[:-len(suf)]]
+    if len(n) >= 6:
+        import difflib
+        hit = difflib.get_close_matches(n, list(_APP_RU), 1, 0.8)
+        # 21.12 аудит #84: «телеграф» ≠ Telegram, «календарик» ≠ Calendar — допускаем только ослышку в окончании (≤2 буквы)
+        if hit and n[:len(hit[0]) - 2] == hit[0][:len(hit[0]) - 2] and abs(len(n) - len(hit[0])) <= 2 \
+                and not re.search(r"(?:ик|чик|щик|ник|граф|ок)$", n):
+            return _APP_RU[hit[0]]
+        # 21.12 r3: одна ослышанная буква в начале/середине длинного имени («кулькулятор») — тоже оно; конец слова (#84) не трогаем
+        for k in _APP_RU:
+            if len(k) == len(n) >= 8 and sum(a != b for a, b in zip(k, n)) == 1 and n[-3:] == k[-3:]:
+                return _APP_RU[k]
+    if 4 <= len(n) <= 8 and " " not in n:   # 21.12 r3: обрыв «открой каль» — мозг открывал Календарь; начало одного имени → оно
+        got = {v for k, v in _APP_RU.items() if k.startswith(n)}
+        if len(got) == 1:
+            return got.pop()
+    return None
 
 
 def open_app(text: str) -> str | None:
     """04.12 night (стенд): «открой Spotify», «запусти терминал», «otkroy spotify» уходили тяжёлому агенту.
     Если такая программа установлена — готовая команда «открой <Имя>» (навык делает open -a), без мозга."""
-    m = OPEN_APP.match(text.strip())
+    t = OPEN_GLUE.sub("открой ", text.strip())
+    m = OPEN_APP.match(t) or OPEN_APP_UZ.match(t)
     if not m:
         return None
     name = m.group(1).strip()
-    app = _APP_RU.get(name.lower(), name)
+    app = _app_name(name) or name
     if app == name and not re.fullmatch(r"[A-Za-z][\w .+-]*", name):
         return None   # кириллица без словаря — пусть решают обычные правила
     import os
-    for d in ("/Applications", "/System/Applications", "/System/Applications/Utilities", os.path.expanduser("~/Applications")):
+    for d in ("/Applications", "/System/Applications", "/System/Applications/Utilities", "/System/Library/CoreServices",
+              os.path.expanduser("~/Applications")):
         try:
             for f in os.listdir(d):
                 if f.lower() == app.lower() + ".app":
@@ -137,6 +202,51 @@ def open_app(text: str) -> str | None:
     return None
 
 
+# 21.12 r3: «открой гугл и найди погоду в Ташкенте», «открой хром и сделай громкость 40» — составную фразу понимал
+# только мозг (2,5 с; без него — «Не нашёл программу «гугл и найди…»»). Если каждая часть — знакомая простая команда,
+# режем сами: «X ;; Y». Части с «там/это/его» (зависят от первой) — по-прежнему мозгу.
+_SPLIT = re.compile(r"\s*[,;]\s*(?:(?:а|и)\s+)?(?:потом\s+|затем\s+|после этого\s+)?|\s+(?:и потом|а потом|потом|затем|после этого|и)\s+", re.I)
+
+
+def split_cmds(text: str) -> list[str] | None:
+    import router
+    t = text.strip(" .!?")
+    m = re.fullmatch(r"(открой|закрой|запусти)\s+(\S+)\s*(?:,|\sи)\s+(\S+)", t, re.I)   # 21.12 аудит #83: «открой сафари и телеграм»
+    if m and all(_known_open(x) for x in (m.group(2), m.group(3))):
+        v = m.group(1).lower()
+        return [open_app(f"открой {x}") or f"открой {x}" if v != "закрой" else f"закрой {x}" for x in (m.group(2), m.group(3))]
+    if not router.compound(t) or len(t) > 160:
+        return None
+    pieces = [x.strip(" .,!?") for x in _SPLIT.split(t) if x and x.strip(" .,!?")]
+    parts: list[str] = []
+    for x in pieces:   # «найди плов и манты»: кусок без глагола — продолжение прошлой части
+        if parts and not re.match(router.VERB, x, re.I):
+            parts[-1] += " и " + x
+        else:
+            parts.append(x)
+    if not 2 <= len(parts) <= 4 or re.search(r"\bсеб[еяй]\b", t, re.I):
+        return None   # «найди в себе силы и расскажи анекдот» — оборот, не две команды
+    if any(re.match(r"(?:рас)?скажи|объясни|ответь|придумай|напиши", x, re.I) for x in parts):
+        return None   # рассказ/текст в одной из частей — мозгу целиком
+    if not any(re.match(r"(?:открой|закрой|зайди|запусти|сделай\s+(?:громкость|звук|яркость|потише|погромче|тише|громче|ярче|темнее)|"
+                        r"потише|погромче|громкость|яркость|включи\s+(?:т[её]мн|светл|музык))", x, re.I) for x in parts):
+        return None   # режем сами, только если есть управление Маком
+    out = []
+    for x in parts:
+        if DEICTIC.search(x) or re.search(r"\bтам\b|\bтуда\b", x, re.I) or len(x.split()) > 7:
+            return None
+        if out and re.search(r"ютуб|youtube", out[-1], re.I) and re.match(r"(найди|поищи|включи)\s+(?!на\s|в\s)", x, re.I):
+            x = re.sub(r"^(найди|поищи|включи)\s+", r"\1 на ютубе ", x, flags=re.I)   # «открой ютуб и найди музыку» — там же
+        cmd = open_app(x)
+        if not cmd:
+            f = fast(x)
+            if f != "chain" or router.compound(x):
+                return None
+            cmd = x
+        out.append(cmd)
+    return out
+
+
 def fast(text: str, state: dict | None = None) -> str | None:
     """Решение без мозга: 'chain' (точная команда → регулярки), 'chat' (чистый разговор) или None (спросить мозг)."""
     import intents
@@ -144,10 +254,26 @@ def fast(text: str, state: dict | None = None) -> str | None:
     t = text.strip()
     if not t:
         return "chain"
+    try:   # 21.12 r3: подписи-галлюцинации распознавания («Субтитры сделал DimaTorzok») — не дело для агента
+        import voice_asr
+        if voice_asr.HALLU.match(t):
+            return "chat"
+    except Exception:  # noqa: BLE001
+        pass
+    if re.match(r"^(?:альтрон[,\s]+)?запомни(?:те)?\s*:?\s*(?:эти\s+|следующие\s+)?(?:слова|числа|цифры|список|последовательность|буквы)\b", t.lower()) \
+            and (re.match(r"^(?:альтрон[,\s]+)?запомни(?:те)?\s*:?\s*(?:эти\s+|следующие\s+)?(?:слова|числа|цифры|последовательность|буквы)\b", t.lower()) or re.search(r"\b(?:назови|скажи|повтори|перечисли|какое|какой|какая|сколько|сумм\w*|посчитай|сложи|в обратном|с конца|"
+                          r"по порядку|по алфавиту|перв\w+|втор\w+|треть\w+|четв[её]рт\w+|последн\w+)\b", t.lower())):
+        return "chat"   # 21.12 opt: «запомни слова… назови третье с конца» — задача на память разговора, а не факт о хозяине («Запомнил.»)
     if state and (state.get("pending") or state.get("install_pending") or state.get("_choice") or state.get("_form")):
         return "chain"   # ждём «да/нет», номер варианта или поле формы
     if t.startswith(("$", "/Users/", "~/", "http://", "https://")):
         return "chain"
+    import understand
+    if understand.not_command(t):
+        return "chat"    # 21.12 аудит #50/#72: «не делай громче», «тише едешь — дальше будешь» — не исполнять
+    if re.fullmatch(r"(?:(?:а|и|ну)\s+)?(?:теперь\s+)?(?:ещ[её]|еще)\s+(?:(?:чуть|немного|чуть-чуть)\s+)?(?:по)?(?:громче|тише|ярче|темнее)[.!]*",
+                    t.lower()):
+        return "chain"   # 21.12 аудит #51: «ещё громче» — команда, а не болтовня
     import task_agent
     if re.match(r"^(переименуй|удали)\s+(это|его|её|ее)\b", t, flags=re.I):   # 03.12: «переименуй его/удали это» — на последний объект
         try:
@@ -156,6 +282,8 @@ def fast(text: str, state: dict | None = None) -> str | None:
                 return "chain"
         except Exception:  # noqa: BLE001
             pass
+    if re.search(r"\bв (?:этом|моём|моем|текущем) (?:репо\w*|проекте)|\bв (?:этой|моей|текущей) папке", t, re.I) and ACT_FILE.search(t):
+        return "agent"   # 21.12 r3 стенд: «посчитай файлы в этом репо и скажи их имена» уходило в беседу
     if task_agent.DEICTIC_CMD.search(t):
         return "agent"   # «открой это», «otkroy eto», «isprav ego» — про то, о чём говорили
     try:
@@ -172,22 +300,60 @@ def fast(text: str, state: dict | None = None) -> str | None:
         return None      # «открой хром, зайди в ютуб» — целиком
     p = intents.norm(t)
     words = len(p.split())
+    if re.match(r"^расскажи\s+(?:мне\s+)?(?:о|об|про)\s", p) and not TALK_NOT.search(t) and not re.search(r"новост|погод|канал|ютуб|youtube", p):
+        return "chat"    # 21.12 r3: «расскажи о линкоре «Айова»» — рассказ, без мозга-переводчика (+2 с)
+    if re.match(r"^(?:а\s+)?(?:когда|во сколько|какого числа|где)\s+у\s+меня\s+\S", p) and \
+            not re.search(r"заметк|календар|встреч|созвон|событи|напоминан|будильник|завтра|сегодня|на неделе", p):
+        return "chat"    # 21.12 r3 (просьба r3-memory): «когда у меня экзамен по вождению» уходило в поиск по Заметкам — факт в памяти
+    if HOWTO.match(p):
+        return "chat"    # 21.12 r3 стенд: «как включить тёмную тему на айфоне» включало тему на Маке — это вопрос «как»
     m = OPEN.match(p)
     if m and words <= 4:
-        return "chain" if _known_open(m.group(2)) else None   # «открой рот» / «открой портфолио» — мозгу
+        return "chain" if _known_open(m.group(2)) or p in _exact() else None   # «открой рот» / «открой портфолио» — мозгу
+    if SKILLQ.search(p):
+        return "chain"   # 21.12 r3: «какой у меня ip», «миллион сум в долларах» уходили в беседу — это навыки
+    _nums = len(re.findall(r"\d+|\b(?:один|одн|два|две|три|четыр|пят|шест|сем|"
+                                                                          r"восем|девят|десят|сто|тысяч|миллион)", t, re.I))   # 21.12 opt: чисел во фразе (цифры и числительные)
+    if WORD_PROBLEM.search(t) and len(t.split()) >= 10 and _nums >= 2 \
+            and not ACT.search(t) and not router.REMIND.search(t) \
+            and (_nums >= 3 or not __import__("apple_pim").match(t)) and not re.match(r"^\s*(?:открой|запусти|сделай|создай|удали|поставь|напомни|отправь|"
+                                                     r"найди|включи|выключи|покажи|скачай|выложи|позвони|запиши|добавь|переведи)\b", t, re.I):
+        return "chat"    # 21.12 opt: задача словами («Ролик длится 58 с…, сколько минут…») — слова «ролик/канал/цен» давали
+        # мозг-переводчик 2,5–3 с до ответа (12 из 60 вопросов hard60); без глагола-действия это вопрос, а не команда.
+        # Стоит до apple_pim: «…сколько телефонов осталось?» отвечало «В Контактах нет „осталось“».
     import apple_pim
     if apple_pim.match(t) or router.REMIND.search(t) or router.HARD.search(t):
         return "chain"
     if re.search(r"(сделай|поставь|создай|добавь)\s+(мне\s+)?напоминани", t, re.I):
         return "chain"
+    if re.match(r"^(?:(?:сделай|поставь|убавь|прибавь)\s+)(?:(?:чуть|немного|чуть-чуть|чуть чуть)\s+)?"
+                r"(?:громкость|яркость|звук|потише|погромче|тише|громче|ярче|темнее)\b", p):
+        return "chain"   # 21.12 r3: «поставь громкость на 40», «сделай чуть-чуть потише, жена спит» — мозгу 4 с
     if re.match(r"^(напечатай|набери|введи текст|нажми|громкость|яркость)\b", p):
         return "chain"   # 01.12: «напечатай привет как дела» уходило в беседу (нет слова-триггера)
     if p in _exact():
         return "chain"   # слово в слово команда из каталога («как там мак», «сколько видео в папке»)
     if words <= 3 and not DEICTIC.search(p):
         return "chain"   # «громче», «статус выкладки», «что у конкурентов»
+    if HOWQ.match(p) and not HOWQ_NOT.search(p):
+        return "chat"    # 21.12 fast: «как в питоне прочитать файл построчно» — вопрос «как», мозг-переводчик (+1,6–2 с) не нужен
+    if re.search(r"сводк", p) and re.search(r"\b(не\s+)?(присылай|отправляй|делай|включи|выключи|отключи)\b", p):
+        return "chain"   # 21.12 opt №139: «присылай сводку в 9:00» — команда supervisor, а не беседа (слова нет в TRIGGERS)
     if not router.TRIGGERS.search(t) and not ACT.search(t):
+        # 21.12 opt №131: «переключи на следующую песню», «позвони маме по фейстайму» — повелительный глагол в начале,
+        # которого нет в TRIGGERS: это может быть команда — решает мозг-переводчик (~0,8 с), а не сразу беседа
+        lead = re.sub(r"^(?:(?:альтрон|а|ну|слушай|пожалуйста|давай|теперь)[,\s]+)+", "", p).split()
+        w0 = lead[0].strip(",.!?") if lead else ""
+        if lead and len(lead) >= 2 and task_agent.IMPERATIVE.search(w0) and not task_agent.CHATTY.match(w0) \
+                and (not re.search(r"(?:ой|ый|ий|ть|ться)$", w0) or re.match(r"(?:от|за|у|по|при|пере)(?:крой|мой|строй|покой|двой|трой)$|(?:крой|строй)$", w0)) \
+                and not w0.endswith("ии") \
+                and not re.match(r"^(?:если|при|корень|сами|пусть|опять|теперь|вчера|очень|семь|восемь|пять|шесть|девять|десять|\w+дцать)$", w0) \
+                and not TALK.search(t) and not re.match(r"^(?:расскажи|объясни|придумай|сочини|посоветуй|подскажи|опиши|представь|"
+                                                        r"назови|перечисли|сравни|переведи|повтори|спой|пошути|угадай|продолжи|ответь)\b", w0):
+            return None
         return "chat"    # вопрос/разговор без единого слова-команды: регулярки его не поймают
+    if TALK.search(t) and not TALK_NOT.search(t):
+        return "chat"    # 20.12: «дай идеи для YouTube канала», «почему…», «объясни…» — ясная беседа, мозг-переводчик (+2 с) не нужен
     return None
 
 
@@ -222,7 +388,7 @@ def _ask(sys_: str, user: str, timeout: float):
     if ASK is not None:
         return ASK(sys_, user, timeout)
     import netwatch
-    if netwatch.is_offline():
+    if netwatch.is_offline() or netwatch.egress_down():   # 21.12 opt: быстрый сторож голоса — не ждать облако 2,5–4,6 с
         return None
     return _race(sys_, user, timeout)
 
@@ -256,6 +422,26 @@ def _one(prov, sys_: str, user: str, timeout: float):
     try:
         if "c" not in _HTTP:   # 06.12: одно тёплое соединение (keep-alive) вместо нового TLS на каждую фразу: −0,3–0,6 с
             _HTTP["c"] = httpx.Client(limits=httpx.Limits(keepalive_expiry=90))
+        if "api.anthropic.com" in url:
+            # 21.12 opt: родной /v1/messages вместо совместимого входа — без скрытого мышления и с кэшем подсказки на час.
+            # Замер на 80 фразах, которые идут в мозг-переводчик (Sonnet): 74/80 → 77/80, медиана 1,29 → 0,76 с,
+            # 90% 2,19 → 0,89 с, без ответа 2 → 0.
+            import claude_fast
+            body = {"model": model, "max_tokens": extra.get("max_tokens", 400),
+                    "system": [{"type": "text", "text": sys_, "cache_control": {"type": "ephemeral", "ttl": claude_fast.CACHE_TTL}}],
+                    "messages": [{"role": "user", "content": user}]}
+            off = claude_fast.NO_THINK.get(next((k for k in claude_fast.NO_THINK if k in model), ""))
+            if off and model not in claude_fast._THINK_BAD:
+                body["thinking"] = off
+            r = _HTTP["c"].post(claude_fast.URL, timeout=httpx.Timeout(timeout, connect=min(timeout, 1.5)), json=body,
+                                headers={"x-api-key": key.read_text().strip(), "anthropic-version": "2023-06-01"})
+            if r.status_code in (401, 402, 403, 404, 429, 529):
+                _OFFM[model] = time.time() + (3600 if "credit" in r.text else 60)
+                return None
+            r.raise_for_status()
+            txt = "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text")
+            a, b = txt.find("{"), txt.rfind("}")
+            return json.loads(txt[a:b + 1] if a >= 0 and b > a else txt)
         r = _HTTP["c"].post(url, timeout=httpx.Timeout(timeout, connect=min(timeout, 1.5)),
                        headers={"Authorization": "Bearer " + key.read_text().strip()},
                        json={"model": model, **({} if "anthropic" in url else {"response_format": {"type": "json_object"}}),
@@ -293,7 +479,7 @@ def _provs():
 
 
 def _race(sys_: str, user: str, timeout: float):
-    """Groq 20b (~0,4 с) → лимит — Groq 120b → Gemini/Haiku. Нет ответа за 0,7 с — параллельно следующий. Первый побеждает."""
+    """Порядок _provs(): Sonnet → Haiku → Groq 20b → Gemini → прочие. Нет ответа за HEDGE (1,0 с) — параллельно следующий. Первый побеждает."""
     now = time.time()
     provs = [p for p in _provs() if _OFFM.get(p[2], 0) <= now and p[1].exists()][:4]
     if not provs:
@@ -361,6 +547,18 @@ def _embed_route(t: str) -> str | None:
         return None
 
 
+PAST_TALK = re.compile(r"\b(?:мы\s+же\s+(?:договорились|договаривались|решили|обсуждали|говорили)|я\s+же\s+(?:говорил|просил|рассказывал|сказал)"
+                       r"|что\s+я\s+(?:просил|говорил|рассказывал)|(?:как|о\s+ч[её]м)\s+мы\s+договорились|ты\s+же\s+обещал)\b")
+
+
+def _not_cmd(t: str) -> bool:
+    try:
+        import understand as _u
+        return _u.not_command(t)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def understand(text: str, state: dict | None = None, timeout: float = 4.0, force: bool = False) -> dict:
     """→ {"kind": chain|chat|skill|agent, "ru", "cmd", "via": fast|cache|llm|offline, "ms"}."""
     t0 = time.time()
@@ -370,9 +568,22 @@ def understand(text: str, state: dict | None = None, timeout: float = 4.0, force
     if app:
         res.update(kind="skill", ru=app, cmd=app, how="app", ms=int((time.time() - t0) * 1000))
         return res
+    _tl = t.lower().replace("ё", "е")
+    if re.search(r"\bв\s+(?:делах|планах|списке\s+дел)\b|\b(?:я\s+)?(?:уже\s+)?(?:закончил|сделал|сдал)\b.*\?$", _tl) and not re.search(
+            r"ютуб|youtube|yutub|выклад|vyklad|шортс|канал|загруз|zagruz|очеред", _tl):   # 21.12 r3: «видео про Хуфу ещё в делах?» — дела, не автовыкладка
+        res.update(kind="chat", ms=int((time.time() - t0) * 1000))
+        return res
+    if PAST_TALK.search(t.lower().replace("ё", "е")):   # 21.12 r3-memory: «мы же договорились…» — вопрос о прошлом разговоре,
+        res.update(kind="chat", ms=int((time.time() - t0) * 1000))   # не календарь/напоминание из кэша смысла
+        return res
     f = None if force else fast(t, state)
+    if f is None and not force and not (state and (state.get("pending") or state.get("install_pending"))):
+        parts = split_cmds(t)
+        if parts:
+            res.update(kind="skill", cmd=" ;; ".join(parts), how="split", ms=int((time.time() - t0) * 1000))
+            return res
     if f in ("chain", "chat") and not (state and (state.get("pending") or state.get("install_pending"))) \
-            and not t.startswith(("$", "/", "~", "http")):
+            and not t.startswith(("$", "/", "~", "http")) and not _not_cmd(t):   # аудит #50: «не делай громче» эмбеддинг не превращает в «громче»
         import intents
         if intents.norm(t) not in _exact():
             cmd = _embed_route(t)   # «сделай погромче», «убавь звук и следующая песня» — регулярки/беседа их не поймут
@@ -422,6 +633,29 @@ def understand(text: str, state: dict | None = None, timeout: float = 4.0, force
             _load()[k] = [p["kind"], p["ru"], p["cmd"], int(time.time()), _ver()]
             _save()
     return res
+
+
+def will_ask(text: str, state: dict | None = None) -> bool:
+    """Пойдёт ли understand() к мозгу-переводчику (нет быстрого решения и нет кэша). 20.12: listen в этом случае
+    заранее запускает ответ беседы — если переводчик скажет «chat», первое слово звучит на 1–2 с раньше."""
+    t = text.strip()
+    try:
+        import intents
+        # 21.12 opt: латиницу (узбекский, транслит) больше не исключаем — переводчик на ней 0,7–2,1 с (журнал: до 4,4 с),
+        # замер 8 фраз: первое слово медиана 1,70 → 1,01 с, максимум 3,09 → 2,14 с; команду заготовка не озвучит (fits/STREAM)
+        if not t or (state and (state.get("pending") or state.get("_routing") or state.get("_agent"))):
+            return False
+        if open_app(t) or fast(t, state) is not None:
+            return False
+        k = _key(t)
+        if len(k.split()) > 2 and not DEICTIC.search(k):
+            with _lock:
+                hit = _load().get(k)
+            if hit and time.time() - hit[3] < 7 * 86400 and len(hit) > 4 and hit[4] == _ver():
+                return False
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def forget(text: str) -> None:
@@ -487,6 +721,47 @@ def check(live: bool = False, verbose: bool = True) -> tuple[int, int, list]:
     return ok, len(CASES), fails
 
 
+# 20.12 вечер: проверочный набор «открой <приложение>» — падежи, ослышки, узбекский, и фразы, которые НЕ приложения.
+# (фраза после имени, ожидаемое приложение или None)
+OPEN_CASES = [
+ ("открой Safari", "Safari"), ("от Кройсафари.", "Safari"), ("от крой сафари", "Safari"), ("открой сафари.", "Safari"), ("аткрой сафари", "Safari"),
+ ("открой сообщение.", "Messages"), ("открой сообщения", "Messages"), ("открой сообщении", "Messages"), ("запусти сообщения", "Messages"),
+ ("открой приложение сообщения", "Messages"), ("открой калькулятор", "Calculator"), ("открой калькулятора", "Calculator"), ("открой кулькулятор", "Calculator"),
+ ("открой-ка калькулятор", "Calculator"), ("открой заметки", "Notes"), ("открой заметку", "Notes"), ("открой, пожалуйста, заметки", "Notes"),
+ ("открой терминал", "Terminal"), ("запусти терминал!", "Terminal"), ("открой финдер", "Finder"), ("открой файндер", "Finder"),
+ ("открой настройки", "System Settings"), ("открой настройку", "System Settings"), ("открой календарь", "Calendar"), ("открой почту", "Mail"),
+ ("открой мне фейстайм", "FaceTime"), ("открой напоминания", "Reminders"), ("открой карты", "Maps"),
+ ("открой каль", "Calculator"), ("открой сафа", "Safari"), ("открой терми", "Terminal"),   # 21.12 r3: обрыв распознавания
+ ("safari ni och", "Safari"), ("Safarini och", "Safari"), ("kalkulyatorni och", "Calculator"), ("otkroy safari", "Safari"), ("open Safari", "Safari"),
+ # не приложения — быстрый путь молчит
+ ("открой сообщение от мамы", None), ("открой последнее видео на канале", None), ("открой чат", None), ("открой файл отчёт", None),
+ ("открой дверь", None), ("открой нас", None), ("открой кал", None), ("открой ютуб", None), ("открой сайт олх", None), ("открой", None),
+]
+
+
+def check_open(verbose: bool = True) -> tuple[int, int]:
+    """Быстрый путь «открой X»: venv/bin/python core/meaning.py --open"""
+    try:
+        import voice_asr
+        fix = voice_asr.fix_words
+    except Exception:  # noqa: BLE001
+        fix = lambda x: x  # noqa: E731
+    ok = 0
+    for ph, want in OPEN_CASES:
+        got = open_app(fix(ph))
+        got = got[7:] if got else None
+        ok += got == want
+        if verbose and got != want:
+            print(f"❌ {ph:40} ждали {want} → {got}")
+    if verbose:
+        print(f"«открой X»: {ok}/{len(OPEN_CASES)}")
+    return ok, len(OPEN_CASES)
+
+
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    check(live="--live" in sys.argv)
+    if "--open" in sys.argv:
+        check_open()
+    else:
+        check(live="--live" in sys.argv)
+        check_open()

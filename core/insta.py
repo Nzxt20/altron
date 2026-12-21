@@ -227,10 +227,13 @@ def publish_draft(did: int, when: float | None = None) -> str:
     files = [Path(f) for f in x["files"]]
     urls = [f for f in x["files"] if f.startswith("https://")]
     try:
-        if postiz_ready() and all(f.exists() for f in files if not str(f).startswith("https:")):
+        if postiz_ready() and not urls and all(f.exists() for f in files):   # 21.12 hunt-b: ссылки Postiz не берёт — был пост без видео
             res = pz_publish([f for f in files if f.exists()], x["caption"], tuple(x.get("nets") or ["instagram"]), when=when)
         elif graph_ready() and urls and len(urls) == len(files):
             res = graph_publish(x["kind"], urls, x["caption"])
+        elif postiz_ready() and urls and not graph_ready():
+            return ("Не публикую: в черновике ссылки, а Postiz заливает только файлы с Мака. "
+                    "Скачайте файлы и сделайте черновик с путями (~/…), или подключите Instagram API для ссылок.")
         elif graph_ready():
             res = ("Instagram API берёт файлы только по публичной ссылке (https://…). Подключите Postiz (он сам заливает "
                    "файлы) или дайте ссылки на файлы в черновике.")
@@ -303,8 +306,16 @@ def poll_comments(send=None) -> list[dict]:
     if not out:
         return out
     if comment_mode() == "auto":
+        bad = []
         for r in out:
-            (send or dm_comment)(r["comment"], r["answer"])
+            try:   # 21.12 hunt-b: один сбой не теряет остальных (seen уже сохранён) — несработавшие в очередь «да»
+                (send or dm_comment)(r["comment"], r["answer"])
+            except Exception:  # noqa: BLE001
+                bad.append(r)
+        if bad:
+            _jsave(MEM / "dm_queue.json", (_jload(MEM / "dm_queue.json", []) + bad)[-200:])
+            _push("⚠️ Instagram: прайс в директ не ушёл " + ", ".join(f"@{r['user']}" for r in bad[:10]) +
+                  ". Повторить: «отправь цены в директ» + «да».")
     else:
         q = _jload(MEM / "dm_queue.json", [])
         q += out
@@ -334,19 +345,21 @@ def dm_comment(comment_id: str, text: str) -> None:
 
 def send_queue() -> str:
     q = _jload(MEM / "dm_queue.json", [])
-    n, bad = 0, 0
+    n, left = 0, []
     for r in q:
         try:
             dm_comment(r["comment"], r["answer"])
             n += 1
         except Exception:  # noqa: BLE001
-            bad += 1
-    _jsave(MEM / "dm_queue.json", [])
-    return f"Отправил прайс в директ: {n}" + (f", не ушло: {bad}" if bad else "") + "."
+            left.append(r)
+    _jsave(MEM / "dm_queue.json", left)   # 21.12 hunt-b: несработавшие не стираем молча
+    if not n and left:
+        return f"Прайс в директ не ушёл никому ({len(left)}), оставил в очереди."
+    return f"Отправил прайс в директ: {n}" + (f", не ушло: {len(left)} (остались в очереди)" if left else "") + "."
 
 
 # ---------- голос / чат ----------
-IG = re.compile(r"инстаграм\w*|instagram|инсту|рилс\w*|reels|карусел\w*|директ|tiktok|тикток", re.I)
+IG = re.compile(r"инстаграм\w*|instagram|инсту|рилс\w*|reels|карусел\w*|директ(?!ор)|tiktok|тикток", re.I)   # 21.12 hunt-b: не «директор»
 
 
 def handle2(text: str, low: str, state: dict) -> str | None:
@@ -387,7 +400,7 @@ def handle2(text: str, low: str, state: dict) -> str | None:
             return NEED_KEY
         state["pending"] = (f"отправить прайс в директ {len(q)} людям", send_queue, time.time(), "send:ig_dm", "high")
         return "\n".join(f"@{r['user']}: {r['answer'][:120]}" for r in q[:8]) + f"\n\nОтправить {len(q)}? Скажите «да»."
-    if m := re.search(r"(автоответ\w*|комментари\w*).{0,30}(выключ|включ|черновик)", low):
+    if (m := re.search(r"(автоответ\w*|комментари\w*).{0,30}(выключ|включ|черновик)", low)) and ("директ" not in low or "коммент" in low):   # 21.12 hunt-b
         mode_ = "off" if "выключ" in m.group(2) else "auto" if "включ" in m.group(2) and "черновик" not in low else "draft"
         MEM.mkdir(parents=True, exist_ok=True)
         CMODE.write_text(mode_)
@@ -398,7 +411,7 @@ def handle2(text: str, low: str, state: dict) -> str | None:
         nets = ["instagram"] + (["tiktok"] if re.search(r"tiktok|тикток|везде|кросс", low) else []) + \
             (["youtube"] if re.search(r"шортс|shorts|везде|кросс", low) else [])
         return make_draft(files, (m.group(2) or "").strip() or OWN.shop('name', 'мой магазин'), nets=nets, notify=False)
-    if re.search(r"ответ\w*\s+в\s+директ", low):
+    if re.search(r"(?<!авто)ответ\w*\s+в\s+директ", low) and not re.search(r"выключ|включ", low):   # 21.12 hunt-b: «выключи автоответ в директе» — не отправка
         q = _jload(MEM / "dm_drafts.json", [])
         if not q:
             return "Черновиков ответов в директ нет."
@@ -406,8 +419,8 @@ def handle2(text: str, low: str, state: dict) -> str | None:
             return NEED_KEY
         state["pending"] = (f"отправить {len(q)} ответов в директ Instagram", send_dm_drafts, time.time(), "send:ig_dm", "high")
         return "\n".join(f"@{r['name']}: {r['answer'][:120]}" for r in q[:8]) + f"\n\nОтправить {len(q)}? Скажите «да»."
-    if m := re.search(r"директ\w*.{0,20}(выключ|включ|черновик)", low):
-        mode_ = "off" if "выключ" in m.group(1) else "draft" if "черновик" in low else "auto"
+    if m := re.search(r"директ(?!ор)\w*.{0,20}(выключ|включ|черновик)|(выключ|включ)\w*.{0,30}директ(?!ор)", low):
+        mode_ = "off" if "выключ" in (m.group(1) or m.group(2)) else "draft" if "черновик" in low else "auto"
         MEM.mkdir(parents=True, exist_ok=True)
         DMMODE.write_text(mode_)
         return {"off": "Автоответ в директ выключен.", "auto": "Директ: отвечаю клиентам сам (горячих передаю вам).",
@@ -424,7 +437,7 @@ def handle2(text: str, low: str, state: dict) -> str | None:
     if re.search(r"лайк\w*|подпис\w*\s+на\s+(всех|людей)|массфоллов|автолайк", low):
         return ("Автолайки и массподписки не делаю: у Instagram нет такого API, а боты за это блокируют аккаунт. "
                 "Могу скрывать спам в комментариях и отвечать в директ.")
-    if re.search(r"статус|подключ|ключ", low):
+    if re.search(r"статус|подключ|\bключ", low):   # 21.12 hunt-b: «включи/выключи рилс» — не статус ключей
         return ("Instagram API: " + ("есть ключ" if graph_ready() else "нет ключа") + "; Postiz: " +
                 ("есть ключ" if postiz_ready() else "нет ключа") + f"; комменты «цена»: {comment_mode()}.")
     return None
@@ -510,8 +523,13 @@ def poll_dms(send=None) -> list[dict]:
                 hand = sales.handoff("ig", igsid, "директ Instagram")
                 _push(f"{hand}\nКлиенту предложено: «{txt}». Ответьте в Instagram сами.")
             elif dm_mode() == "auto":
-                (send or dm_send)(igsid, txt)
-                sales.touch("ig", igsid, name, txt, "out")
+                try:   # 21.12 hunt-b: сбой отправки рушил опрос до сохранения seen → прочим клиентам ответ уходил повторно
+                    (send or dm_send)(igsid, txt)
+                    _jsave(MEM / "dm_seen.json", sorted(seen)[-5000:])
+                    sales.touch("ig", igsid, name, txt, "out")
+                except Exception as e:  # noqa: BLE001
+                    rec["failed"] = str(e)[:100]
+                    _push(f"⚠️ Instagram @{name}: автоответ не ушёл ({str(e)[:100]}). Клиент: «{m['message'][:300]}». Ответьте сами.")
             else:
                 q = _jload(MEM / "dm_drafts.json", [])
                 q.append(rec)
@@ -531,14 +549,16 @@ def _push(text: str) -> None:
 
 def send_dm_drafts() -> str:
     q = _jload(MEM / "dm_drafts.json", [])
-    n = 0
+    n, left = 0, []
     for r in q:
         try:
             dm_send(r["igsid"], r["answer"])
             n += 1
         except Exception:  # noqa: BLE001
-            pass
-    _jsave(MEM / "dm_drafts.json", [])
+            left.append(r)
+    _jsave(MEM / "dm_drafts.json", left)   # 21.12 hunt-b: несработавшие не стираем молча
+    if not n and left:
+        return f"Ответы в директ не ушли ({len(left)}): директ открыт только 24 ч после сообщения клиента. Оставил в черновиках."
     return f"Отправил ответов в директ: {n} из {len(q)} (директ открыт 24 ч после сообщения клиента)."
 
 

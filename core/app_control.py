@@ -187,11 +187,14 @@ def command(text: str, state: dict) -> str | None:
     if k == "unreal":   # 05.12: Unreal Engine 5.8 на SSD — клип танка с движущимися гусеницами
         if re.search(r"статус|работает|подключ|проверь", low) and not re.search(VERB, low):
             return mcp("unreal", "ue_status", {})[:600]
-        if re.search(VERB + r"|ролик|клип|видео|танк", low):
+        # nb103: только команда целиком («[анрил,] сделай/сними/отрендери … ролик/клип/видео/танк»); вопросы и поиск — мозгу
+        u = re.sub(r"^(?:(?:в\s+)?(?:анр[иеэ]л\w*|unreal\w*|ue\s?5)[,\s]+)?(?:пожалуйста\s+|давай\s+)?", "", low)
+        if re.match(VERB + r"|сними\b|запусти\s+рендер", u) and re.search(r"ролик|клип|видео|танк|рендер", u) \
+                and not re.search(r"\b(?:про|о|об)\s+(?:анр[иеэ]л|unreal|ue\s?5)", u):
             import app_mcp
             m2 = re.search(r"(\d+)\s*(с|сек)", low)
             return app_mcp.u_tank_clip({"seconds": int(m2.group(1)) if m2 else 8})
-        if re.search(r"(открой|запусти|включи)", low):
+        if re.match(r"(?:открой|запусти|включи)\s+(?:мне\s+)?(?:редактор\s+|проект\s+)?(?:анр[иеэ]л|unreal|ue\s?5)", u):
             import ue_engine
             subprocess.Popen([str(ue_engine.EDITOR), str(ue_engine.PROJ)], start_new_session=True)
             return "Открываю Unreal Engine (проект Альтрона)."

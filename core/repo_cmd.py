@@ -208,6 +208,9 @@ def command(text: str) -> str | None:
     rest = t[m.end():].strip()
     rest = re.sub(r"\s+(?:как|kak)\s+(?:проект|proekt)\w*.*$|\s+(?:в|v)\s+(?:finder|файндер\w*|фаиндер\w*).*$", "", rest, flags=re.I)
     rest = re.sub(r"^(?:папк\w*|papk\w*|репо\w*|repo\w*|проект\w*|proekt\w*|с\s+|s\s+)+\s*", "", rest, flags=re.I).strip(" ,.!?")
+    # 21.12 r3-bugs: «открой папку загрузки и найди там самый большой файл» → «Не нашёл папку „загрузки и найди…“»
+    if re.search(r"\s(?:и|а\s+потом|потом|затем|и\s+потом)\s+\w{3,}", rest) and not find_dir(rest):
+        return None
     this = not rest or bool(THIS.match(rest))
     path = None if this else find_dir(rest)
     if this:

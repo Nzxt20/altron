@@ -103,6 +103,7 @@ def poll_slack() -> int:
     allowed, n = _allowed("Slack"), 0
     for m in sorted(j.get("messages", []), key=lambda x: float(x["ts"])):
         st["slack_ts"] = m["ts"]
+        _save(st)   # hunt-e HE10: курсор — до ответа: сбой посреди пачки не выполнит те же команды второй раз
         if m.get("bot_id") or m.get("subtype") or m.get("user") not in allowed or not (m.get("text") or "").strip():
             continue
         ans = _ask(m["text"], f"slack-{m['user']}")
@@ -133,6 +134,7 @@ def poll_discord() -> int:
     allowed, n = _allowed("Discord"), 0
     for m in sorted(msgs, key=lambda x: int(x["id"])):
         st["discord_id"] = m["id"]
+        _save(st)   # hunt-e HE10
         a = m.get("author") or {}
         if a.get("bot") or a.get("id") not in allowed or not (m.get("content") or "").strip():
             continue
@@ -173,6 +175,8 @@ def poll_matrix(timeout_ms: int = 0) -> int:
             _notice_once("matrix_e2ee", "Matrix: комната зашифрована (E2EE) — Альтрон читает только открытые комнаты.")
             continue
         body = (e.get("content") or {})
+        if (e.get("unsigned") or {}).get("transaction_id"):   # hunt-e HE12: отправлено этим же токеном — это наш ответ
+            continue
         if e.get("type") != "m.room.message" or body.get("msgtype") != "m.text" or e.get("sender") not in allowed:
             continue
         ans = _ask(body.get("body", ""), f"matrix-{e['sender']}")

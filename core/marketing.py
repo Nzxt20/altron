@@ -196,7 +196,7 @@ def audience_text(state: dict) -> str:
         return ("Нет лидов с согласием (consent=true) и телефоном/почтой в CRM, выгружать нечего. "
                 "Без согласия человека в аудиторию не добавляю. Поле consent нужно ставить, когда клиент сам согласился.")
     tok, acc = _key("MetaAds", "token.txt"), _key("MetaAds", "ad_account_id.txt")
-    base = f"CSV с хешами (SHA-256) на {n} контактов: {f}\nМожно загрузить вручную в Ads Manager → Аудитории."
+    base = f"CSV с хешами (SHA-256) на {__import__('ru_plural').pl(n, 'контакт', 'контакта', 'контактов')}: {f}\nМожно загрузить вручную в Ads Manager → Аудитории."
     if not (tok and acc):
         return base + "\n" + need("MetaAds (токен и номер кабинета для загрузки аудитории)", "MetaAds/token.txt и ad_account_id.txt")
     acc = acc if acc.startswith("act_") else "act_" + acc
@@ -213,7 +213,7 @@ def audience_text(state: dict) -> str:
         r2 = httpx.post(f"https://graph.facebook.com/v21.0/{aid}/users", timeout=120,
                         data={"payload": json.dumps({"schema": ["EMAIL_SHA256", "PHONE_SHA256"], "data": rows}), "access_token": tok})
         return "Аудитория загружена." if r2.status_code < 400 else f"Meta не принял контакты: {r2.text[:150]}"
-    return _ask(state, f"загрузить аудиторию ({n}) в Meta", go, base + f"\nЗагрузить {n} контактов в Meta?")
+    return _ask(state, f"загрузить аудиторию ({n}) в Meta", go, base + f"\nЗагрузить {__import__('ru_plural').pl(n, 'контакт', 'контакта', 'контактов')} в Meta?")
 
 
 def newsletter(topic: str, state: dict) -> str:
@@ -594,6 +594,10 @@ def handle(text: str, low: str, state: dict) -> str | None:
         if m := re.search(r"(?:напиши|сделай)?\s*(?:seo\s*)?стать[юя]\s+(?:в\s+блог|для\s+блога)\s+про\s+(.+)", t, re.I | re.S) or \
                 re.search(r"блог.{0,10}про\s+(.+)", t, re.I | re.S):
             return blog_text(m.group(1).strip())
+        if re.search(r"(?:напиши|сделай)\s+(?:seo\s*)?стать", low):
+            return None   # 21.12 hunt-b: «напиши статью про таблетки/аудиторию/тренды» — не выгрузка таблиц/аудиторий, а обычная статья
+        if re.search(r"что\s+такое|что\s+значит|зачем\s+нуж|как\s+работает", low):
+            return None   # 21.12 hunt-b: вопрос «что такое лид-магнит?» — не создание гайда
         if re.search(r"аудитори", low):
             return audience_text(state)
         if m := re.search(r"рассылк\w*\s+в\s+телеграм\w*\s*(?:про|:)?\s*(.+)", t, re.I | re.S):

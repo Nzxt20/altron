@@ -57,8 +57,9 @@ def tz_line() -> str:
     """Строка для промпта: часовой пояс хозяина и его местное время."""
     n = owner_now()
     off = n.utcoffset()
-    h = int(off.total_seconds() // 3600) if off else 0
-    return f"Часовой пояс хозяина: {owner_tz()} (UTC{h:+d}), у него сейчас {n:%H:%M %d.%m}."
+    s = int(off.total_seconds()) if off else 0   # 21.12 hunt-f HF5: Индия +5:30 была «UTC+5», Ньюфаундленд −3:30 — «UTC-4»
+    h = f"{'+' if s >= 0 else '-'}{abs(s) // 3600}" + (f":{abs(s) % 3600 // 60:02d}" if abs(s) % 3600 else "")
+    return f"Часовой пояс хозяина: {owner_tz()} (UTC{h}), у него сейчас {n:%H:%M %d.%m}."
 
 
 def _tz_cmd(low: str, text: str) -> str | None:
@@ -106,9 +107,9 @@ def _place() -> tuple[str, str, str] | None:
     return f"geo:{g[0]},{g[1]}", f"timings/{{d}}?latitude={g[0]}&longitude={g[1]}", "по геолокации"
 
 
-def timings(day: dt.date | None = None) -> dict[str, str] | None:
+def timings(day: dt.date | None = None, pl: tuple | None = None) -> dict[str, str] | None:
     day = day or owner_now().date()
-    pl = _place()
+    pl = pl or _place()
     if not pl:
         return None
     c = _cache()
@@ -120,6 +121,7 @@ def timings(day: dt.date | None = None) -> dict[str, str] | None:
         tm = j["data"]["timings"]
         out = {k: re.match(r"\d\d:\d\d", tm[k]).group(0) for k, _, _ in NAMES}
         out["Sunrise"] = re.match(r"\d\d:\d\d", tm["Sunrise"]).group(0)
+        out["_tz"] = str(((j["data"].get("meta") or {}).get("timezone")) or "")   # 21.12 hunt-f HF6: пояс города намаза
     except Exception:  # noqa: BLE001
         return None
     c["days"] = {k: v for k, v in c["days"].items() if k >= (day - dt.timedelta(days=3)).isoformat()}
@@ -129,7 +131,11 @@ def timings(day: dt.date | None = None) -> dict[str, str] | None:
 
 
 def next_prayer(now: dt.datetime | None = None) -> tuple[str, str, int] | None:
-    now = now or owner_now()
+    if now is None:   # 21.12 hunt-f HF6: город намаза в другом поясе (Стамбул при поясе Ташкента) — считать по часам города
+        now = owner_now()
+        ptz = (timings(now.date()) or {}).get("_tz")
+        if ptz and ptz != owner_tz():
+            now = owner_now(ptz)
     tm = timings(now.date())
     if not tm:
         return None
@@ -145,14 +151,14 @@ def next_prayer(now: dt.datetime | None = None) -> tuple[str, str, int] | None:
     return "фаджр", tm2["Fajr"], 24 * 60 - cur + h * 60 + m
 
 
-def _times_text() -> str:
-    pl = _place()
+def _times_text(day: dt.date | None = None, pl: tuple | None = None) -> str:
+    pl = pl or _place()
     if not pl:
         return NEED_CITY
-    tm = timings()
+    tm = timings(day, pl)
     if not tm:
         return "Не получил время намаза: нет связи с api.aladhan.com. Попробуйте позже."
-    return f"Намаз сегодня ({pl[2]}): " + ", ".join(f"{ru} {tm[k]}" for k, ru, _ in NAMES) + f". Восход {tm['Sunrise']}."
+    return f"Намаз {'завтра' if day else 'сегодня'} ({pl[2]}): " + ", ".join(f"{ru} {tm[k]}" for k, ru, _ in NAMES) + f". Восход {tm['Sunrise']}."
 
 
 def log_prayer(name_ru: str) -> str:
@@ -190,7 +196,7 @@ def due(window_min: int = 10) -> list[str]:
     if 0 <= mins <= window_min and key not in c["reminded"]:
         c["reminded"] = {key: 1}
         U.save("prayer.json", c)
-        return [f"Через {mins} мин. {ru} намаз ({hhmm})."]
+        return [f"Через {__import__('ru_plural').pl(mins, 'минуту', 'минуты', 'минут')} {ru} намаз ({hhmm})."]
     return []
 
 
@@ -214,26 +220,78 @@ def command(text: str, state: dict | None = None) -> str | None:
         c = m.group(1).strip(" .!")
         try:
             cc = U.city(c)
-            c = cc[3] if cc else c[:1].upper() + c[1:]
         except Exception:  # noqa: BLE001
-            c = c[:1].upper() + c[1:]
+            cc = None
+        # 21.12 hunt-f HF4: «мой город красивый» / «мой город самый лучший в мире» записывались в config.yaml как город
+        if not cc and (len(c.split()) > 2 or re.search(r"(?:ый|ий|ой|ая|яя|ое|ее|ые|ие)$", c) or re.match(r"(?:это|такой|очень|не)\b", c)):
+            return None
+        c = cc[3] if cc else c[:1].upper() + c[1:]
         OWN.save(city_ru=c, city=c)
         return f"Запомнил: ваш город — {c}. Время намаза и погода теперь для него."
     m = NAME_RX.search(low) if "намаз" in low or re.match(r"^(?:прочитал|совершил)\w*\s+(?:фаджр|зухр|аср|магриб|хуфтон|ишо)", low) else None
     if m:
+        # 21.12 hunt-f HF2: «не совершил намаз фаджр» / «я прочитал зухр намаз?» записывались как прочитанные
+        if re.search(r"(?:^|\s)не\s+(?:прочитал|совершил|сделал)|\bли\b", low) or t.rstrip(" .!").endswith("?"):
+            return day_report()
         w = m.group(1)
         ru = next((r_ for _, r_, alt in NAMES if w in (r_, alt) or (w == "ишо" and r_ == "хуфтон")), "зухр")
         return log_prayer(ru)
-    if re.match(r"^(?:время|расписание)\s+намаз\w*(?:\s+сегодня)?$|^когда\s+намаз\??$|^намаз\s+сегодня$", low):
+    m = re.match(r"^(?:(?:какое|скажи|подскажи)\s+)?(?:время|расписание)\s+намаз\w*\s+(?:сегодня\s+)?(?:в|во)\s+([а-яёa-z][а-яёa-z\- ]{1,30})$", low)
+    if m:   # 21.12 hunt-f HF19: «время намаза в Москве» уходило мозгу — тот выдумывал время
+        cc = U.city(m.group(1))
+        name = cc[3] if cc else m.group(1).strip().title()
+        pl = ((f"geo:{cc[0]},{cc[1]}", f"timings/{{d}}?latitude={cc[0]}&longitude={cc[1]}", name) if cc else
+              (f"city:{name}", f"timingsByAddress/{{d}}?address={quote(name)}", name))
+        r = _times_text(None, pl)
+        return r if r.startswith("Намаз") else f"Не получил время намаза для {name}. Попробуйте позже или уточните город."
+    if re.match(r"^(?:(?:какое|скажи|подскажи)\s+)?(?:время|расписание)\s+намаз\w*(?:\s+(?:на\s+)?сегодня)?$|^когда\s+намаз\??$"
+                r"|^намаз\s+(?:сегодня|когда)$|^во\s+сколько\s+намаз\w*(?:\s+сегодня)?$", low):
         return _times_text()
-    if re.match(r"^(?:когда\s+)?(?:следующ\w+|ближайш\w+)\s+намаз\??$|^когда\s+следующий\s+намаз\??$", low):
+    if re.match(r"^(?:(?:какое|скажи|подскажи)\s+)?(?:время|расписание)\s+намаз\w*\s+(?:на\s+)?завтра$|^намаз\s+завтра$", low):
+        return _times_text(owner_now().date() + dt.timedelta(days=1))   # 21.12 hunt-f HF3: раньше уходило мозгу — выдумывал время
+    m = re.match(r"^(?:когда|во\s+сколько)\s+(?:сегодня\s+)?(?:намаз\s+)?(фаджр|зухр|аср|магриб|хуфтон|ишо)(?:\s+намаз)?(?:\s+сегодня)?$", low)
+    if m:
+        if not _place():
+            return NEED_CITY
+        tm = timings()
+        if not tm:
+            return "Не получил время намаза: нет связи с api.aladhan.com."
+        k = next(k_ for k_, r_, _ in NAMES if r_ == m.group(1) or (m.group(1) == "ишо" and r_ == "хуфтон"))
+        return f"{RU[k][:1].upper() + RU[k][1:]} сегодня в {tm[k]}."
+    m = re.match(r"^(?:сколько\s+)?(?:осталось\s+|времени\s+)?до\s+(фаджр|зухр|аср|магриб|хуфтон|ишо)\w*(?:\s+намаза)?$", low)
+    if m and re.match(r"^(?:сколько|осталось)", low):   # 21.12 hunt-f HF21: «сколько до магриба» уходило мозгу — выдумывал время
+        if not _place():
+            return NEED_CITY
+        now = owner_now()
+        ptz = (timings(now.date()) or {}).get("_tz")
+        if ptz and ptz != owner_tz():
+            now = owner_now(ptz)
+        k = next(k_ for k_, r_, _ in NAMES if r_ == m.group(1) or (m.group(1) == "ишо" and r_ == "хуфтон"))
+        cur = now.hour * 60 + now.minute
+        tm = timings(now.date())
+        if tm and int(tm[k][:2]) * 60 + int(tm[k][3:5]) <= cur:
+            tm, when = timings(now.date() + dt.timedelta(days=1)), "завтра"
+        else:
+            when = "сегодня"
+        if not tm:
+            return "Не получил время намаза: нет связи с api.aladhan.com."
+        left = int(tm[k][:2]) * 60 + int(tm[k][3:5]) - cur + (24 * 60 if when == "завтра" else 0)
+        rp = __import__("ru_plural")
+        lt = (rp.pl(left // 60, "час", "часа", "часов") + (f" {rp.pl(left % 60, 'минуту', 'минуты', 'минут')}" if left % 60 else "")
+              if left >= 60 else rp.pl(left, "минуту", "минуты", "минут"))
+        return f"{RU[k][:1].upper() + RU[k][1:]} {when} в {tm[k]}, через {lt}."
+    if re.match(r"^(?:когда\s+)?(?:следующ\w+|ближайш\w+)\s+намаз\??$|^когда\s+следующий\s+намаз\??$"
+                r"|^сколько\s+(?:осталось\s+|времени\s+)?до\s+(?:следующего\s+|ближайшего\s+)?намаза$", low):
         if not _place():
             return NEED_CITY
         n = next_prayer()
         if not n:
             return "Не получил время намаза: нет связи с api.aladhan.com."
         ru, hhmm, mins = n
-        return f"Следующий: {ru} в {hhmm}, через {mins // 60} ч {mins % 60} мин." if mins >= 60 else f"Следующий: {ru} в {hhmm}, через {mins} мин."
+        rp = __import__("ru_plural")   # 21.12 bug-hunt: голосом было «через 4 ч 53 мин.»
+        left = (rp.pl(mins // 60, "час", "часа", "часов") + (f" {rp.pl(mins % 60, 'минуту', 'минуты', 'минут')}" if mins % 60 else "")
+                if mins >= 60 else rp.pl(mins, "минуту", "минуты", "минут"))
+        return f"Следующий: {ru} в {hhmm}, через {left}."
     if re.match(r"^(?:какие\s+)?намазы\s+(?:за\s+)?сегодня\??$|^сколько\s+намазов\s+(?:я\s+)?(?:прочитал\w*\s+)?сегодня\??$|^учет\s+намазов$", low):
         return day_report()
     if re.match(r"^напоминай\s+(?:мне\s+)?о\s+намаз\w*$", low):

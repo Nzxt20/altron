@@ -116,7 +116,14 @@ THINKING = re.compile(r"\s*(Here'?s a thinking process|Thinking Process|Okay, (t
 
 def clean(text: str) -> str:
     text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+    text = re.sub(r"<think>.*\Z", "", re.sub(r"\A.*?</think>", "", text, flags=re.S), flags=re.S).strip()   # 21.12 audit #122
     return text
+
+
+def is_draft(text: str) -> bool:
+    """21.12 audit #121: черновик — только при втором признаке: длинно или речь о «user/пользователе»."""
+    return bool(THINKING.match(text or "")) and (len(text) >= 300 or bool(re.search(
+        r"\buser\b|пользовател|/no_think|\bthe (question|request)\b", text, re.I)))
 
 
 def ask(model: str, messages: list[dict], via: str = "free", max_tokens: int = 1500,
@@ -163,8 +170,13 @@ def ask(model: str, messages: list[dict], via: str = "free", max_tokens: int = 1
     try:   # 03.12 jarvis-security: граница данных — секреты вырезаются, в строгом режиме PII токенами; аудит LLM
         import security_plus
         body["messages"], _mask = security_plus.boundary(body["messages"], via, model)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as e:  # noqa: BLE001 — 21.12 audit #136: защита сломана — без маскировки в облако не шлём
+        try:
+            import altron as _A
+            _A.log("llm_pool_boundary_error", via=via, error=str(e)[:200])
+        except Exception:  # noqa: BLE001
+            pass
+        raise RuntimeError(f"граница данных не сработала ({type(e).__name__}) — без маскировки не отправляю") from e
     try:
         import providers as _pv   # 758: keep-alive клиент на адрес (соединение и TLS-сессия переиспользуются)
         r = _pv.client(url).post(f"{url}/chat/completions", json=body, timeout=timeout,
@@ -177,14 +189,17 @@ def ask(model: str, messages: list[dict], via: str = "free", max_tokens: int = 1
         raise RateLimited(30, "Gemini: высокая нагрузка")
     if r.status_code >= 400:
         raise RuntimeError(f"{r.status_code}: {r.text[:200]}")
-    j = r.json()
-    if j.get("error"):
-        raise RuntimeError(str(j["error"])[:200])
-    msg = j["choices"][0]["message"]
+    try:   # 21.12 audit #135: не-JSON или пустой choices у одной модели не обрывает всю цепочку
+        j = r.json()
+        if j.get("error"):
+            raise RuntimeError(str(j["error"])[:200])
+        msg = j["choices"][0]["message"]
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
+        raise RuntimeError(f"битый ответ модели: {type(e).__name__}") from e
     out = clean(msg.get("content") or "")
     if not out:
         raise RuntimeError("пустой ответ (модель ушла в размышления)")
-    if THINKING.match(out) and not allow_draft:
+    if is_draft(out) and not allow_draft:
         raise RuntimeError("прислала черновик рассуждений вместо ответа")
     real = str(j.get("model") or model)
     if _mask:
@@ -223,8 +238,12 @@ def ask_any(chain: list[tuple[str, str]], messages: list[dict], **kw) -> tuple[s
 
 def ask_json(chain: list[tuple[str, str]], messages: list[dict], log=print, want: type | None = None, **kw):
     """Как ask_any, но ответ должен быть JSON: битый ответ → следующая модель. Вернёт (данные, модель)."""
+    import agent_kit as K   # 21.12 audit #147: тот же предохранитель и дневной бюджет фона, что у ask_any
+    import model_router as MR
     waits, last = [], ""
     for via, model in chain:
+        if K.breaker_open(f"{via}:{model}") or not MR.allow(via, background=True)[0]:
+            continue
         try:
             text, real = ask(model, messages, via=via, allow_draft=True, **kw)
             try:

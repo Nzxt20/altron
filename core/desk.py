@@ -176,7 +176,7 @@ def command(text: str) -> str | None:
     if DESK.match(t):
         p = desk()
         _open(p)
-        return f"Открыл рабочий стол с записками ({len(notes())} записок)."
+        return f"Открыл рабочий стол с записками ({__import__('ru_plural').pl(len(notes()), 'записка', 'записки', 'записок')})."
     if AGENTS.match(t):
         p = agents_page()
         _open(p)

@@ -235,8 +235,14 @@ def linear_add(title: str) -> str:
     if not team:
         return "В Linear не нашёл команду."
     r = _linear("mutation($t:String!,$i:String!){issueCreate(input:{title:$t,teamId:$i}){success issue{identifier}}}", {"t": title[:200], "i": team})
-    ident = (((r or {}).get("data") or {}).get("issueCreate") or {}).get("issue") or {}
-    return f"Создал задачу в Linear {ident.get('identifier', '')}."
+    if not isinstance(r, dict):   # 21.12 hunt-a HA17: _safe вернул строку ошибки — раньше падало на .get у строки
+        return str(r)
+    ic = ((r.get("data") or {}).get("issueCreate") or {})
+    ident = ic.get("issue") or {}
+    if not ic.get("success") or not ident.get("identifier"):   # 21.12 hunt-a HA17: раньше «Создал задачу» и при отказе Linear
+        err = "; ".join(str(e.get("message", e))[:80] for e in (r.get("errors") or [])[:2] if isinstance(e, dict))
+        return "Linear задачу не создал" + (f": {err}" if err else "") + "."
+    return f"Создал задачу в Linear {ident['identifier']}."
 
 
 def linear_list() -> str:
@@ -245,6 +251,8 @@ def linear_list() -> str:
     r = _linear("query{issues(first:8,filter:{state:{type:{nin:[\"completed\",\"canceled\"]}}}){nodes{identifier title}}}")
     if not isinstance(r, dict):
         return str(r)
+    if r.get("errors") and not r.get("data"):   # 21.12 hunt-a HA17: ошибка запроса — не «задач нет»
+        return "Linear ответил ошибкой: " + str((r["errors"][0] or {}).get("message", ""))[:100]
     rows = ((r.get("data") or {}).get("issues") or {}).get("nodes") or []
     return ("В Linear: " + "; ".join(f"{x['identifier']} {x['title'][:50]}" for x in rows) + ".") if rows else "В Linear открытых задач нет."
 
@@ -302,6 +310,15 @@ def cmd_search(q: str) -> str:
 
 
 # ---------- 424: исследуй компанию и отправь ----------
+def _done_say(text: str) -> None:
+    try:
+        import altron as A
+        A.STATE["_progress_said"] = False
+        A.progress(text)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def company_report(company: str, where: str, state: dict) -> str:
     import connectors
     if where == "slack" and not _conf("slack"):
@@ -314,12 +331,17 @@ def company_report(company: str, where: str, state: dict) -> str:
                 body = research.research(f"компания {company}: чем занимается, продукты, цены, новости, репутация", 4)
                 if where == "telegram":
                     import tg_bot
-                    tg_bot.push(f"Отчёт о компании {company}:\n{body}"[:3900])
+                    sent = tg_bot.push(f"Отчёт о компании {company}:\n{body}"[:3900])
+                    why = "" if sent else "Telegram-бот не настроен"
                 else:
-                    connectors.slack_send(f"Отчёт о компании {company}:\n{body}"[:3500])
-                _log("company_report", company=company, where=where)
+                    res = str(connectors.slack_send(f"Отчёт о компании {company}:\n{body}"[:3500]))
+                    sent, why = res.startswith("Отправил"), res[:120]
+                _log("company_report", company=company, where=where, ok=sent)
+                if not sent:   # 21.12 hunt-a HA18: раньше молча — хозяин ждал отчёт, который не придёт
+                    _done_say(f"Отчёт о «{company}» не отправил в {where}: {why}.")
             except Exception as e:  # noqa: BLE001
                 _log("company_report_error", error=str(e)[:150])
+                _done_say(f"Отчёт о «{company}» не собрал: {str(e)[:100]}.")
         threading.Thread(target=work, daemon=True).start()
         return f"Начал исследовать «{company}», отчёт придёт в {where}, это несколько минут."
     if _DRY():

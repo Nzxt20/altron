@@ -23,9 +23,18 @@ PAGES = "http://127.0.0.1:7778"
 DRY = bool(os.environ.get("ALTRON_SELFTEST"))
 
 
+def _local_hdr() -> dict:
+    try:   # 21.12 audit #259: ключ локального доступа к серверу чата (пока сервер его не требует)
+        import security_ops
+        return security_ops.local_headers()
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def _get(path: str, body: dict | None = None):
     req = urllib.request.Request(MAIN + path, data=json.dumps(body).encode() if body is not None else None,
-                                 headers={"Content-Type": "application/json"}, method="POST" if body is not None else "GET")
+                                 headers={"Content-Type": "application/json", **_local_hdr()},   # 21.12 audit #259
+                                 method="POST" if body is not None else "GET")
     with urllib.request.urlopen(req, timeout=2) as r:
         return json.loads(r.read().decode() or "{}")
 

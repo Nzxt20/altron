@@ -74,7 +74,7 @@ def pick_kind(phrase: str, labels: list[str], series: list[list[float]]) -> str:
 
 def _num(s) -> float | None:
     try:
-        return float(re.sub(r"[\s ]", "", str(s)).replace(",", ".").rstrip("%"))
+        return float(re.sub(r"[\s\u00a0\u202f$€₽£]", "", str(s)).replace(",", ".").rstrip("%"))   # «$30» было None
     except ValueError:
         return None
 
@@ -82,9 +82,27 @@ def _num(s) -> float | None:
 def parse_inline(s: str) -> tuple[list[str], list[list[float]]]:
     """«iPhone 40, Samsung 30» или «iPhone=40; Samsung=30»."""
     labels, vals = [], []
-    for part in re.split(r"[;,]\s*|\n", s):
-        m = re.match(r"^\s*(.+?)\s*[=:\-—]?\s*(-?\d[\d\s.,]*%?)\s*$", part)
+    # 21.12 bug-hunt: «A: 1,5; B: 2,5» резалось по десятичной запятой → [1, 2]; «пн 100 вт 200», «Q1=10 Q2=20» — одна метка
+    for part in re.split(r";\s*|\n|,(?!\d)\s*", s):
+        # 21.12 hunt-f HF22: «iPhone 15 40» было iPhone=1540, «Samsung S24 1 200» — 241 200, «падение -5%» — +5:
+        # значение — последнее число (пробелы только как разряды по 3 цифры), «-» перед числом — минус, а не разделитель
+        m = re.match(r"^\s*(.+?)\s*(?:[=:]|[-—](?=\s))?\s*(-?\d{1,3}(?:[ \u00a0]\d{3})+(?:[.,]\d+)?%?|-?\d+(?:[.,]\d+)?%?)\s*$", part)
         if m and _num(m.group(2)) is not None:
+            pairs = re.findall(r"([^\d=:;]*?[A-Za-zА-Яа-яЁё][\w ]*?)\s*[=:]?\s*(-?\d+(?:[.,]\d+)?%?)(?=\s|$)", part)
+            if re.search(r"\d", m.group(1)) and len(pairs) >= 2 and not re.search(r"\s[-—]\s", part):
+                for lb, v in pairs:
+                    labels.append(lb.strip(" :=").split(":")[-1].strip() or lb.strip())
+                    vals.append(_num(v))
+                continue
+            yv = re.match(r"^\s*(\d{1,4})\s+(-?\d+(?:[.,]\d+)?%?)\s*$", part)
+            if yv and not re.match(r"^\s*\d{1,3}(?:\s\d{3})+\s*$", part):   # «2020 100» — год и значение, не «2 020 100»
+                labels.append(yv.group(1))
+                vals.append(_num(yv.group(2)))
+                continue
+            if not re.search(r"[^\d\s.,%-]", m.group(1)) and _num(part.strip()) is not None:   # «1000, 2000» было [«1», «2»] и нули
+                labels.append(str(len(labels) + 1))
+                vals.append(_num(part.strip()))
+                continue
             labels.append(m.group(1).strip())
             vals.append(_num(m.group(2)))
     return labels, [vals] if vals else []
@@ -323,7 +341,7 @@ def cmd_schema(spec: str) -> str:
         return f"Схему не собрал: {str(e)[:80]}."
     _log("diagram", file=str(ex))
     _open(ex)
-    return f"Схема из {n} блоков: {ex} (откроется в Excalidraw, если он есть) и Mermaid-текст {mm}."
+    return f"Схема из {__import__('ru_plural').pl(n, 'блока', 'блоков', 'блоков')}: {ex} (откроется в Excalidraw, если он есть) и Mermaid-текст {mm}."
 
 
 # ---------- 963: доска вдохновения ----------
@@ -383,7 +401,7 @@ def cmd_mood(src: str) -> str:
     dest = moodboard(imgs, PICS / f"moodboard_{_stamp()}.jpg")
     _log("moodboard", file=str(dest), n=len(imgs))
     _open(dest)
-    return f"Доска из {len(imgs)} картинок: {dest}. Могу использовать её как основу: скажите «сделай сайт по доске»."
+    return f"Доска из {__import__('ru_plural').pl(len(imgs), 'картинки', 'картинок', 'картинок')}: {dest}. Могу использовать её как основу: скажите «сделай сайт по доске»."
 
 
 # ---------- команды ----------
@@ -399,7 +417,12 @@ def command(text: str, state: dict) -> str | None:
     if m := RX_SCHEMA.match(t):
         return cmd_schema(m.group("s"))
     if m := RX_CHART.match(t):
-        return cmd_chart((m.group("k") or ""), m.group("r").strip(" :"))
+        r = cmd_chart((m.group("k") or ""), m.group("r").strip(" :"))
+        # 21.12 hunt-f HF8: «составь график работы на неделю», «сделай график тренировок» — это расписание, а не диаграмма:
+        # раньше отвечали «Не вижу чисел…». Нет чисел, есть свои слова и не «диаграмма» — пусть отвечает мозг.
+        if r.startswith("Не вижу чисел") and m.group("r").strip(" :") and not re.search(r"диаграмм|кругов|столбчат|линейн|точечн", t, re.I):
+            return None
+        return r
     return None
 
 

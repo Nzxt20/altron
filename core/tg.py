@@ -157,7 +157,7 @@ def export_training(limit: int = 2000) -> str:
     out = A.MEM / "training" / "telegram-optin.jsonl"
     out.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
     A.log("tg_export", chats=len(o), pairs=len(rows))
-    return f"Собрал {len(rows)} примеров из {len(o)} разрешённых чатов (только на этом Mac)."
+    return f"Собрал {__import__('ru_plural').pl(len(rows), 'пример', 'примера', 'примеров')} из {__import__('ru_plural').pl(len(o), 'разрешённого чата', 'разрешённых чатов', 'разрешённых чатов')} (только на этом Mac)."
 
 
 def handle(t: str, low: str, state: dict) -> str | None:

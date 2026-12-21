@@ -118,8 +118,11 @@ def regress_clusters(rows: list[dict] | None = None) -> dict[str, tuple[int, int
         h = json.loads(hist.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         h = {}
-    for p in bad:
-        h[p] = h.get(p, 0) + 1
+    day, seen = dt.date.today().isoformat(), h.get("_day") if isinstance(h.get("_day"), dict) else {}
+    for p in bad:   # hunt-d HD6: «до» и «после» каждой правки звали это дважды за ночь — считаем раз в день
+        if seen.get(p) != day:
+            h[p], seen[p] = int(h.get(p, 0) or 0) + 1, day
+    h["_day"] = seen
     hist.write_text(json.dumps(h, ensure_ascii=False), encoding="utf-8")
     return {k: (v[0], v[1]) for k, v in out.items()}
 
@@ -131,7 +134,7 @@ def trust() -> str:
     except (OSError, ValueError):
         h = {}
     total = max(1, len(regress_load()))
-    again = [p for p, n in h.items() if n >= 2]
+    again = [p for p, n in h.items() if isinstance(n, int) and n >= 2]
     score = round(100 * (1 - len(again) / total))
     return f"Доверие к самоправке: {score}% (повторно ломались {len(again)} из {total} вечных фраз)" + \
         (f", например «{again[0][:60]}»" if again else "") + "."

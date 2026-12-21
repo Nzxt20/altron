@@ -73,7 +73,10 @@ def _push(text: str) -> None:
 
 
 def _slug(s: str, default: str = "x") -> str:
+    orig = s
     s = re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")
+    if not s and orig.strip():   # hunt-c HC15: русское имя → было просто default: второе «приложение/курс» за день затирало первое
+        return f"{default}-{hashlib.md5(orig.strip().lower().encode()).hexdigest()[:5]}"
     return s[:30] or default
 
 
@@ -216,8 +219,8 @@ def do_clone(arg: str) -> str:
         folder = CODE_DIR / name
         n, err = unzip_site(zp, folder)
         if err:
-            return f"Распаковал {n} файлов, но {err}."
-        return _finish(name, folder, f"Распаковал архив ({n} файлов) в ~/Altron-code/{name}.")
+            return f"Распаковал {__import__('ru_plural').pl(n, 'файл', 'файла', 'файлов')}, но {err}."
+        return _finish(name, folder, f"Распаковал архив ({__import__('ru_plural').pl(n, 'файл', 'файла', 'файлов')}) в ~/Altron-code/{name}.")
     if not arg.startswith("http"):
         arg = "https://" + arg
     host = urlparse(arg).netloc
@@ -228,7 +231,7 @@ def do_clone(arg: str) -> str:
     except Exception as e:  # noqa: BLE001
         return f"Не смог склонировать {host}: {str(e)[:150]}"
     extra = f" Пропустил {len(skipped)} (лимит {MAX_FILES} файлов или ошибка)." if skipped else ""
-    return _finish(name, folder, f"Склонировал {host}: {n} файлов в ~/Altron-code/{name} (статическая копия, скрипты сайта могут не работать).{extra}")
+    return _finish(name, folder, f"Склонировал {host}: {__import__('ru_plural').pl(n, 'файл', 'файла', 'файлов')} в ~/Altron-code/{name} (статическая копия, скрипты сайта могут не работать).{extra}")
 
 
 # ---------- 185 сжать страницу ----------
@@ -608,7 +611,7 @@ def _write_server(folder: Path, cfg: dict) -> None:
 def _restart(name: str, folder: Path, head: str) -> str:
     """Перезапуск именно этого проекта (чтобы подхватил app_server.py), чужие порты не трогаем."""
     wd = _wd()
-    st = wd._load().get(name)
+    st = wd.running().get(name)   # hunt-c HC16: только живой и отвечающий свой сервер (было: pid из файла — после перезагрузки чужой)
     if st:
         try:
             os.killpg(st["pid"], 15)
@@ -934,7 +937,7 @@ def do_chat_widget(text: str) -> str:
 # ---------- вход ----------
 R_CLONE = re.compile(r"(склонируй|клонируй|скопируй|clone)\s+(сайт|страниц\w*|site|архив)\s+(\S+)", re.I)
 R_COMPRESS = re.compile(r"(сожми|сократи|облегчи|compress)\s+(страниц\w*|сайт|page)\s+(\S+)", re.I)
-R_COURSE = re.compile(r"(сделай|создай|напиши|сверстай)\s+(мне\s+)?курс\w*\s+(?:про|по|о|об|на тему)?\s*(.+)", re.I)
+R_COURSE = re.compile(r"(сделай|создай|напиши|сверстай)\s+(мне\s+)?курс(?:ы|ик)?(?!\w|\s+(?:доллар|валют|евро|рубл|сум|юан|бит|обмен|акци))\s+(?:про|по|о|об|на тему)?\s*(.+)", re.I)
 R_APP = re.compile(r"(сделай|создай|напиши)\s+(мне\s+)?(приложени\w*|app)\s+(.+?)\s+с\s+(базой|бд|базой данных)\b", re.I)
 R_PORT = re.compile(r"(обнови|обновить|пересобери)\w*\s+(моё\s+|мое\s+)?портфолио", re.I)
 R_DESIGN = re.compile(r"дизайн[\s-]*систем\w*", re.I)
@@ -947,9 +950,10 @@ def handle(text: str) -> str | None:
     t = (text or "").strip()
     if not t or len(t) > 600:
         return None
-    if m := R_CLONE.search(t):
+    # hunt-c HC11: «скопируй страницу в заметки», «сократи страницу текста…» — не адрес, не перехватываю
+    if (m := R_CLONE.search(t)) and re.search(r"[./~]", m.group(3)):
         return do_clone(m.group(3))
-    if m := R_COMPRESS.search(t):
+    if (m := R_COMPRESS.search(t)) and re.search(r"[./~]", m.group(3)):
         return do_compress(m.group(3))
     if m := R_APP.search(t):
         return do_app(m.group(4))
@@ -959,8 +963,8 @@ def handle(text: str) -> str | None:
         return do_portfolio()
     if R_DESIGN.search(t) and re.search(r"сдела|созда|нужн|для\s+сайт|обнови", t, re.I):
         return do_design()
-    if R_FIGMA.search(t):
-        return do_figma(t)
+    if R_FIGMA.search(t) and re.search(r"figma\.com/|макет|в\s+(код|html|вёрстк|верстк)|сверста|переведи|конверт|\b[A-Za-z0-9]{15,30}\b", t, re.I):
+        return do_figma(t)   # hunt-c HC11: «открой фигму», «что такое фигма» — не конвертер
     if R_FORM.search(t):
         return do_form()
     if R_CHAT.search(t):

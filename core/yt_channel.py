@@ -46,7 +46,7 @@ TAGS_BASE = [OWN.shop("youtube").rstrip("/").split("@")[-1].split("/")[0], "об
 
 
 def out(msg: str) -> None:
-    print(time.strftime("%H:%M:%S"), msg, flush=True)
+    print(time.strftime("%F %T"), msg, flush=True)   # 21.12 аудит #376: с датой — журнал за недели читаем
 
 
 def cfg() -> dict:
@@ -162,6 +162,29 @@ def uz_lat(t: str) -> str:
     return "".join(res)
 
 
+_BRANDS = ("iphone", "ipad", "macbook", "airpods", "samsung", "galaxy", "redmi", "xiaomi", "poco", "honor", "huawei",
+           "pixel", "oppo", "vivo", "realme", "tecno", "infinix", "oneplus", "nokia", "motorola")
+_ALIAS = {"galaxy": "samsung", "redmi": "xiaomi", "poco": "xiaomi"}
+
+
+def foreign_brands(title: str, allowed: str) -> list[str]:
+    """Марки в названии, которых нет ни в имени исходного видео, ни в «В КАДРЕ». Пусто, если там марок нет вовсе."""
+    a = allowed.lower()
+    if not any(b in a for b in _BRANDS):
+        return []
+    found = re.findall(r"\b(" + "|".join(_BRANDS) + r")", title.lower())
+    return sorted({b for b in found if b not in a and _ALIAS.get(b, "\0") not in a})
+
+
+def drop_brands(title: str, bad: list[str], allowed: str) -> str:
+    src = next((b for b in _BRANDS if b in allowed.lower()), "")
+    src = {"iphone": "iPhone", "ipad": "iPad", "macbook": "MacBook", "airpods": "AirPods"}.get(src, src.capitalize())
+    rx = r"\b(?:" + "|".join(bad) + r")\w*(?:\s+[A-Za-z]?\d+[A-Za-z+]*)?"
+    t = re.sub(rx, "" if src.lower() in title.lower() else src, title, count=1, flags=re.I)
+    t = re.sub(rx, "", t, flags=re.I)
+    return re.sub(r"\s{2,}", " ", re.sub(r"^\s*(vs|и|va)\b\s*", "", t, flags=re.I)).strip()
+
+
 def meta(short: dict, source_title: str = "") -> dict:
     import open_brain
     text = f"Исходное видео: {source_title}\nЗаголовок шортса: {short.get('title', '')}\nРечь: {short.get('text', '')[:1200]}"
@@ -181,6 +204,23 @@ def meta(short: dict, source_title: str = "") -> dict:
             except Exception:  # noqa: BLE001
                 if i:
                     raise
+        # 21.12 аудит #389: марка из речи («Redmi 5» в ролике про iPad) — переспросить, иначе убрать
+        allowed = f"{source_title} " + " ".join(re.findall(r"В КАДРЕ[^:]*:([^\n]*)", text))
+        bad = foreign_brands(str(j.get("title", "")), allowed)
+        if bad:
+            try:
+                raw, _ = open_brain.chat("notes", [{"role": "user", "content": META_PROMPT + text +
+                                                    f"\nЗАПРЕЩЕНО в title: {', '.join(bad)} — этой марки нет в имени видео и в кадре."}],
+                                         max_tokens=600)
+                j2 = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
+                if j2.get("title") and not foreign_brands(str(j2["title"]), allowed):
+                    j = j2
+            except Exception:  # noqa: BLE001
+                pass
+            bad = foreign_brands(str(j.get("title", "")), allowed)
+            if bad:
+                out(f"мета: чужая марка в названии {bad} — убираю")
+                j["title"] = drop_brands(str(j["title"]), bad, allowed)
         tags = [str(t)[:30] for t in j.get("tags", [])][:12]
         return {"title": uz_lat(str(j.get("title", ""))[:100] or short.get("title", "Shorts")),
                 "description": uz_lat(str(j.get("description", ""))[:4500]),
@@ -228,9 +268,19 @@ def check(first_run_mark: bool = True) -> str:
         save(st)
         return "Новых длинных видео нет."
     v = new[-1]   # самое старое из новых — по порядку
+    # 21.12 аудит #362: «сделано» — только после удачной нарезки; сбой — повтор в следующий проход, после 3 — пропуск
+    tries = st.setdefault("tries", {})
+    try:
+        n = process(v, st)
+    except Exception as e:
+        tries[v["id"]] = tries.get(v["id"], 0) + 1
+        if tries[v["id"]] >= 3:
+            st["done"].append(v["id"])
+            notify(f"Шортсы из «{v['title'][:50]}» не получились 3 раза — пропускаю: {str(e)[:80]}")
+        save(st)
+        raise
     st["done"].append(v["id"])
-    save(st)
-    n = process(v, st)
+    tries.pop(v["id"], None)
     save(st)
     msg = f"Из «{v['title'][:50]}» готово {n} шортсов с названиями и тегами. Скажите «опубликуй шортсы»."
     notify(msg)
@@ -277,6 +327,18 @@ def upload(item: dict, publish_at: str | None) -> str:
     return f"https://youtu.be/{resp['id']}"
 
 
+def next_start(st: dict, start: dt.datetime) -> dt.datetime:
+    """Первый свободный день: на день позже последнего запланированного «at» в st["published"] (если он позже start)."""
+    last = None
+    for x in st.get("published", []):
+        try:
+            t = dt.datetime.strptime(str(x.get("at", "")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+        except ValueError:
+            continue
+        last = t if last is None or t > last else last
+    return max(start, last + dt.timedelta(days=1)) if last else start
+
+
 def publish_all() -> str:
     import threading
 
@@ -286,6 +348,7 @@ def publish_all() -> str:
         start = dt.datetime.now(dt.timezone.utc).replace(hour=13, minute=0, second=0, microsecond=0)  # 18:00 Ташкент
         if start < dt.datetime.now(dt.timezone.utc):
             start += dt.timedelta(days=1)
+        start = next_start(st, start)   # 21.12 аудит #379: после уже запланированных, а не поверх них
         done = []
         for k, x in enumerate(items):
             when = (start + dt.timedelta(days=k)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -445,22 +508,20 @@ def command(text: str, state: dict) -> str | None:
 
 # ---------- фон ----------
 def daemon() -> None:
-    if PID.exists():
-        try:
-            os.kill(int(PID.read_text()), 0)
-            sys.exit("yt_channel уже работает")
-        except (ProcessLookupError, ValueError):
-            pass
+    import threading
+    import bg_health   # 21.12 аудит #377: PID чужого процесса после перезагрузки не мешает старту
+    if bg_health.pid_alive(PID, "yt_channel.py"):
+        sys.exit("yt_channel уже работает")
     PID.write_text(str(os.getpid()))
     out("yt_channel: старт")
     last = 0.0
+    cut: threading.Thread | None = None
     while True:
-        if FLAG.exists() and time.time() - last >= EVERY:
+        # 21.12 аудит #378: скачивание и нарезка (до 30 мин) — в своём потоке, канал истории не ждёт
+        if FLAG.exists() and time.time() - last >= EVERY and not (cut and cut.is_alive()):
             last = time.time()
-            try:
-                out(check())
-            except Exception as e:  # noqa: BLE001
-                out(f"ошибка: {e}")
+            cut = threading.Thread(target=_check_safe, daemon=True, name="yt_check")
+            cut.start()
         try:
             import yt_upload   # напомнить перелогиниться в YouTube (вход живёт 7 дней)
             yt_upload.remind()
@@ -470,13 +531,20 @@ def daemon() -> None:
             import history_channel   # автопилот англ. канала истории: раз в день шортс → выкладка
             history_channel.tick()
         except Exception as e:  # noqa: BLE001
-            out(f"history: {e}")
+            out(f"history: {type(e).__name__}: {e}")
         try:
             import yt_growth   # 05.12: агент роста канала истории — раз в сутки анализ, микс тем, отчёт
             yt_growth.step()
         except Exception as e:  # noqa: BLE001
-            out(f"growth: {e}")
+            out(f"growth: {type(e).__name__}: {e}")   # 21.12 аудит #346: пустой текст ошибки → хотя бы тип
         time.sleep(300)
+
+
+def _check_safe() -> None:
+    try:
+        out(check())
+    except Exception as e:  # noqa: BLE001
+        out(f"ошибка: {type(e).__name__}: {e}")
 
 
 if __name__ == "__main__":
@@ -485,6 +553,7 @@ if __name__ == "__main__":
     except OSError:
         pass
     if "--daemon" in sys.argv:
+        os.environ.setdefault("ALTRON_QUIET", "1")   # 13.12: фоновые рендеры не мешают хозяину (core/quiet_run.py)
         daemon()
     elif "--check" in sys.argv:
         print(check())

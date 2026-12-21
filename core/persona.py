@@ -226,18 +226,28 @@ def structured(task: str, schema: dict, ask=None) -> dict | None:
     return None
 
 
+_FILLER = {"пожалуйста", "плиз", "со", "мной", "мне", "всегда", "теперь", "впредь", "отныне", "а", "и", "ладно", "тоже", "сегодня",
+           "чуть", "немного", "чуточку", "ещё", "еще", "побольше", "поменьше", "в", "ответах", "дальше", "давай", "альтрон", "брат"}
+
+
 def command(text: str, state: dict | None = None) -> str | None:
     t = (text or "").strip().strip(" .!")
     low = t.lower()
     for rx, k, dv in RULES:
-        if rx.search(low):
+        mm = rx.search(low)
+        # 21.12 hunt-f HF7: «отвечай кратко, какая столица Франции» / «без эмодзи напиши поздравление» — это просьба, не настройка:
+        # раньше вопрос съедался ответом «Хорошо, запомнил».
+        if mm and any(w not in _FILLER for w in re.findall(r"[\w-]+", re.sub(r"^\w*", "", low[mm.end():]))):
+            continue
+        if mm:
             d = _load()
             tr = d.setdefault("traits", {})
             tr[k] = max(-2, min(2, int(tr.get(k, 0)) + dv)) if abs(dv) == 1 else dv
             d["at"] = int(time.time())
             _save(d)
             return "Хорошо, запомнил: " + (TRAITS[k][1].get(tr[k]) or "как обычно") + "."
-    if re.match(r"^(включи |режим )?(режим )?фокус(а)?( вкл\w*)?$|^включи фокус$", low):
+    # 21.12 hunt-f HF18: одно слово «фокус» (обрывок фразы) включало режим фокуса — теперь нужно «режим фокуса»/«включи фокус»
+    if re.match(r"^(?:включи\s+)?режим\s+фокуса?(?:\s+вкл\w*)?$|^включи\s+(?:режим\s+)?фокуса?$|^фокуса?\s+вкл\w*$", low):
         d = _load()
         d["focus"] = True
         _save(d)
@@ -274,6 +284,8 @@ def command(text: str, state: dict | None = None) -> str | None:
     except Exception:  # noqa: BLE001
         pass
     m = re.match(r"^(персона|режим|будь) (учител\w*|продав\w*|критик\w*|друг\w*|тренер\w*|коуч\w*|обычн\w*)$", low)
+    if m and low == "будь другом":   # 21.12 hunt-f HF18: «будь другом» — просьба («сделай одолжение»), не персона
+        m = None
     if m:
         name = next((p for p in PERSONAS if m.group(2).startswith(p[:4])), "тренер" if m.group(2).startswith("коуч") else "обычный")
         d = _load()

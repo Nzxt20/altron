@@ -229,4 +229,4 @@ def propose_new(t: str, state: dict) -> str | None:
     if guard.decision(key) == "always_approve":
         return guard.ask(state, say, run, key=key, risk="medium")
     state["pending"] = (say, run, time.time(), key, "medium")
-    return f"Я {say[0].lower() + say[1:]}. Делать? Скажите «да» или «нет»."
+    return f"Сделаю так: {say[0].lower() + say[1:]}. Делать? Скажите «да» или «нет»."   # 21.12: было «Я экран выключится…»

@@ -200,9 +200,34 @@ def recall(text: str) -> str | None:
     best, score = None, 0.0
     for i in items:
         r = difflib.SequenceMatcher(None, p, i["phrase"]).ratio()
-        if r > score:
+        if r > score and _close_words(p, i["phrase"]):
             best, score = i, r
     return best["command"] if best and score >= 0.88 else None
+
+
+# nb #140: нечёткое совпадение — только опечатки в окончаниях. «не …» к фразе без «не», «включи»↔«выключи»,
+# «ютуб»↔«рутуб» (другое начало слова), лишнее/пропавшее значимое слово — не та же команда.
+_NEG = {"не", "ни", "нет", "никогда", "хватит", "перестань", "прекрати", "отмени", "стоп", "больше"}
+_FILLER = {"пожалуйста", "ну", "а", "давай", "же", "ка", "мне", "это", "ты", "плиз"}
+
+
+def _close_words(p: str, q: str) -> bool:
+    a, b = p.split(), q.split()
+    if (_NEG & set(a)) != (_NEG & set(b)):
+        return False
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if op == "equal":
+            continue
+        if op in ("insert", "delete"):
+            if not set(a[i1:i2] + b[j1:j2]) <= _FILLER:
+                return False
+            continue
+        if i2 - i1 != j2 - j1:                      # замена разным числом слов
+            return False
+        for x, y in zip(a[i1:i2], b[j1:j2]):
+            if x[:2] != y[:2] or difflib.SequenceMatcher(None, x, y).ratio() < 0.75:
+                return False
+    return True
 
 
 def listing() -> str:
@@ -260,7 +285,7 @@ FALLBACK = [   # если у Groq кончился лимит — Claude Haiku (
     ("https://api.anthropic.com/v1/chat/completions", API / "Anthropic" / "api_key.txt", "claude-haiku-5-5", {"max_tokens": 400}),
     ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", API / "Gemini" / "api_key.txt",
      "gemini-3.5-flash-lite", {}),
-    ("https://api.openai.com/v1/chat/completions", API / "OpenAI" / "api_key.txt", "gpt-5-mini", {}),
+    ("https://api.openai.com/v1/chat/completions", API / "OpenAI" / "api_key.txt", "gpt-5.4-mini", {"reasoning_effort": "none"}),   # 21.12: gpt-5-mini снят (404)
 ]
 
 

@@ -250,7 +250,10 @@ def learn(topic: str, st: dict) -> dict | None:
     if st.get("pending"):  # видео изучено, а пары не успели (мозг был занят) — доделать
         v = st["pending"][0]
         out(f"[{v['topic']}] доделываю учебные пары: {v['title']}")
-        return finish(st, v, v.pop("text"), v.pop("note"), t0, pending=True)
+        # hunt-e HE1: текст конспекта — в «note_text», имя файла остаётся в «note» (раньше pop убирал «note» → KeyError в report)
+        nt = v.pop("note_text") if "note_text" in v else v.pop("note", "")
+        v.setdefault("note", "")
+        return finish(st, v, v.pop("text", ""), nt, t0, pending=True)
     seen = A.studied_sources() | {v["url"] for v in st["videos"]}
     v = pick(topic, st, seen)
     save(st)
@@ -281,10 +284,10 @@ def finish(st: dict, rec: dict, text: str, note: str, t0: float, pending: bool =
         pairs = make_pairs(rec["title"], text, note)
     except BrainBusy:
         if not pending:
-            st.setdefault("pending", []).append({**rec, "text": text, "note": note})
+            st.setdefault("pending", []).append({**rec, "text": text, "note_text": note})
             save(st)
         else:
-            rec.update(text=text, note=note)
+            rec.update(text=text, note_text=note)
         raise
     if pending:
         st["pending"].pop(0)
@@ -323,7 +326,7 @@ def report(st: dict, status: str = "") -> None:
         "| Когда | Тема | Видео | Мин | Пар | Конспект |", "|---|---|---|---|---|---|"]
     for v in reversed(vids[-15:]):
         lines.append(f"| {v['date'][5:16]} | {v['topic']} | [{v['title'][:60].replace('|', '/')}]({v['url']}) | "
-                     f"{v['minutes']} | {v['pairs']} | {v['note']} |")
+                     f"{v['minutes']} | {v['pairs']} | {v.get('note', '')} |")
     REPORT.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -402,8 +405,8 @@ def redo_pairs() -> None:
             continue
         text = " ".join(r[0] for r in con.execute(
             "SELECT text FROM docs WHERE kind='source' AND source=? ORDER BY id", (v["url"],)))
-        note_f = A.NOTES / v["note"]
-        note = note_f.read_text(encoding="utf-8") if v["note"] and note_f.exists() else ""
+        note_f = A.NOTES / (v.get("note") or "-")
+        note = note_f.read_text(encoding="utf-8") if v.get("note") and note_f.exists() else ""
         pairs = make_pairs(v["title"], text[:4000], note[:3500])
         with (TRAIN / f"youtube-{v['date'][:10]}.jsonl").open("a", encoding="utf-8") as f:
             for p in pairs:

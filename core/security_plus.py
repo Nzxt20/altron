@@ -335,20 +335,47 @@ def strict() -> bool:
     return bool(_st().get("strict_privacy")) or bool(os.environ.get("ALTRON_STRICT_PRIVACY"))
 
 
+_V = r"(?=[^\s'\"]*[A-Za-z0-9])[^\s'\"]+"   # значение-секрет: есть латиница/цифра (русские слова не трогаем)
+CMD_SECRETS = [   # hunt-c HC21 (находка HD11): пароли и токены в командах — S.redact их не ловил
+    re.compile(r"(\b(?:mysql\w*|mariadb\w*)\b[^\n]*?\s-p)(" + _V + ")"),
+    re.compile(r"(\bsshpass\s+-p\s*['\"]?)(" + _V + ")"),
+    re.compile(r"(\b[A-Z][A-Z0-9_]*(?:PASSWORD|PASSWD|PASS|PWD|TOKEN|SECRET|API_?KEY)[A-Z0-9_]*=['\"]?)(" + _V + ")"),
+    re.compile(r"(\b(?:curl|wget|http|https)\b[^\n]*?\s(?:-u|--user)\s*['\"]?[^:\s'\"]+:)([^\s'\"@]+)"),
+    re.compile(r"(--(?:token|password|passwd|pass|secret|api-?key|auth-token|access-token)(?:=|\s+)['\"]?)(" + _V + ")", re.I),
+    re.compile(r"(Authorization:\s*(?:Basic|Token|Bearer)\s+)(" + _V + ")", re.I),
+]
+
+
 def boundary(messages: list[dict], provider: str, model: str = "") -> tuple[list[dict], dict]:
     """Перед отправкой в облако: секреты → [скрыто]; в строгом режиме PII и имя хозяина → токены.
     Вернёт (новые сообщения, карта токенов для unmask ответа). Пишет аудит (сколько символов, были ли секреты/PII)."""
     out, mp, secrets_n, pii = [], {}, 0, False
+
+    def _clean(c: str) -> str:
+        nonlocal secrets_n, pii
+        r = S.redact(c)
+        for rx in CMD_SECRETS:
+            r = rx.sub(lambda mm: mm.group(1) + "[скрыто]", r)
+        secrets_n += r != c
+        pii = pii or S.has_pii(r)
+        if strict():
+            r, mp2 = S.mask_pii(r)
+            mp.update(mp2)
+        else:   # 21.12 аудит #99: номера карт и паспортов в облако не уходят никогда, не только в строгом режиме
+            for kind, rx in S.PII_RX:
+                if kind in ("CARD", "PASSPORT"):
+                    for val in dict.fromkeys(x.group(0) for x in rx.finditer(r)):
+                        tok = next((k for k, v in mp.items() if v == val), None) or f"<{kind}_{len(mp) + 1}>"
+                        mp[tok] = val
+                        r = r.replace(val, tok)
+        return r
     for m in messages:
         c = m.get("content")
         if isinstance(c, str):
-            r = S.redact(c)
-            secrets_n += r != c
-            pii = pii or S.has_pii(r)
-            if strict():
-                r, mp2 = S.mask_pii(r)
-                mp.update(mp2)
-            m = {**m, "content": r}
+            m = {**m, "content": _clean(c)}
+        elif isinstance(c, list):   # hunt-c HC14: картинка+текст — текстовые части тоже чистим (было: уходили как есть)
+            m = {**m, "content": [{**x, "text": _clean(x["text"])} if isinstance(x, dict) and isinstance(x.get("text"), str)
+                                  else x for x in c]}
         out.append(m)
     note_model(f"{provider}:{model}")
     O.audit("llm", provider=provider, model=model, chars=sum(len(str(x.get("content", ""))) for x in out),
@@ -656,7 +683,7 @@ def judge(task: str, result: str, models: int = 1) -> dict:
         if any(v["model"] == real for v in votes):
             continue
         votes.append({"model": real, "ok": ans.strip().upper().startswith("OK"), "text": ans.strip()[:200]})
-    ok = bool(votes) and all(v["ok"] for v in votes)
+    ok = len(votes) >= max(1, models) and all(v["ok"] for v in votes)   # hunt-c HC18: models=2 и ответил один — не «ок»
     O.audit("judge", ok=ok, n=len(votes))
     return {"ok": ok, "votes": votes, "why": "; ".join(v["text"] for v in votes if not v["ok"])}
 
@@ -695,6 +722,10 @@ def preflight() -> str:
     if not ok:
         notes.append(f"журнал аудита испорчен на строке {n}")
         O.alert("журнал аудита изменён")
+        try:   # #265 (аудит 21.12): одна тревога → новая подписанная цепочка, а не крик при каждом запуске
+            O.audit_reset(f"испорчен на строке {n}")
+        except Exception:  # noqa: BLE001
+            pass
     import shutil as sh
     free = sh.disk_usage(str(ROOT)).free // 2**30
     if free < 5:
@@ -738,8 +769,9 @@ def rsync_deploy(src: str, host: str, dest: str, state: dict, dry: bool = True) 
     ok, why, norm = check_path(src, write=False)
     if not ok:
         return f"Не отправляю: {why}."
-    if not re.fullmatch(r"[\w.@-]+", host) or not re.fullmatch(r"[\w./~-]+", dest):
-        return "Странный адрес сервера или папки — не отправляю."
+    if not re.fullmatch(r"[\w.@-]+", host) or not re.fullmatch(r"[\w./~-]+", dest) or dest.rstrip("/") in ("", "~", ".", "..") \
+            or dest.startswith("-"):
+        return "Странный адрес сервера или папки — не отправляю."   # hunt-c HC13: --delete-after в корень/дом сервера стёр бы всё
     argv = ["rsync", "-az", "--delete-after", "--exclude", ".env", "--exclude", "*.key", "--exclude", ".git",
             norm.rstrip("/") + "/", f"{host}:{dest}"]
     if TEST:
@@ -748,13 +780,15 @@ def rsync_deploy(src: str, host: str, dest: str, state: dict, dry: bool = True) 
     if r.returncode:
         return f"Сервер не ответил: {r.stderr[-200:]}. Проверьте ssh-доступ к {host}."
     n = len([x for x in r.stdout.splitlines() if x.strip()])
+    dels = len([x for x in r.stdout.splitlines() if x.startswith("*deleting")])
     import guard
 
     def go() -> str:
         rr = subprocess.run(argv, capture_output=True, text=True, timeout=1800)
         S.undo.record(f"деплой {Path(norm).name} → {host}:{dest}", kind="deploy", status="done" if rr.returncode == 0 else "failed")
         return "Залил на сервер." if rr.returncode == 0 else f"Ошибка деплоя: {rr.stderr[-200:]}"
-    return guard.ask(state, f"залить {Path(norm).name} на {host}:{dest} (изменений: {n})", go, risk="high")
+    return guard.ask(state, f"залить {Path(norm).name} на {host}:{dest} (изменений: {n}"
+                     + (f", УДАЛИТ на сервере файлов: {dels}" if dels else "") + ")", go, risk="high")
 
 
 def tailscale_status() -> str:
@@ -862,7 +896,7 @@ def delayed(what: str, fn, seconds: int = 5, say=None) -> str:
             say(res)
     _PENDING_RUN[tid] = what
     threading.Thread(target=run, daemon=True).start()
-    return f"Через {seconds} секунд: {what}. Скажите «стоп» — отменю."
+    return f"Через {__import__('ru_plural').pl(seconds, 'секунду', 'секунды', 'секунд')}: {what}. Скажите «стоп» — отменю."
 
 
 def cancel_delayed() -> str | None:
@@ -962,9 +996,13 @@ def ratchet(repo: str, metric_cmd: list[str], message: str = "altron: правк
         return float(nums[-1]) if nums else None
     if subprocess.run(g + ["rev-parse", "--git-dir"], capture_output=True).returncode:
         return "Это не git-репозиторий."
+    def _nstash() -> int:
+        return len(subprocess.run(g + ["stash", "list"], capture_output=True, text=True).stdout.splitlines())
+    n0 = _nstash()
     subprocess.run(g + ["stash", "push", "-q", "-m", "ratchet-baseline"], capture_output=True)
     before = metric()
-    subprocess.run(g + ["stash", "pop", "-q"], capture_output=True)
+    if _nstash() > n0:   # hunt-c HC12: чистое дерево — stash не создан, pop достал бы чужой старый stash и закоммитил его
+        subprocess.run(g + ["stash", "pop", "-q"], capture_output=True)
     subprocess.run(g + ["add", "-A"], capture_output=True)
     if subprocess.run(g + ["commit", "-q", "-m", message], capture_output=True).returncode:
         return "Нечего коммитить."

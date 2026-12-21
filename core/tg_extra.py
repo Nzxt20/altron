@@ -242,6 +242,8 @@ def forwarded(m: dict, text: str | None = None) -> str | None:
     body = (text if text is not None else (m.get("text") or m.get("caption") or "")).strip()
     if not body:
         return None
+    # 21.12 audit #250: имя отправителя — тоже чужой текст: без переводов строк, границ и длинных хвостов
+    who = re.sub(r"[\r\n<>«»]+", " ", str(who))[:40].strip() or "неизвестно"
     try:
         import security as S
         body = S.wrap_external(body, "telegram-forward")      # ставит метку чужого текста

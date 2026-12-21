@@ -52,6 +52,10 @@ HOSTWORD = re.compile(r"localhost|лок[ао]льн\w*\s*хост|local\s*host|
 IMPROVE = re.compile(r"(ещ[её]|eщ[её]|y?w[eo]|esh?[cs]?h?e|e[sw]?che|eshe)\s+(лучше|красивее|l[uy]t?c?h?s?h?e|lu[ct]she|lute|krasivee)"
                      r"|улучши|переделай|доработай|измени|поменяй|добавь|убери|сделай\s+(лучше|красивее)"
                      r"|uluchshi|peredelay|peredelai|dorabotay|izmeni|pomenyay|dobav|uberi|sdela[iy]\s+(luchshe|lute|krasivee)", re.I)
+# hunt-c HC9: «добавь напоминание», «убери звук», «поменяй обои» в течение часа после сайта уходили в переделку сайта
+NOT_SITE_EDIT = re.compile(r"напомин|таймер|будильник|громк|звук|яркост|обо[ийе]\b|обоя|заметк|задач|календар|встреч|песн|музык|"
+                           r"плейлист|контакт|покупк|расход|ролик|видео|шортс|фото|файл|папк|wi-?fi|вайфай|блютуз|bluetooth|тем[уа]\s+мак|"
+                           r"напоминан|eslat|budilnik|ovoz|gromk", re.I)
 ABOUT_ME = re.compile(r"обо\s*мне|про\s+меня|портфолио|ob\s*o?mne|obomne|pro\s+menya|portfolio|o\s+sebe|haqimda", re.I)
 
 
@@ -249,7 +253,7 @@ def _fast_html(prompt: str, max_tokens: int) -> tuple[str, str] | None:
         return None
     page = m.group(1).strip()
     if "</html>" not in page.lower():       # оборвался по лимиту — браузер простит, но закроем теги
-        page += "\n</body></html>"
+        page += "\n<!--обрыв-->\n</body></html>"   # метка: improve() такую страницу не берёт (hunt-c HC10)
     return page, "claude-haiku-5-5"
 
 
@@ -390,7 +394,7 @@ def improve(text: str) -> str:
               f"Просьба: {text}\n" + (f"Факты о хозяине:\n{facts}\n" if facts else "") + f"```html\n{cur[:30000]}\n```")
     new, model = "", ""
     got = _fast_html(prompt, 10000)   # 04.12 night: Haiku стримом с прогрессом (было: Groq 64 с молча)
-    if got and "</html>" in got[0].lower():
+    if got and "</html>" in got[0].lower() and "<!--обрыв-->" not in got[0]:
         new, model = got
     for _ in range(0 if new else 2):
         try:
@@ -466,7 +470,8 @@ def command(text: str) -> str | None:
         return open_last(t)
     if URL.search(t) and re.match(r"^(открой|otkroy|otkroi|zapusti|запусти)", t, re.I):
         return open_last(t)
-    if IMPROVE.search(t) and last and (recent or re.search(SITE, t, re.I)) and not re.search(r"код|скрипт|kod|skript", t, re.I):
+    if IMPROVE.search(t) and last and (re.search(SITE, t, re.I) or (recent and not NOT_SITE_EDIT.search(t))) \
+            and not re.search(r"код|скрипт|kod|skript", t, re.I):
         return improve(t)
     if (CREATE.search(t) and re.search(LOCAL, t, re.I)) or (CREATE_DIRECT.search(t) and not NOT_SITE.search(t)):
         return create(t)

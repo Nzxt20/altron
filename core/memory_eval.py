@@ -16,8 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 EVAL = re.compile(r"^(проверь|протестируй|оцени)\s+(свою\s+|мою\s+)?память\??$", re.I)
 EXPLAIN = re.compile(r"^(объясни|разбери)\s+поиск\s+(?P<q>.+)$", re.I)
-SNOOZE = re.compile(r"^(отложи|перенеси)(\s+напоминание)?(\s+на\s+(?P<n>\d+|полчаса|час|пять|десять|пятнадцать)\s*(?P<u>мин\w*|час\w*)?)?$|^напомни (позже|попозже|ещё раз позже)$", re.I)
-NUM = {"полчаса": 30, "час": 60, "пять": 5, "десять": 10, "пятнадцать": 15}
+SNOOZE = re.compile(r"^(отложи|перенеси)(\s+напоминание)?(\s+на\s+(?P<n>\d+|полчаса|час|два|три|четыре|пять|десять|пятнадцать)\s*(?P<u>мин\w*|час\w*)?)?$|^напомни (позже|попозже|ещё раз позже)$", re.I)
+NUM = {"полчаса": 30, "час": 60, "два": 2, "три": 3, "четыре": 4, "пять": 5, "десять": 10, "пятнадцать": 15}
 
 
 def run(n: int = 20) -> str:
@@ -67,9 +67,11 @@ def explain(q: str) -> str:
 
 def snooze(minutes: int) -> str:
     import skills
-    ev = [e for e in skills.recent_journal(1) if e.get("event") in ("spoken", "notified", "missed", "fired") and e.get("text")]
+    since = time.time() - 15 * 60   # №147: только что прозвучавшее (15 мин), а не за сутки
+    ev = [e for e in skills.recent_journal(1) if e.get("event") in ("spoken", "notified", "fired")
+          and e.get("text") and e.get("ts", 0) >= since]
     if not ev:
-        return "Не вижу недавнего напоминания, которое можно отложить."
+        return "Какое напоминание отложить? Недавно ничего не звучало."
     last = ev[-1]
     skills._add_item({"at": time.time() + minutes * 60, "text": last["text"]})
     return f"Отложил «{last['text']}» на {minutes} мин — напомню в {time.strftime('%H:%M', time.localtime(time.time() + minutes * 60))}."
@@ -86,7 +88,7 @@ def command(text: str) -> str | None:
     if m:
         n = m.group("n")
         mins = 10 if not n else (NUM.get(n.lower()) or int(n)) if not n.isdigit() else int(n)
-        if m.group("u") and m.group("u").lower().startswith("час") and n and n.isdigit():
-            mins = int(n) * 60
+        if m.group("u") and m.group("u").lower().startswith("час") and n and n.lower() not in ("полчаса", "час"):
+            mins = (int(n) if n.isdigit() else NUM[n.lower()]) * 60   # №147: «на два часа» = 120
         return snooze(mins)
     return None

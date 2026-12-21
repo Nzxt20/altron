@@ -1,0 +1,16 @@
+# область: конспект Unreal Engine docs (открытый доступ)
+сделай динамический свет в юнреал пять	ue5-lumen-vklyuchit
+почему люмен тормозит, объясни настройки	ue5-lumen-nastrojki-trassirovki
+сделай меш с наните	ue5-nanite-vklyuchit
+найди ошибку: на меше с нанайт серый материал	ue5-nanite-ogranicheniya
+сделай анимацию камеры по таймлайну в юнреал	ue5-sequencer-level-sequence
+как настроить чистый финальный рендер с размытием движения	ue5-mrq-antialiasing-vysokoe-kachestvo
+сделай кадры с прозрачным фоном из юнреал	ue5-mrq-formaty-vyvoda
+объясни, зачем нужны инстансы материалов	ue5-material-instance
+сделай солнечный свет с мягкими тенями	ue5-directional-light-solnce
+сделай закат в юнреал	ue5-sky-atmosphere-solnce
+найди ошибку: яркость кадра прыгает в сцене	ue5-avtoeksponirovanie
+какие галки при импорте фбх в юнреал	ue5-fbx-import-parametry
+сделай горы и рельеф	ue5-landscape-bystryj-start
+объясни, из чего состоит эффект частиц в юнреал	ue5-niagara-osnovy
+игра тормозит, как быстро снизить нагрузку	ue5-scalability-nastrojki

@@ -391,8 +391,28 @@ def install():
             return 1 if "brightness" in FAIL else 0
     MC._display = lambda: (_DS(), 1)
     real_apps = MC._apps
-    MC._apps = lambda: [_App(a) for a in real_apps()]
+
+    class _Fake:   # 21.12 r3: стенд не должен зависеть от того, запущен ли Chrome на настоящем Маке
+        def __init__(self, name):
+            self.n = name
+
+        def localizedName(self):
+            return self.n
+
+        def bundleURL(self):
+            return None
+
+        def __getattr__(self, k):
+            return lambda *a, **kw: None
+
+    def _apps_fake():
+        run = [_App(a) for a in real_apps()]
+        if not any(str(a.localizedName()) == "Google Chrome" for a in run):
+            run.append(_App(_Fake("Google Chrome")))
+        return run
+    MC._apps = _apps_fake
     import mac_ui
+    mac_ui.browser = lambda: "Google Chrome"
     mac_ui.trusted = lambda: True   # как будто Altron.app дали «Универсальный доступ» (в жизни его пока НЕТ)
     mac_ui.press = lambda key, cmd=False, ctrl=False, shift=False, alt=False: act(
         "key", ("cmd+" if cmd else "") + ("ctrl+" if ctrl else "") + ("shift+" if shift else "") + ("alt+" if alt else "") + key)
@@ -426,6 +446,23 @@ def install():
     httpx.post = post
     import meaning
     meaning._TEST[0] = True
+    # 21.12 r3: напоминания стенда — во временный файл. Раньше они писались в боевой memory/reminders.json и откатывались
+    # только в конце; живой Альтрон за прогон train10k прочитал вслух 67 тестовых «хозяин, напоминаю…» (01:32–01:42).
+    import tempfile
+    import skills
+    skills.REMINDERS = Path(tempfile.mkdtemp(prefix="bench-remind-")) / "reminders.json"
+    try:   # 21.12 r3: стенд не останавливает и не запускает настоящие программы code_launch (killpg по чужим pid)
+        import code_launch
+        _cl = Path(tempfile.mkdtemp(prefix="bench-code-"))
+        code_launch.RUNS = _cl / "code_runs.json"
+        code_launch.LAST = _cl / "code_last_root.txt"
+    except Exception:  # noqa: BLE001
+        pass
+    try:   # 21.12 r3: «Открыл дашборд» в стенде — видно руками (раньше open_page молча отвечал True → судья видел ложь)
+        import yt_dash
+        yt_dash.open_page = lambda q="", kind="dashboard": (act("open", yt_dash.URL + q), True)[1]
+    except Exception:  # noqa: BLE001
+        pass
     return A
 
 

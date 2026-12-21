@@ -91,7 +91,24 @@ def studio_share(video: Path, n: int = 16) -> float:
     return float(studio.mean())
 
 
-def vision(sheet_img: Path, topic: str, fmt: str = "", story: str = "") -> dict:
+def facts(d: Path) -> str:
+    """21.12: измеренные факты 3D-сцены (ue_video пишет <ролик>/ue/facts.json). По 12 мелким кадрам судья не видит,
+    что техника проехала 300 м, и путал 80 % ширины кадра с «35–50 %» — даём ему числа из самой сцены."""
+    try:
+        fp = next(x for x in (d / "ue" / "facts.json", d / "tmp" / "ue" / "facts.json") if x.exists())
+        f = json.loads(fp.read_text(encoding="utf-8"))
+        lo, med, hi = f["fill"]
+        modes = list(dict.fromkeys(f.get("modes") or []))
+        return (f"Measured from the 3D scene data of this exact video (exact numbers; use them for MOVE, SIZE and SHOTS instead of "
+                f"guessing from small stills): the vehicle travels {f['travel_m']} m through the terrain at about {f['kmh']} km/h; "
+                f"its body spans {lo:.0%}-{hi:.0%} of the frame width (median {med:.0%}); {len(f.get('modes') or [])} shots use "
+                f"{len(modes)} different camera setups ({', '.join(modes)}). Everything else (PLACE, STORY, DETAIL, LIGHT, COLOR, LEVEL "
+                f"and the rest) you still judge strictly from the frames.")
+    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        return ""
+
+
+def vision(sheet_img: Path, topic: str, fmt: str = "", story: str = "", measured: str = "") -> dict:
     import creative_plus
     rs = rules()
     lst = "\n".join(f"[{i}] {t}" for i, t in rs)
@@ -104,6 +121,8 @@ def vision(sheet_img: Path, topic: str, fmt: str = "", story: str = "") -> dict:
               "grey studio background fails PLACE and STORY; the same pose in many frames fails MOVE.\n"
               'Answer ONLY JSON: {"fails":[{"id":"MOVE","why":"short reason"}],"score":0-10}. '
               "Inside reasons never use double quotes (quote subtitles with single quotes).")
+    if measured:
+        prompt += "\n" + measured
     if story:   # факты сюжета — чтобы [STORY]/[PLACE] сверялись с настоящей историей, а не с догадкой
         prompt += f"\nTrue story of this video (check STORY and PLACE against it): {story}"
     if fmt == "mystery":   # формат «загадка-механизм» (05.12, эталон 4 Chatarra Heroica): схема механизма — обязательная часть
@@ -114,7 +133,18 @@ def vision(sheet_img: Path, topic: str, fmt: str = "", story: str = "") -> dict:
                    "steep dives and banks are part of the flight story, not a LEVEL error.")
     data: dict = {}
     for _try in range(2):   # модель иногда ломает JSON кавычками из субтитров — одна повторная попытка
-        out = creative_plus._vision(sheet_img, prompt, max_tokens=2500)   # 05.12: при 900 ответ обрезался → score=None
+        _use: dict = {}
+        out = creative_plus._vision(sheet_img, prompt, max_tokens=2500, usage=_use)   # 05.12: при 900 ответ обрезался → score=None
+        try:   # 21.12 аудит #350: судья — в общий расход канала по настоящим токенам из ответа API (цены — history_channel.PRICE);
+            import history_channel as _hc   # нет usage в ответе — прежняя оценка (картинка ≈1600 ток. + текст/4) с пометкой «оценка»
+            if out:
+                _mdl = _use.get("model") or "claude-sonnet"
+                _est = not (_use.get("prompt_tokens") or _use.get("completion_tokens"))
+                _i = (1600 + len(prompt) // 4) if _est else int(_use.get("prompt_tokens") or 0)
+                _o = len(out) // 4 if _est else int(_use.get("completion_tokens") or 0)
+                _hc.cost_add("judge", _hc.usage_usd(_mdl, _i, _o), model=_mdl, in_tok=_i, out_tok=_o, **({"est": True} if _est else {}))
+        except Exception:  # noqa: BLE001
+            pass
         m = re.search(r"\{.*\}", out, re.S)
         try:
             data = json.loads(m.group(0)) if m else {}
@@ -152,7 +182,7 @@ def check(video: Path, d: Path, topic: str = "", voice: str = "", use_vision: bo
     if use_vision:
         sh = sheet(video, d / "judge_sheet.jpg")
         try:
-            v = vision(sh, topic, fmt, story)
+            v = vision(sh, topic, fmt, story, facts(d))
             rep["vision"] = v
             probs += [f"[{f['id']}] {str(f.get('why', ''))[:90]}" for f in v.get("fails", [])]
             if int(v.get("score", 0) or 0) < 9:

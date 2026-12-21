@@ -68,6 +68,11 @@ def tunnel(port: int, wait: float = 20) -> str:
                     pass
                 return (f"Готово: localhost:{port} доступен по ссылке {m.group(0)} . Видно всем, у кого ссылка. "
                         "Скажите «закрой туннель», когда не нужно.")
+    with _lock:   # hunt-e HE4: не поднялся — гасим процесс, иначе он может открыть сайт всем без ссылки у хозяина
+        if p.poll() is None:
+            p.terminate()
+        if _procs.get("tunnel") is p:
+            _procs.pop("tunnel", None)
     return "Туннель не поднялся: " + (seen.strip()[-200:] or "нет ответа") + ". Проверьте интернет."
 
 
@@ -120,7 +125,7 @@ def updates() -> str:
     if not rows:
         return "Все Python-пакеты Альтрона свежие."
     names = ", ".join(f"{r['name']} {r['version']}→{r['latest_version']}" for r in rows[:12])
-    return (f"Можно обновить {len(rows)} пакетов: {names}{'…' if len(rows) > 12 else ''}. "
+    return (f"Можно обновить {__import__('ru_plural').pl(len(rows), 'пакет', 'пакета', 'пакетов')}: {names}{'…' if len(rows) > 12 else ''}. "
             "Сам не ставлю: обновление может что-то сломать. Скажите в терминале-агенте «обнови пакет X», если нужно.")
 
 
@@ -295,7 +300,8 @@ def command(text: str, state: dict | None = None) -> str | None:
     r3 = command_r3(t, state if state is not None else {})
     if r3:
         return r3
-    m = re.match(r"^(открой|дай|сделай) (доступ|ссылку|туннель)( снаружи| из интернета)? (к|на|для) (localhost|локалхост|сайт\w*|порт\w*)\D*(\d{2,5})", t)
+    m = re.match(r"^(открой|дай|сделай) (доступ|ссылку|туннель)( снаружи| из интернета)? (к|на|для) (localhost|локалхост|сайт\w*|порт\w*)"
+                 r"[\s:]*(?:(?:на\s+)?порт\w*\s*)?(\d{2,5})$", t)   # hunt-e HE5: порт сразу, а не любое число дальше
     if m:
         port = int(m.group(6))
         import guard

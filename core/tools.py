@@ -243,13 +243,13 @@ def schemas() -> list[dict]:
 def schemas_for(text: str, k: int = 6) -> list[dict]:
     """02.12 (isair): мозгу — только 3–k подходящих инструментов + tool_search, а не все 40+ (быстрее и точнее)."""
     import agent_kit
-    return agent_kit.select_tools(text, schemas() + mcp_schemas(), k=k)
+    return agent_kit.select_tools(text, schemas() + mcp_schemas(text), k=k)
 
 
-def mcp_schemas() -> list[dict]:
+def mcp_schemas(text: str | None = None) -> list[dict]:   # 21.12 nb-mcp M1: с текстом — только нужные серверы приложений
     try:
         import mcp_client
-        return mcp_client.schemas()
+        return mcp_client.schemas(text)
     except Exception as e:  # noqa: BLE001
         A.log("mcp_schema_error", error=str(e)[:200])
         return []
@@ -257,7 +257,7 @@ def mcp_schemas() -> list[dict]:
 
 def search(query: str, k: int = 6) -> list[dict]:
     import agent_kit
-    return agent_kit.tool_search(query, schemas() + mcp_schemas(), k=k)
+    return agent_kit.tool_search(query, schemas() + mcp_schemas(query), k=k)
 
 
 def run_tool(name: str, args: dict | str | None = None, state: dict | None = None) -> dict[str, Any]:

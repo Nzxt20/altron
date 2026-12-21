@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI-офис Альтрона</title>
+<style>
+:root{--bg:#0d1017;--tx:#e9edf3;--mut:#8b95a5}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.35 -apple-system,system-ui,sans-serif;padding:16px}
+.wrap{max-width:1500px;margin:auto}
+header{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:10px;margin-bottom:10px}
+h1{margin:0;font-size:24px}.sub{color:var(--mut)}
+.kpis{display:flex;gap:8px;flex-wrap:wrap}
+.kpi{background:#161b24;border:1px solid #262d3a;border-radius:10px;padding:5px 12px;text-align:center}
+.kpi b{display:block;font-size:20px}.kpi span{color:var(--mut);font-size:12px}
+#cv{width:100%;height:auto;display:block;border-radius:16px;border:1px solid #262d3a;background:#1a1f2a}
+.bottom{display:grid;grid-template-columns:1fr 1.4fr;gap:12px;margin-top:12px}
+@media(max-width:820px){.bottom{grid-template-columns:1fr}}
+.panel{background:#141924;border:1px solid #262d3a;border-radius:14px;padding:12px}
+.panel h3{margin:0 0 6px;font-size:14px}
+pre{margin:0;font-size:11.5px;white-space:pre-wrap;color:#9fb0c3;max-height:150px;overflow:auto}
+ul{margin:0;padding-left:18px}
+.tip{position:fixed;pointer-events:none;background:#0a0d13;border:1px solid #333c4c;border-radius:10px;padding:8px 10px;max-width:280px;font-size:12.5px;display:none;z-index:9}
+.legend{color:var(--mut);font-size:12px;margin:0 0 8px}
+</style></head><body><div class="wrap">
+<header><div><h1>AI-офис Альтрона</h1><div class="sub" id="sub">канал History Shorts</div></div><div class="kpis" id="kpis"></div></header>
+<div class="legend">Работающие сидят за своими столами. Свободные сами решают, чем заняться: кофе, PlayStation, пинг-понг, касса, окно. Наведи мышь на человека — увидишь, кто это и что он делает. · <a href="/list" style="color:#6cb4ff">список</a></div>
+<canvas id="cv" width="1400" height="880"></canvas>
+<div class="bottom"><div class="panel"><h3>🎬 Сейчас на конвейере</h3><ul id="making"></ul></div><div class="panel"><h3>📋 Журнал студии</h3><pre id="log"></pre></div></div>
+</div><div class="tip" id="tip"></div>
+<script>
+const cv=document.getElementById('cv'),c=cv.getContext('2d'),W=1400,H=880;
+const SKIN=['#f1c7a3','#e0ac85','#c68863','#8d5a3b','#f5d2b8'];
+const HAIR=['#2b1d14','#4a3020','#151515','#7a5230','#c9c9c9','#a8432f'];
+const SHIRT=['#4f7cff','#e85d75','#2fbf8f','#f0a53a','#9b6cff','#35b5d6','#dcdcdc','#6b7a90'];
+const hsh=s=>{let x=0;for(const ch of s)x=(x*31+ch.charCodeAt(0))>>>0;return x};
+const rnd=(a,b)=>a+Math.random()*(b-a), pick=a=>a[Math.floor(Math.random()*a.length)];
+const esc=s=>String(s).replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+
+// ---------- планировка ----------
+const OFFICE_R=960, COLS=7, ROW_Y=[150,335,520,705], AISLE=[60,245,430,615,800];
+const DOOR={x:975,y:840};
+const SPOTS=[
+ {id:'coffee',x:1065,y:175,face:-1,act:'coffee',th:['Ещё кофе — и за сценарий','Кофе тут лучший в городе','Двойной эспрессо, без сахара','Хм, какой бы хук придумать…']},
+ {id:'cooler',x:1180,y:170,face:-1,act:'water',th:['Надо пить воду','Говорят, MrBeast тоже пьёт воду','Холодненькая!']},
+ {id:'fridge',x:1320,y:175,face:-1,act:'snack',th:['Кто съел мой йогурт?!','Возьму бутерброд','Пицца со вчера…']},
+ {id:'pp1',x:1068,y:335,face:1,act:'pong',th:['Подача!','11:9, я веду','Сейчас смэш!']},
+ {id:'pp2',x:1222,y:335,face:-1,act:'pong',th:['Не честно!','Реванш!','Ловлю!']},
+ {id:'cash',x:1335,y:445,face:-1,act:'pay',th:['Сколько с меня?','Сэндвич и сок, пожалуйста','Картой можно?']},
+ {id:'ps1',x:1120,y:660,face:-1,act:'ps',th:['Ещё один раунд!','Гол!!!','FIFA — это жизнь','Пауза, у меня рендер']},
+ {id:'ps2',x:1190,y:660,face:-1,act:'ps',th:['Не поддавайся!','Я тебя сделаю','Вот это камбэк']},
+ {id:'ps3',x:1260,y:660,face:-1,act:'watch',th:['Я следующий играю','Давай, давай!','Смотрю, учусь']},
+ {id:'window',x:1360,y:800,face:1,act:'look',th:['Красивый Ташкент сегодня','Надо бы прогуляться','О чём бы снять ролик…','Тучи — это к дождю']},
+ {id:'books',x:1045,y:800,face:-1,act:'read',th:['Читаю про Вторую мировую','Интересная книга про подлодки','Вот это история!']},
+ {id:'talk1',x:1160,y:790,face:1,act:'talk',th:['Видел новый ролик?','Как дела у Unreal?','Сколько у нас подписчиков?']},
+ {id:'talk2',x:1200,y:790,face:-1,act:'talk',th:['Да, бомба!','Судья опять строгий','Скоро 10 тысяч!']},
+];
+const WORK_TH={'Сценарист':['Пишу хук…','This jet shot itself down. How?','Нужно сильнее начало'],
+ 'Фактчекер':['Проверяю даты…','Это правда было?','Нашёл ошибку, исправляю'],
+ 'Фоторедактор':['Ищу фото на Wikimedia','Это фото не подходит','Нужно фото 1943 года'],
+ 'Диктор':['Записываю голос…','Ещё дубль','Темп +12%'],
+ '3D-аниматор':['Рендерю кадры…','Винты крутятся!','Ставлю камеру'],
+ 'Судья':['Оценка 6/10… мало','Где движение?!','Нужно 9 из 10'],
+ 'Монтажёр':['Склеиваю сцены','Субтитры жёлтым','Музыку погромче']};
+
+let desks=[], people={}, deptCol={}, tick=0;
+
+function layout(deps){
+  desks=[]; let i=0;
+  for(const d of deps){ deptCol[d.dep]=d.col;
+    for(const p of d.people){ const col=i%COLS,row=Math.floor(i/COLS);
+      desks.push({x:70+col*128,y:ROW_Y[row],name:p.name,dep:d.dep,col:d.col}); i++; } }
+}
+function deskOf(n){return desks.find(d=>d.name===n)}
+function seat(d){return {x:d.x,y:d.y+40}}
+function aisleNear(y){return AISLE.reduce((a,b)=>Math.abs(b-y)<Math.abs(a-y)?b:a)}
+function route(a,b){
+  const ya=aisleNear(a.y);
+  const pts=[{x:a.x,y:ya}];
+  if(b.x>OFFICE_R||a.x>OFFICE_R){ pts.push({x:Math.min(Math.max(a.x,1000),1000),y:ya}); }
+  const yb= b.x>OFFICE_R? (b.y) : aisleNear(b.y);
+  pts.push({x:b.x>OFFICE_R?1000:b.x,y:ya},{x:b.x>OFFICE_R?1000:b.x,y:yb},{x:b.x,y:yb},{x:b.x,y:b.y});
+  return pts;
+}
+function taken(id){return Object.values(people).some(p=>p.spot&&p.spot.id===id)}
+
+function mk(p,dep,col){
+  const k=hsh(p.name),d=deskOf(p.name),s=seat(d);
+  return {name:p.name,what:p.what,lab:p.lab,s:p.s,dep,col,x:s.x+rnd(-1,1),y:s.y,path:[],mode:'sit',
+          skin:SKIN[k%5],hair:HAIR[(k>>3)%6],shirt:SHIRT[(k>>5)%8],face:-1,walk:0,until:0,th:null,thT:0,spot:null,gone:false};
+}
+function say(p,t,dur=4000){p.th=t;p.thT=performance.now()+dur}
+function goto(p,tgt,mode){p.path=route(p,tgt);p.next=mode;p.mode='walk';p.spot=tgt.id?tgt:null}
+
+function brain(p,now){
+  if(p.mode==='walk')return;
+  const d=deskOf(p.name),s=seat(d);
+  if(p.s==='on'){
+    if(p.mode!=='work'){ if(Math.hypot(p.x-s.x,p.y-s.y)>3){p.spot=null;goto(p,s,'work');say(p,pick(['Иду работать!','Задача пришла!','Бегу к столу']),2500)} else p.mode='work'; }
+    else if(now>p.until){ p.until=now+rnd(6000,14000); const key=Object.keys(WORK_TH).find(k=>p.name.startsWith(k));
+      say(p,key&&Math.random()<.6?pick(WORK_TH[key]):p.what.slice(0,40),4000); }
+    return;
+  }
+  if(p.s==='off'){ if(!p.gone){ if(Math.hypot(p.x-DOOR.x,p.y-DOOR.y)>4){ if(p.mode!=='leaving'){p.spot=null;goto(p,DOOR,'leaving');say(p,'Ухожу, меня выключили',2500)} } else p.gone=true; } return; }
+  // свободен — сам решает, что делать
+  if(p.gone){p.gone=false;p.x=DOOR.x;p.y=DOOR.y;p.mode='idle';p.until=0}
+  if(now<p.until)return;
+  const r=Math.random();
+  if(r<.25){ goto(p,s,'chill'); p.until=now+rnd(9000,18000); return; }
+  const free=SPOTS.filter(sp=>!taken(sp.id));
+  if(!free.length){p.until=now+3000;return}
+  const sp=pick(free); goto(p,sp,'act'); p.until=now+rnd(12000,26000);
+}
+
+function step(p,dt,now){
+  if(p.mode==='walk'||p.mode==='leaving'&&p.path.length){
+    const t=p.path[0]; if(!t){p.mode=p.next;return}
+    const dx=t.x-p.x,dy=t.y-p.y,dist=Math.hypot(dx,dy),v=85*dt;
+    if(Math.abs(dx)>1)p.face=dx>0?1:-1;
+    if(dist<=v){p.x=t.x;p.y=t.y;p.path.shift(); if(!p.path.length){p.mode=p.next||'idle'; if(p.mode==='act'&&p.spot){p.face=p.spot.face;say(p,pick(p.spot.th),4500)} if(p.mode==='chill')say(p,pick(['Почитаю новости','Листаю YouTube','Жду задачу…','Что бы улучшить?']),3500)}}
+    else{p.x+=dx/dist*v;p.y+=dy/dist*v}
+    p.walk+=dt*10; return;
+  }
+  if(p.mode==='act'&&p.spot&&Math.random()<dt*0.12)say(p,pick(p.spot.th),4000);
+}
+
+// ---------- рисование ----------
+function rr(x,y,w,h,r,f){c.beginPath();c.roundRect(x,y,w,h,r);c.fillStyle=f;c.fill()}
+function drawRoom(){
+  // пол офиса
+  c.fillStyle='#232a37';c.fillRect(0,0,W,H);
+  for(let x=0;x<OFFICE_R;x+=40)for(let y=0;y<H;y+=40){c.fillStyle=((x+y)/40)%2?'#252d3b':'#222937';c.fillRect(x,y,40,40)}
+  // лаунж — паркет
+  for(let x=OFFICE_R+20;x<W;x+=26){c.fillStyle=(x/26|0)%2?'#4a3a2c':'#43352a';c.fillRect(x,0,26,H)}
+  // стена-перегородка
+  c.fillStyle='#3a4458';c.fillRect(OFFICE_R,0,20,250);c.fillRect(OFFICE_R,420,20,300);
+  c.fillStyle='#e9edf3';c.font='bold 15px system-ui';c.fillText('ОПЕН-СПЕЙС',20,26);c.fillText('ЗОНА ОТДЫХА',1040,26);
+  // окна сверху
+  for(let x=60;x<W;x+=180){if(x>OFFICE_R-40&&x<OFFICE_R+40)continue;rr(x,4,110,10,3,'#5f8fc7')}
+  // ковры отделов
+  const byDep={};desks.forEach(d=>{(byDep[d.dep]=byDep[d.dep]||[]).push(d)});
+  // столы
+  for(const d of desks){
+    c.globalAlpha=.16;rr(d.x-58,d.y-36,116,104,12,d.col);c.globalAlpha=1;
+    rr(d.x-46,d.y-22,92,40,6,'#7a5b40');rr(d.x-46,d.y+14,92,5,2,'#5e4531');
+    const pr=Object.values(people).find(p=>p.name===d.name);
+    const on=pr&&pr.s==='on';
+    rr(d.x-20,d.y-18,40,22,3,'#11151c');
+    c.fillStyle=on?d.col:'#2d3442';c.globalAlpha=on?(.75+.25*Math.sin(tick*3+d.x)):1;c.fillRect(d.x-17,d.y-15,34,16);c.globalAlpha=1;
+    if(on){c.strokeStyle='#0d1017';c.lineWidth=1.5;for(let k=0;k<3;k++){c.beginPath();c.moveTo(d.x-14,d.y-11+k*4);c.lineTo(d.x-14+((tick*30+k*13+d.x)%26),d.y-11+k*4);c.stroke()}}
+    rr(d.x-4,d.y+4,8,4,1,'#11151c');
+    rr(d.x-14,d.y+30,28,24,8,'#303848'); // стул
+    if(pr&&pr.s==='off'&&pr.gone){c.fillStyle='#ff5a5f';c.font='bold 11px system-ui';c.textAlign='center';c.fillText('нет на месте',d.x,d.y+70);c.textAlign='left'}
+  }
+  // подписи отделов
+  c.font='bold 12px system-ui';
+  for(const [dep,arr] of Object.entries(byDep)){const d=arr[0];c.fillStyle=d.col;c.fillText(dep,d.x-56,d.y-42)}
+  // кофемашина, кулер, холодильник
+  rr(1040,105,50,46,6,'#2b2f38');rr(1048,113,34,18,3,'#c9302c');c.fillStyle='#ddd';c.fillRect(1058,136,12,10);
+  rr(1162,92,36,58,8,'#d9e6f2');rr(1166,96,28,22,10,'#6fb7ff');
+  rr(1296,88,50,64,6,'#cfd6de');c.fillStyle='#9aa3ad';c.fillRect(1338,104,3,16);c.fillRect(1338,128,3,14);
+  // пинг-понг
+  rr(1090,305,110,60,4,'#1f7a4d');c.fillStyle='#fff';c.fillRect(1144,305,2,60);c.fillRect(1090,334,110,1);
+  const pongOn=Object.values(people).some(p=>p.mode==='act'&&p.spot&&p.spot.act==='pong');
+  if(pongOn){const bx=1100+(Math.sin(tick*2.6)*.5+.5)*90,by=334-Math.abs(Math.sin(tick*5.2))*24;c.beginPath();c.arc(bx,by,4,0,7);c.fillStyle='#fff';c.fill()}
+  // касса / кафе
+  rr(1300,380,80,40,6,'#8a6a4a');rr(1312,386,26,18,3,'#1b1f27');c.fillStyle='#57e389';c.font='10px monospace';c.fillText('$4.50',1314,399);
+  c.fillStyle='#ffd27a';c.font='bold 11px system-ui';c.fillText('КАФЕ',1318,376);
+  // ТВ и диван с PlayStation
+  rr(1110,520,160,16,4,'#0b0d12');
+  const psOn=Object.values(people).some(p=>p.mode==='act'&&p.spot&&p.spot.act==='ps');
+  const g=c.createLinearGradient(1112,0,1268,0);g.addColorStop(0,psOn?`hsl(${tick*60%360},70%,50%)`:'#1b2230');g.addColorStop(1,psOn?`hsl(${(tick*60+120)%360},70%,45%)`:'#1b2230');
+  c.fillStyle=g;c.fillRect(1114,522,152,12);
+  rr(1172,540,36,8,2,'#2a2a2a');c.fillStyle='#e9edf3';c.font='9px system-ui';c.fillText('PS5',1181,547);
+  rr(1095,650,190,46,14,'#7a3b52');rr(1095,682,190,18,8,'#5e2c3f');
+  // книги, растения, окно справа
+  rr(1010,760,70,24,4,'#5b3d2a');for(let k=0;k<7;k++){c.fillStyle=SHIRT[k];c.fillRect(1014+k*9,744,7,18)}
+  rr(1386,720,8,120,3,'#6fa3d8');
+  for(const [x,y] of [[1010,250],[1380,250],[1010,600],[930,840]]){c.beginPath();c.arc(x,y,14,0,7);c.fillStyle='#2f8f5b';c.fill();c.beginPath();c.arc(x+8,y-8,10,0,7);c.fillStyle='#37a86a';c.fill()}
+  // дверь
+  rr(DOOR.x-30,H-10,60,10,3,'#c79a5b');c.fillStyle='#8b95a5';c.font='11px system-ui';c.fillText('выход',DOOR.x-16,H-14);
+}
+
+function drawPerson(p){
+  if(p.gone)return;
+  const {x,y}=p, walking=p.mode==='walk'||p.mode==='leaving', sitting=['work','chill'].includes(p.mode)||(p.mode==='act'&&p.spot&&['ps','watch'].includes(p.spot.act));
+  c.save();c.translate(x,y);
+  c.beginPath();c.ellipse(0,14,12,4,0,0,7);c.fillStyle='rgba(0,0,0,.35)';c.fill();
+  // ноги
+  if(!sitting){const a=walking?Math.sin(p.walk)*5:0;c.fillStyle='#2a3140';c.fillRect(-6,4+a*0,5,10+a);c.fillRect(1,4,5,10-a)}
+  // тело
+  rr(-10,-12,20,sitting?18:20,7,p.shirt);
+  // руки
+  const t=performance.now()/1000;let ay=0;
+  if(p.mode==='work')ay=Math.sin(t*18+x)*2;
+  if(p.mode==='act'&&p.spot&&p.spot.act==='pong')ay=Math.sin(t*5.2)*4;
+  c.fillStyle=p.shirt;c.fillRect(-14,-8+ay,5,12);c.fillRect(9,-8-ay,5,12);
+  c.fillStyle=p.skin;c.fillRect(-14,3+ay,5,4);c.fillRect(9,3-ay,5,4);
+  // предметы в руках
+  const act=p.mode==='act'&&p.spot?p.spot.act:null;
+  if(act==='coffee'||act==='water'){rr(10,-4,8,9,2,act==='water'?'#9fd0ff':'#f2f2f2');c.strokeStyle='rgba(220,220,220,.6)';c.beginPath();c.moveTo(14,-7);c.quadraticCurveTo(16+Math.sin(t*3)*2,-12,14,-17);c.stroke()}
+  if(act==='ps'){rr(-8,0,16,7,3,'#e9edf3')}
+  if(act==='pong'){c.beginPath();c.arc(p.face*16,-4+ay,5,0,7);c.fillStyle='#c0392b';c.fill()}
+  if(act==='read'){rr(-9,-2,18,11,2,'#e8d7a6')}
+  if(act==='snack'||act==='pay'){rr(10,-2,10,7,2,'#f0a53a')}
+  // голова
+  const bob=walking?Math.abs(Math.sin(p.walk))*1.5:(p.mode==='work'?Math.sin(t*2)*.6:0);
+  c.beginPath();c.arc(0,-22-bob,10,0,7);c.fillStyle=p.skin;c.fill();
+  c.beginPath();c.arc(0,-24-bob,10,Math.PI*1.02,Math.PI*1.98);c.fillStyle=p.hair;c.fill();
+  c.fillRect(-10,-26-bob,20,3);
+  c.fillStyle='#1a1a1a';const ey=-21-bob;
+  if(p.mode==='chill'&&Math.sin(t*.7+x)>.6){c.fillRect(-5,ey,3,1.2);c.fillRect(2,ey,3,1.2)}else{c.fillRect(-4+p.face*1.5,ey-1,2,2.5);c.fillRect(3+p.face*1.5,ey-1,2,2.5)}
+  c.restore();
+  // имя
+  c.font='600 10px system-ui';c.textAlign='center';
+  const nm=p.name.split(' (')[0];
+  c.fillStyle='rgba(10,13,19,.75)';const w=c.measureText(nm).width+8;rr(x-w/2,y+18,w,14,5,'rgba(10,13,19,.75)');
+  c.fillStyle=p.s==='on'?'#7ef0a8':'#dfe6f0';c.fillText(nm,x,y+28);
+  // мысль
+  if(p.th&&performance.now()<p.thT){
+    c.font='11px system-ui';const tw=Math.min(c.measureText(p.th).width,220)+16,bx=Math.max(tw/2+4,Math.min(W-tw/2-4,x)),by=y-62;
+    c.fillStyle='rgba(255,255,255,.95)';c.beginPath();c.roundRect(bx-tw/2,by-12,tw,22,10);c.fill();
+    c.beginPath();c.arc(x+6,y-44,3.5,0,7);c.fill();c.beginPath();c.arc(x+2,y-37,2,0,7);c.fill();
+    c.fillStyle='#14181f';c.fillText(p.th.length>34?p.th.slice(0,33)+'…':p.th,bx,by+3);
+  }
+  c.textAlign='left';
+}
+
+let last=performance.now();
+function frame(now){
+  const dt=Math.min(.05,(now-last)/1000);last=now;tick+=dt;
+  for(const p of Object.values(people)){brain(p,now);step(p,dt,now)}
+  drawRoom();
+  Object.values(people).sort((a,b)=>a.y-b.y).forEach(drawPerson);
+  requestAnimationFrame(frame);
+}
+
+async function load(){
+  try{
+    const j=await (await fetch('/api',{cache:'no-store'})).json();
+    document.getElementById('sub').textContent='канал History Shorts · обновлено '+j.time;
+    document.getElementById('kpis').innerHTML=j.kpi.map(([k,v])=>`<div class="kpi"><b>${v}</b><span>${esc(k)}</span></div>`).join('');
+    document.getElementById('making').innerHTML=(j.making.length?j.making:['—']).map(t=>`<li>${esc(t)}</li>`).join('');
+    document.getElementById('log').textContent=j.log.map(x=>x.slice(0,170)).join('\n');
+    if(!desks.length)layout(j.deps);
+    for(const d of j.deps)for(const p of d.people){
+      if(!people[p.name]){people[p.name]=mk(p,d.dep,d.col); if(p.s!=='on')people[p.name].until=performance.now()+rnd(500,6000)}
+      const q=people[p.name]; if(q.s!==p.s){q.s=p.s;q.until=0; if(q.mode!=='walk')q.mode='idle'} q.lab=p.lab;q.what=p.what;
+    }
+  }catch(e){document.getElementById('sub').textContent='нет связи с Альтроном…'}
+}
+const tip=document.getElementById('tip');
+cv.addEventListener('mousemove',e=>{
+  const r=cv.getBoundingClientRect(),mx=(e.clientX-r.left)*W/r.width,my=(e.clientY-r.top)*H/r.height;
+  const p=Object.values(people).filter(p=>!p.gone).find(p=>Math.abs(p.x-mx)<16&&my>p.y-36&&my<p.y+32);
+  if(!p){tip.style.display='none';return}
+  tip.innerHTML=`<b>${esc(p.name)}</b> · <span style="color:${p.col}">${esc(p.dep)}</span><br>${esc(p.what)}<br><span style="color:${p.s==='on'?'#2ecc71':'#8b95a5'}">${esc(p.lab)}</span>`;
+  tip.style.display='block';tip.style.left=Math.min(e.clientX+14,innerWidth-300)+'px';tip.style.top=(e.clientY+14)+'px';
+});
+cv.addEventListener('mouseleave',()=>tip.style.display='none');
+load().then(()=>requestAnimationFrame(frame));setInterval(load,15000);
+</script></body></html>

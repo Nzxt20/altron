@@ -42,7 +42,15 @@ def load() -> list[dict]:
 
 def find(name: str) -> dict | None:
     n = name.lower().strip()
-    return next((o for o in load() if n in str(o.get("name", "")).lower()), None)
+    ops = load()
+    # 21.12 nb #130: сначала точное имя, потом единственное по началу/подстроке (от 3 букв); иначе — нет
+    for pick in (lambda x: x == n, lambda x: x.startswith(n), lambda x: n in x):
+        hit = [o for o in ops if pick(str(o.get("name", "")).lower())]
+        if len(hit) == 1 and (len(n) >= 3 or str(hit[0].get("name", "")).lower() == n):
+            return hit[0]
+        if len(hit) > 1:
+            return None
+    return None
 
 
 def enable(o: dict) -> str:
@@ -53,6 +61,8 @@ def enable(o: dict) -> str:
     if not t:
         return f"Не понял расписание «{o.get('schedule')}»."
     t["operator"] = o["name"]
+    if any(x.get("operator") == o["name"] for x in tasks_sched.load()):   # 21.12 nb #130: второй раз — не дублируем
+        return f"Оператор «{o['name']}» уже включён."
     r = tasks_sched.add(t)
     o["enabled"] = True
     _save(o)
@@ -67,7 +77,7 @@ def disable(o: dict) -> str:
         tasks_sched.save(keep)
     o["enabled"] = False
     _save(o)
-    return f"Оператор «{o['name']}» выключен (снял {len(items) - len(keep)} задач)."
+    return f"Оператор «{o['name']}» выключен (снял {__import__('ru_plural').pl(len(items) - len(keep), 'задачу', 'задачи', 'задач')})."
 
 
 def _save(o: dict) -> None:

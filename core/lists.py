@@ -16,10 +16,12 @@ FILE = ROOT / "memory" / "lists.json"
 ALIAS = {"покуп": "покупки", "магазин": "покупки", "продукт": "покупки", "дел": "дела", "задач": "дела", "todo": "дела"}
 
 ADD = re.compile(r"^(?:добавь|запиши|внеси|закинь)\s+(?P<items>.+?)\s+(?:в|во)\s+(?:мой\s+)?(?:список\s+)?(?P<name>[\wё-]+)$", re.I)
+# 21.12 bug-hunt: «добавь в дела позвонить маме», «добавь в список покупок сыр» — было None (обещано в описании)
+ADD2 = re.compile(r"^(?:добавь|запиши|внеси|закинь)\s+(?:в|во)\s+(?:мой\s+)?(?:список\s+)?(?P<name>[\wё-]+)\s+(?P<items>.+)$", re.I)
 SHOW = re.compile(r"^(?:что|покажи|какие)\s+(?:у меня\s+)?(?:в|во)?\s*(?:списке\s+|список\s+)?(?P<name>[\wё-]+)\??$", re.I)
 DONE = re.compile(r"^(?:купил\w*|вычеркни|убери|удали|сделал\w*|готово)\s+(?P<items>.+?)(?:\s+из\s+(?:списка\s+)?(?P<name>[\wё-]+))?$", re.I)
 CLEAR = re.compile(r"^(?:очисти|удали|сотри)\s+(?:весь\s+)?список\s+(?P<name>[\wё-]+)$", re.I)
-ALL = re.compile(r"^(?:мои|какие|все)\s+(?:у меня\s+)?списки\??$", re.I)
+ALL = re.compile(r"^(?:мои|какие|все)\s+(?:у меня\s+)?(?:есть\s+)?списки(?:\s+у меня)?(?:\s+есть)?\??$", re.I)   # 21.12 r3: «какие у меня есть списки»
 
 
 def _name(w: str) -> str | None:
@@ -106,6 +108,8 @@ def command(text: str) -> str | None:
         rows = [f"{k}: {sum(1 for i in v if not i.get('done'))}" for k, v in db.items()]
         return ("Списки: " + "; ".join(rows)) if rows else "Списков нет. Скажите «добавь молоко в список покупок»."
     m = ADD.match(t)
+    if not (m and (_name(m.group("name")) in ALIAS.values() or "список" in t.lower())):
+        m = ADD2.match(t) or m
     if m and (_name(m.group("name")) in ALIAS.values() or "список" in t.lower()):
         name = _name(m.group("name"))
         if not name:
@@ -135,11 +139,20 @@ def command(text: str) -> str | None:
     if m:
         db = load()
         names = [_name(m.group("name"))] if m.group("name") else list(db)
+        # 21.12 nb #126: без «из списка …» «удали/убери» — не про списки (напоминания, звук, файлы),
+        # а остальное («купил/вычеркни/сделал») — только почти целый пункт, не 5 букв
+        loose = bool(m.group("name"))
+        if not loose and re.match(r"^(?:удали|убери)\b", t.strip(), re.I):
+            return None
+        st = lambda s: {w[:5] for w in re.findall(r"[\wё]{3,}", s.lower())}  # noqa: E731
         hit = []
         for x in _split(m.group("items")):
             for n in names:
                 for i in db.get(n, []):
-                    if not i.get("done") and x.lower()[:5] in i["text"].lower():
+                    xs, its = st(x), st(i["text"])
+                    ok = (x.lower()[:5] in i["text"].lower()) if loose else (
+                        bool(xs) and xs <= its and len(xs) >= 0.7 * len(its))
+                    if not i.get("done") and ok:
                         i["done"] = dt.datetime.now().isoformat(timespec="seconds")
                         hit.append(i["text"])
                         break

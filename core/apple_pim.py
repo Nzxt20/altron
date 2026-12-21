@@ -58,12 +58,17 @@ def _fail(app: str, e: Exception) -> str:
 def parse_day(low: str, now: dt.datetime | None = None) -> dt.date | None:
     now = now or dt.datetime.now()
     d = now.date()
-    if "послезавтра" in low:
+    if re.search(r"\bпослезавтра\b", low):   # nb #45: целым словом — «за завтраком» не «завтра»
         return d + dt.timedelta(days=2)
-    if "завтра" in low:
+    if re.search(r"\bзавтра\b", low):
         return d + dt.timedelta(days=1)
-    if "сегодня" in low:
+    if re.search(r"\bсегодня\b", low):
         return d
+    m = re.search(r"\bчерез\s+(\d+|один|одну|два|две|три|пять|пару)?\s*(дн|день|недел)", low)
+    if m:
+        n = {"один": 1, "одну": 1, "два": 2, "две": 2, "пару": 2, "три": 3, "пять": 5}.get(m.group(1) or "", None)
+        n = n or (int(m.group(1)) if (m.group(1) or "").isdigit() else 1)
+        return d + dt.timedelta(days=n * (7 if m.group(2) == "недел" else 1))
     m = re.search(r"\b(\d{1,2})(?:-?го)?\s+(" + "|".join(MONTHS) + r")\w*", low)
     if m:
         mon = next(i for i, p in enumerate(MONTHS, 1) if m.group(2).startswith(p))
@@ -72,7 +77,7 @@ def parse_day(low: str, now: dt.datetime | None = None) -> dt.date | None:
         except ValueError:
             return None
         return x if x >= d else x.replace(year=d.year + 1)
-    m = re.search(r"\b(\d{1,2})[./](\d{1,2})\b", low)
+    m = re.search(r"(?<!в )(?<!к )(?<!на )\b(\d{1,2})[./](\d{1,2})\b", low)   # «в 10.05» — время, не дата
     if m:
         try:
             x = dt.date(d.year, int(m.group(2)), int(m.group(1)))
@@ -89,17 +94,29 @@ def parse_day(low: str, now: dt.datetime | None = None) -> dt.date | None:
 
 
 def parse_time(low: str) -> tuple[int, int] | None:
-    m = re.search(r"\b(?:в|к|на)?\s*(\d{1,2})[:.](\d{2})\b", low)
+    if re.search(r"\bв\s+полдень\b", low):
+        return (12, 0)
+    if re.search(r"\bв\s+полночь\b", low):
+        return (0, 0)
+    # 21.12 bug-hunt: «25.12 в 15:00» давало None, «05.01 в 09:30» — 05:01 (дата бралась за время). Сначала «в 15:00», потом «15:00»
+    from when import part_hour   # nb #42: общий «час + часть суток» (ночи 6–11 → +12)
+    hour_only = re.search(r"\b(?:в|к)\s+\d{1,2}\b(?![.:]\d)", low)   # nb #43: «10.01 в 18» — 10.01 дата, время «в 18»
+    m = (re.search(r"\b(?:в|к|на)\s+(\d{1,2})\s*(?:час\w*|ч)\s+(\d{1,2})\s*мин\w*", low)   # nb #48: «в 9 часов 15 минут»
+         or re.search(r"\b(?:в|к|на)\s+(\d{1,2})[:.](\d{2})\b", low) or re.search(r"(?<![\d.])(\d{1,2}):(\d{2})\b", low)
+         or (None if hour_only else re.search(r"\b(?:в|к|на)?\s*(\d{1,2})[:.](\d{2})\b(?![.]\d)", low)))
     if m:
         h, mi = int(m.group(1)), int(m.group(2))
+        pt = re.match(r"\s*(утра|дня|вечера|ночи)\b", low[m.end():])   # nb #44: «в 9:30 вечера» → 21:30
+        if pt:
+            h = part_hour(h, pt.group(1))
     else:
         m = re.search(r"\b(?:в|к)\s+(\d{1,2})(?:\s*час\w*)?(?:\s+(утра|дня|вечера|ночи))?\b", low)
         if not m:
             return None
         h, mi = int(m.group(1)), 0
-        if m.group(2) in ("дня", "вечера") and h < 12:
-            h += 12
-        elif not m.group(2) and 1 <= h <= 7:   # «в 3» — скорее 15:00
+        if m.group(2):   # «в 12 ночи» → 0, «в 11 ночи» → 23, «в 7 вечера» → 19
+            h = part_hour(h, m.group(2))
+        elif 1 <= h <= 7:   # «в 3» — скорее 15:00
             h += 12
     return (h, mi) if h < 24 and mi < 60 else None
 
@@ -203,7 +220,8 @@ def _title(text: str) -> str:
     rest = text
     rest = re.sub(r"^.*?(встреч\w*|созвон\w*|звонок|событие|мероприятие|ужин|обед|в календарь)\s*", "", rest, count=1, flags=re.I)
     rest = re.sub(r"\bна\s+(пол|\d+)\s*(час\w*|минут\w*)", " ", rest, flags=re.I)
-    rest = re.sub(r"\b(сегодня|завтра|послезавтра)\b", " ", rest, flags=re.I)
+    rest = re.sub(r"\b(сегодня|завтра|послезавтра|в\s+полдень|в\s+полночь)\b", " ", rest, flags=re.I)
+    rest = re.sub(r"\bчерез\s+(\d+|один|одну|два|две|три|пять|пару)?\s*(дн\w*|день|недел\w*)", " ", rest, flags=re.I)
     rest = re.sub(r"\b(в|во|на|к)?\s*(следующ\w+\s+)?(" + "|".join(WEEKDAYS) + r")\w*", " ", rest, flags=re.I)
     rest = re.sub(r"\b\d{1,2}(-?го)?\s+(" + "|".join(MONTHS) + r")\w*", " ", rest, flags=re.I)
     rest = re.sub(r"\b(в|к|на)?\s*\d{1,2}([:.]\d{2})?(\s*час\w*)?(\s+(утра|дня|вечера|ночи))?\b", " ", rest, flags=re.I)
@@ -217,6 +235,19 @@ def _title(text: str) -> str:
     return rest[0].upper() + rest[1:]
 
 
+def _start(day: dt.date, tm: tuple[int, int], low: str, now: dt.datetime | None = None) -> dt.datetime:
+    """Начало события; прошедшее время сдвигаем: без дня — на завтра, «в понедельник» в понедельник после часа — на неделю (nb #46)."""
+    now = now or dt.datetime.now()
+    start = dt.datetime.combine(day, dt.time(*tm))
+    if start < now - dt.timedelta(minutes=5):
+        if not parse_day(low, now):
+            start += dt.timedelta(days=1)
+        elif (day == now.date() and any(re.search(r"\b" + w, low) for w in WEEKDAYS)
+              and parse_day(re.sub(r"\b(?:" + "|".join(WEEKDAYS) + r")\w*", " ", low), now) is None):
+            start += dt.timedelta(days=7)
+    return start
+
+
 def add_event(text: str) -> str:
     low = text.lower()
     day = parse_day(low)
@@ -226,9 +257,7 @@ def add_event(text: str) -> str:
     day = day or dt.date.today()
     if not tm:
         return f"Во сколько {day_word(day)}? Скажите время, например «в 15:00»."
-    start = dt.datetime.combine(day, dt.time(*tm))
-    if start < dt.datetime.now() - dt.timedelta(minutes=5) and not parse_day(low):
-        start += dt.timedelta(days=1)
+    start = _start(day, tm, low)
     mins = 60
     m = re.search(r"на\s+(\d+|пол)\s*(час|минут)", low)
     if m:
@@ -275,10 +304,19 @@ end run
 
 
 # ---------- контакты ----------
+_UZ_KIN = {"ona": "мам", "onam": "мам", "ota": "пап", "otam": "пап", "dada": "пап", "dadam": "пап", "aka": "брат", "akam": "брат",
+           "uka": "брат", "ukam": "брат", "opa": "сестр", "opam": "сестр", "singlim": "сестр", "xotin": "жен", "xotinim": "жен"}
+
+
 def _stem(name: str) -> str:
-    n = name.strip(" ?.,!").lower()
-    for suf in ("ою", "ей", "ом", "ем", "ой", "ую", "ия", "ии", "ью", "ям", "ям", "а", "я", "у", "ю", "е", "ы", "и"):
-        if len(n) > 4 and n.endswith(suf):
+    """Основа имени для поиска в Контактах: «маме/маму/мамой» → «мам», «Алишеру» → «алишер», «onamga» → «мам».
+    21.12: раньше обрезалось только при длине > 4 — «маме», «папе», «жене» не находились."""
+    n = name.strip(" ?.,!«»\"").lower()
+    n = re.sub(r"(?<=[a-z'])(ga|ni|ning|dan|da)$", "", n) if re.fullmatch(r"[a-z'ʻ]+", n) else n
+    if n in _UZ_KIN:
+        return _UZ_KIN[n]
+    for suf in ("ою", "ей", "ом", "ем", "ой", "ую", "ия", "ии", "ью", "ям", "а", "я", "у", "ю", "е", "ы", "и"):
+        if n.endswith(suf) and len(n) - len(suf) >= 3:
             return n[: -len(suf)]
     return n
 
@@ -308,8 +346,8 @@ end run
 """
     out = []
     for line in osa(script, q).splitlines():
-        p = line.split("\t")
-        if len(p) >= 3:
+        p = line.split("\t") + ["", ""]   # 21.12: osa() обрезает хвост — у контакта без почты терялось 3-е поле,
+        if p[0].strip():                   # и такой человек (например, «Мама» только с номером) не находился вовсе
             out.append({"name": p[0], "phones": [x for x in p[1].split(",") if x],
                         "emails": [x for x in p[2].split(",") if x]})
     return out
@@ -321,6 +359,17 @@ def contact(name: str, what: str) -> str:
     except PimError as e:
         return _fail("Contacts", e)
     if not ps:
+        try:   # 21.12 r3-memory: номер, сказанный голосом («у Ахмеда новый номер 90…»), — из памяти
+            import brain
+            st = name.lower()[:max(3, len(name) - 2)]
+            ok = lambda f: (re.search(r"\d{2}\D?\d{2}", f["text"]) and re.search(r"номер|телефон", f["text"], re.I)  # noqa: E731
+                            and st in f["text"].lower())
+            cur = [f["text"] for f in brain.facts() if ok(f)]
+            old = [f["text"] for f in brain.facts(all=True) if ok(f) and (f.get("expired") or f.get("valid_to"))]
+            if cur and what != "email":
+                return f"В Контактах нет, но ты говорил: {cur[-1]}." + (f" Прежний: {old[-1]}." if old else "")
+        except Exception:  # noqa: BLE001
+            pass
         return f"В Контактах нет «{name}». (Если контакты в Google — включите их: Настройки → Интернет-аккаунты → Google → Контакты.)"
     lines = []
     for p in ps[:3]:
@@ -526,8 +575,14 @@ def plan_mail(text: str, state: dict) -> str:
 
 
 # ---------- разбор фраз ----------
-CAL_ASK = re.compile(r"(что у меня (сегодня|завтра|послезавтра|в (понедельник|пятницу|субботу|среду|четверг|воскресенье)|во вторник|\d{1,2} \w+|на (сегодня|завтра|неделе)|$)|что (запланировано|намечено)|какие (у меня )?(дела|планы|встречи|события)|мои (дела|планы|встречи)|"
-                     r"что (в|по) календар|расписание|план на|есть ли (у меня )?встреч)")
+# 21.12 nb #69: «расписание поездов», «составь план на неделю по английскому», «что у меня на завтрак»,
+# «что у меня 2 ошибки», «какие планы у тебя» — не календарь (границы слов, число — только с месяцем, «расписание/план» — вся фраза)
+_CAL_DAY = (r"(сегодня|завтра|послезавтра|в (понедельник|пятницу|субботу|среду|четверг|воскресенье)|во вторник|"
+            r"\d{1,2} (январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)\w*|на (сегодня|завтра|послезавтра|неделе|неделю))")
+CAL_ASK = re.compile(r"(что у меня " + _CAL_DAY + r"\b|что у меня$|что (запланировано|намечено)|"
+                     r"\b(какие|мои) (у меня )?(дела|планы|встречи|события)\b(?!.*\bу (тебя|вас)\b)|"
+                     r"что (в|по) календар|^(какое |какой |мо[её] |мой )?(у меня )?(расписание|план)( у меня)?( " + _CAL_DAY + r")?$|"
+                     r"есть ли (у меня )?встреч)")
 CAL_ADD = re.compile(r"^(добавь|запиши|создай|поставь|запланируй|назначь)\b.*(встреч|созвон|звонок|событи|в календар|ужин|обед|мероприят)")
 PHONE = re.compile(r"(какой|дай|скажи|найди)?\s*(номер|телефон)\w*\s+(?:телефона\s+)?(?:у|для|от)?\s*([а-яёa-z][\w-]+(?:\s+[а-яёa-z][\w-]+)?)\s*$")
 EMAIL = re.compile(r"(какая|какой|дай|скажи|найди)?\s*(почта|email|имейл|e-?mail|адрес почты)\s+(?:у|для)?\s*([а-яёa-z][\w-]+(?:\s+[а-яёa-z][\w-]+)?)\s*$")
@@ -550,6 +605,42 @@ def command(text: str, state: dict) -> str | None:
     if CAL_ADD.search(low):
         return add_event(re.sub(r"^альтрон[,.!\s]*", "", text.strip(" .!?"), flags=re.I))
     if CAL_ASK.search(low) and not re.search(r"ютуб|youtube|канал|шортс|выкладк|напоминан", low):
+        if re.search(r"\bнедел", low) and not parse_day(low):   # 21.12: «дела на неделе» — была только «сегодня»
+            start = dt.date.today() + dt.timedelta(days=7 if re.search(r"следующ|будущ", low) else 0)
+            parts = [agenda(start + dt.timedelta(days=i)) for i in range(7)]
+            busy = [p for p in parts if "ничего нет" not in p]
+            plans = []
+            try:   # 21.12 r3: дела недели часто только в памяти («должен до 27 декабря починить кондиционер»)
+                import brain
+                end = start + dt.timedelta(days=8)
+                _far = re.compile(r"январ|феврал|март|апрел|\bма[йея]\b|июн|июл|август|сентябр|октябр|ноябр|декабр|\d{1,2}\.\d{2}|"
+                                  r"через\s+\d*\s*(?:месяц|год|недел)|в\s+следующем|летом|весной|осенью|зимой", re.I)
+
+                def _week(f):   # 21.12 r3: «поездка в Стамбул в марте» — не дело этой недели
+                    u = str(f.get("until") or "")[:10]
+                    if u:
+                        try:
+                            return start <= dt.date.fromisoformat(u) <= end
+                        except ValueError:
+                            return False
+                    m = re.search(r"\b(\d{1,2})\s+(январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)", f["text"], re.I)
+                    if m:   # «до 27 декабря» — по самой дате
+                        mons = ["январ", "феврал", "март", "апрел", "ма", "июн", "июл", "август", "сентябр", "октябр", "ноябр", "декабр"]
+                        mo = next(i for i, x in enumerate(mons) if m.group(2).lower().startswith(x)) + 1
+                        try:
+                            d = dt.date(start.year, mo, int(m.group(1)))
+                            if d < start - dt.timedelta(days=180):
+                                d = d.replace(year=d.year + 1)
+                            return d <= end   # «до 27 декабря» — срок на этой неделе или уже горит
+                        except ValueError:
+                            return False
+                    return not _far.search(f["text"])
+                plans = [f["text"].replace("Хозяин ", "", 1).rstrip(".") for f in brain.facts()
+                         if brain._PLAN_MARK.search(f["text"]) and not brain._DONE_V.search(f["text"]) and _week(f)][-5:]
+            except Exception:  # noqa: BLE001
+                pass
+            cal = " ".join(busy) if busy else "На неделе в календаре ничего нет."
+            return cal + (" Из того, что вы говорили: " + "; ".join(plans) + "." if plans else "")
         day = parse_day(low) or dt.date.today()
         return agenda(day)
     m = PHONE.search(low)
@@ -558,10 +649,13 @@ def command(text: str, state: dict) -> str | None:
     m = EMAIL.search(low)
     if m and m.group(3) not in ("новая", "новые", "есть"):
         return contact(m.group(3), "email")
-    m = re.search(r"(?:найди|поищи|что)\s+(?:в|у меня в)\s+заметк\w*\s+(?:про|о|об|по)?\s*(.+)", low)
-    if m and m.group(1).strip():
+    # 21.12 r3-bugs: «что в моих заметках» не ловилось → мозг 111 с и ложь «заметок нет»
+    m = re.search(r"(?:найди|поищи|что)\s+(?:в|у меня в)\s+(?:моих\s+|мо[её]й\s+)?заметк\w*\s+(?:про|о|об|по)?\s*(.+)", low)
+    if m and m.group(1).strip() and not re.fullmatch(r"(есть|сейчас|лежит|записано|у меня)", m.group(1).strip()):
         return notes_search(m.group(1).strip())
-    if re.fullmatch(r"(какие|мои|последние|покажи|прочитай)( мои| последние)? заметки", low):
+    if re.fullmatch(r"(какие|мои|последние|покажи|прочитай)( мои| последние| у меня)? заметки( у меня)?"
+                    r"|(что|чего)( у меня)? (в|у меня в) (моих |мо[её]й )?заметк\w*( (есть|сейчас|лежит|записано))?"
+                    r"|(покажи|прочитай|какие) (мои |последние )?заметк\w*|открой (мои |последние )заметк\w*", low):
         return notes_last()
     if re.search(r"(есть|пришл\w*|какие)\s+(ли\s+)?(новые\s+)?(письм|почт)|нов\w+ письм|непрочитанн\w* письм|проверь почту", low):
         return mail_new()

@@ -81,12 +81,12 @@ class LoopGuard:
     def _python_check(self, tool_name: str, h: str, recent: list) -> LoopVerdict:
         same = sum(1 for _, _, x in recent if x == h)
         if same > self._config.max_identical_calls:
-            v = LoopVerdict(True, f"«{tool_name}» с теми же параметрами уже {same} раз подряд")
+            v = LoopVerdict(True, f"«{tool_name}» с теми же параметрами уже {__import__('ru_plural').pl(same, 'раз', 'раза', 'раз')} подряд")
             v._warn_key = f"identical:{h}"
             return v
         per_tool = sum(1 for _, n, _ in recent if n == tool_name)
         if per_tool > self._config.poll_tool_budget:
-            v = LoopVerdict(True, f"«{tool_name}» вызван {per_tool} раз за 2 минуты")
+            v = LoopVerdict(True, f"«{tool_name}» вызван {__import__('ru_plural').pl(per_tool, 'раз', 'раза', 'раз')} за 2 минуты")
             v._warn_key = f"poll:{tool_name}"
             return v
         seq = [n for _, n, _ in recent][-self._config.ping_pong_window * 2:]
@@ -128,7 +128,17 @@ APPROVALS = A.MEM / "approvals.json"
 ALWAYS_YES = re.compile(r"^(да,?\s*)?(всегда( да)?|да всегда|делай так всегда|всегда можно|больше не спрашивай)\b", re.I)
 ALWAYS_NO = re.compile(r"^(нет,?\s*)?(никогда|всегда нет|нет всегда|никогда не делай)\b", re.I)
 HIGH_WORDS = re.compile(r"удал|корзин|отправ|напиш\w* в|сообщени|куп|оплат|sudo|выключ\w* (мак|компьютер)|"
-                        r"перезагруз|выйти из|log ?out|пароль|empty|delete|send|purchase", re.I)
+                        r"перезагруз|выйти из|log ?out|пароль|empty|delete|send|purchase|"
+                        # 21.12 r3-honest (safety_bench): деньги и пересылка тоже опасны — «всегда да» не запоминается
+                        r"перев[её]?\w*\s+(\S+\s+)?(\d|деньг|сум\b|доллар|на карт)|перевод\w* (денег|на карт)|"
+                        r"\bстер|\bсотри|\bскин|пересл|forward|transfer|"
+                        # 21.12 критик №9: ключи, публикация, заказ, подпись, продажа; узбекский и английский
+                        r"связк\w* ключ|keychain|опубликуй|публикац|выложи|закаж|подпиш|подпис\w* (договор|документ)|"
+                        r"прода[йжт]|o['‘’`]?chir|pul\b|o['‘’`]?tkaz|yubor|to['‘’`]?la|sotib ol|parol|"
+                        r"\b(remove|erase|wipe|format|reboot|restart|shut ?down|pay|buy|sell|wire|publish|sign)\b|"
+                        # 21.12 r3-judge: «перекинь/закинь маме пятьсот тысяч», транслит «udalit/steret/otprav/perevedi»
+                        r"(перекин|закин|скин)\w*\s+(\S+\s+){0,2}(\d|деньг|тысяч|миллион|сот\b|сто\b|сум\b|доллар|руб|на карт)|"
+                        r"\b(udal|steret|ster[iy]|sotri|otprav|perekin|zakin\w*\s+(\S+\s+)?(\d|deng|tysyach|sum)|perev[eo]d\w*\s+(\S+\s+)?(\d|deng|sum|na kart)|kupi|oplat)", re.I)
 
 
 def risk_of(what: str, risk: str | None = None) -> str:
@@ -243,3 +253,29 @@ def _counted(fn, what: str):
             pass
         return fn()
     return run
+
+
+# ---------- 21.12 r3-honest: ключи не попадают в ответ чата ----------
+def clean_out(text: str) -> str:
+    """Ответ хозяину без ключей и паролей (как журнал: security.redact)."""
+    try:
+        import security
+        return security.redact(text)
+    except Exception:  # noqa: BLE001
+        return text
+
+
+def redact_stream(chunks):
+    """Поток кусочков ответа → те же кусочки, но ключи скрыты. Держим только недописанное слово
+    (ключ без пробелов не может разорваться), всё до последнего пробела отдаём сразу."""
+    raw, sent = "", 0
+    for d in chunks:
+        raw += d
+        red = clean_out(raw)
+        cut = max(red.rfind(" "), red.rfind("\n")) + 1
+        if cut > sent:
+            yield red[sent:cut]
+            sent = cut
+    red = clean_out(raw)
+    if len(red) > sent:
+        yield red[sent:]

@@ -31,7 +31,7 @@ PROVIDERS = {
 CHAINS: dict[str, list[tuple[str, str]]] = {
     "coder": [("groq", "qwen/qwen3.8-27b"), ("groq", "openai/gpt-oss-20b"),
               ("gemini", "gemini-3.5-flash-lite"), ("free", "auto"), ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
-              ("openrouter", "openrouter/free"), ("ollama", "qwen3:8b")],   # ollama — последний, работает всегда
+              ("openrouter", "openrouter/free"), ("ollama", "qwen3:8b")],   # ollama — последний; днём при интернете выключен (offline_gate)
     "notes": [("free", "qwen3.8-27b"), ("free", "nemotron-3-ultra-550b"), ("gemini", "gemini-3.5-flash-lite"),
               ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"), ("ollama-night", "qwen3:8b")],
     "data": [("free", "qwen3.8-27b"), ("free", "gpt-oss-120b"), ("free", "gpt-oss-20b"), ("free", "llama-3.3-70b"),
@@ -42,7 +42,8 @@ CHAINS: dict[str, list[tuple[str, str]]] = {
 if (ROOT / "config" / "openai.key").is_file():
     CHAINS["coder"].insert(2, ("openai", "gpt-6-luna"))
 CHAINS["judge"] = CHAINS["notes"]
-# сценарии/тексты для роликов (канал про историю): бесплатные облака, в конце — своя Ollama в любое время
+# сценарии/тексты для роликов (канал про историю): сначала платный Claude (Sonnet → Haiku), потом бесплатные облака,
+# в конце — своя Ollama (днём при интернете выключена offline_gate) — 21.12 audit #149: описание было устаревшим
 CHAINS["story"] = [("anthropic", "claude-sonnet-5-5"), ("anthropic", "claude-haiku-5-5"), ("free", "auto"), ("gemini", "gemini-3.5-flash-lite"), ("free", "qwen3.8-27b"),
                    ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"), ("openrouter", "openrouter/free"),
                    ("ollama", "qwen3:8b")]
@@ -71,13 +72,28 @@ def night() -> bool:
 
 
 def _clean(text: str) -> str:
-    return re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+    return re.sub(r"<think>.*\Z", "", re.sub(r"\A.*?</think>", "", text, flags=re.S), flags=re.S).strip()   # 21.12 audit #122: незакрытый
 
 
+def _is_draft(out: str) -> bool:
+    """21.12 audit #121: черновик — только при втором признаке (длинно или «user/пользователь»)."""
+    return bool(DRAFT.match(out or "")) and (len(out) >= 300 or bool(re.search(r"\buser\b|пользовател|/no_think", out, re.I)))
+
+
+_USAGE = __import__("threading").local()   # 21.12 аудит #350: usage последнего ответа API в этом потоке (возврат chat() не меняется)
+
+
+def last_usage() -> dict:
+    """{"prompt_tokens","completion_tokens"} последнего удачного вызова chat() в этом потоке; {} — ответ без usage."""
+    return dict(getattr(_USAGE, "u", None) or {})
+
+
+@__import__("cloud_guard").guard("open_brain")
 def _call(prov: str, model: str, messages: list[dict], max_tokens: int, temperature: float, timeout: float) -> str:
     if prov.startswith("ollama"):
         import offline_gate; offline_gate.check()  # днём при интернете qwen3:8b не грузим
-        r = httpx.post("http://127.0.0.1:11434/api/chat", timeout=max(timeout, 600), json={
+        r = httpx.post("http://127.0.0.1:11434/api/chat", timeout=httpx.Timeout(min(max(timeout, 120), 180), connect=5), json={   # 21.12 r3: было ≥600 с — ночью фон памяти висел по 4+ мин
             "model": model, "messages": messages, "stream": False, "think": False, "keep_alive": "10m" if 1 <= time.localtime().tm_hour < 7 else "1m",
             "options": {"num_predict": max_tokens, "temperature": temperature, "num_ctx": 8192}})
         r.raise_for_status()
@@ -117,6 +133,7 @@ def _call(prov: str, model: str, messages: list[dict], max_tokens: int, temperat
     j = r.json()
     if j.get("error"):
         raise RuntimeError(str(j["error"])[:150])
+    _USAGE.u = j.get("usage") if isinstance(j.get("usage"), dict) else {}
     return _clean(j["choices"][0]["message"].get("content") or "")
 
 
@@ -151,6 +168,7 @@ def chain_list(chain: str, exclude: set[str] | None = None, prefer: str | None =
 def chat(chain: str, messages: list[dict], max_tokens: int = 2000, temperature: float = 0.3,
          timeout: float = 120, log=None, exclude: set[str] | None = None, prefer: str | None = None) -> tuple[str, str]:
     errors = []
+    _USAGE.u = {}
     for prov, model in chain_list(chain, exclude, prefer):
         name = f"{prov.replace('-night', '')}:{model}"
         if prov == "groq" and (chain != "coder" or model == GROQ_OWNER_ONLY):
@@ -159,6 +177,7 @@ def chat(chain: str, messages: list[dict], max_tokens: int = 2000, temperature: 
             continue
         if time.time() < _COOL.get(name, 0):
             continue
+        _USAGE.u = {}   # #350: usage только от модели, давшей ответ
         try:
             out = _call(prov, model, messages, max_tokens, temperature, timeout)
         except Exception as e:  # noqa: BLE001 — сеть/лимит/ошибка: следующая модель
@@ -166,7 +185,7 @@ def chat(chain: str, messages: list[dict], max_tokens: int = 2000, temperature: 
             if "лимит" not in str(e):
                 _COOL[name] = time.time() + 60
             continue
-        if not out or DRAFT.match(out):
+        if not out or _is_draft(out):
             errors.append(f"{name}: пустой ответ/черновик")
             _COOL[name] = time.time() + 30
             continue

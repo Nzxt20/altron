@@ -174,7 +174,9 @@ def click(target, state: dict | None = None, confirmed: bool = False) -> str:
 
 
 def _focus(e: dict) -> str:
-    run_js(f"(function(){{var e=document.querySelector('[data-al=\"{int(e['n'])}\"]');if(e){{e.scrollIntoView({{block:'center'}});e.focus()}}}})()")
+    ok, out = run_js(f"(function(){{var e=document.querySelector('[data-al=\"{int(e['n'])}\"]');if(e){{e.scrollIntoView({{block:'center'}});e.focus()}}}})()")
+    if not ok:   # hunt-e HE13: не «Встал в поле», если браузер не дал JS
+        return out
     return f"Встал в поле {e['n']}."
 
 
@@ -236,8 +238,10 @@ def open_url(url: str) -> str:
         return f"Не открываю: {why}"
     b = _front_browser() or "Google Chrome"
     import mac_control
-    mac_control.osa_args('on run argv\ntell application (item 1 of argv) to open location (item 2 of argv)\nend run', b, url)
+    ok, _out, err = mac_control.osa_args('on run argv\ntell application (item 1 of argv) to open location (item 2 of argv)\nend run', b, url)
     _LAST["els"] = []
+    if not ok:   # hunt-e HE2: не «Открыл.», если браузер не открыл
+        return f"Не смог открыть адрес в {b}: {(err or 'нет ответа')[:100]}"
     return "Открыл."
 
 
@@ -314,8 +318,9 @@ def agent(task: str, state: dict | None = None, hist: list | None = None, steps:
             return str(act.get("say") or "Готово.")[:300]
         if a == "click":
             e = _find(act.get("n", -1))
-            label = (e or {}).get("t", "")
-            if e and (RISKY_WORD.search(label) or e["tag"] == "button" and e["type"] == "submit"):
+            label = (e or {}).get("t") or (e or {}).get("h") or ""   # hunt-e HE3: как в click() — текст или адрес
+            if e and (RISKY_WORD.search(label) or e["tag"] == "button" and e["type"] == "submit"
+                      or e["tag"] == "input" and e["type"] in ("submit", "image")):
                 import guard
                 n, rest = e["n"], MAX_STEPS - step - 1
 
@@ -324,7 +329,10 @@ def agent(task: str, state: dict | None = None, hist: list | None = None, steps:
                     hist.append(f"нажал {n}")
                     return r + " " + agent(task, state, hist, rest)
                 return guard.ask(state, f"нажать «{label[:40]}» в браузере (задача: {task[:60]})", go, risk="high")
+            pend = state.get("pending")
             r = click(act.get("n", -1), state)
+            if state.get("pending") is not pend:   # hunt-e HE3: click() сам спросил «да» — отдаём вопрос, не идём дальше
+                return r
         elif a == "fill":
             r = fill(act.get("n", -1), str(act.get("text", "")))
         elif a == "scroll":

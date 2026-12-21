@@ -182,7 +182,7 @@ def command(text: str) -> str | None:
         out = []
         for r in act:
             out.append(f"{r['id']}. {r['title']}")
-            out += [f"   {'✅' if s['done'] else '▫️'} {i}. {s['text']}" for i, s in enumerate(r["steps"], 1)]
+            out += [f"   {'✅' if s['done'] else '⏭' if s.get('skipped') else '▫️'} {i}. {s['text']}" for i, s in enumerate(r["steps"], 1)]
         return "\n".join(out)
     m = DONE.match(t)
     if m:
@@ -193,7 +193,7 @@ def command(text: str) -> str | None:
             return "Не нашёл такую цель или шаг. Скажите «мои цели»."
         r["steps"][n - 1]["done"] = dt.datetime.now().isoformat(timespec="seconds")
         r["progress_at"] = r["steps"][n - 1]["done"]
-        if all(s["done"] for s in r["steps"]):
+        if all(s["done"] or s.get("skipped") for s in r["steps"]):   # 21.12 bug-hunt: пропущенный шаг навсегда держал цель открытой
             r["status"] = "done"
         save(rows)
         return ("Цель выполнена полностью! " if r["status"] == "done" else "Отметил. ") + _line(r)
@@ -220,6 +220,8 @@ def command(text: str) -> str | None:
         if not r or not 1 <= n <= len(r["steps"]):
             return "Не нашёл такой шаг."
         r["steps"][n - 1]["skipped"] = True
+        if all(s["done"] or s.get("skipped") for s in r["steps"]):
+            r["status"] = "done"
         save(rows)
         return f"Пропустил шаг {n}. " + _line(r)
     m = DROP.match(t)

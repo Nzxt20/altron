@@ -62,7 +62,7 @@ def stats(days: int = 7) -> str:
         return "Оценок за неделю нет. Скажите «хороший ответ» или «плохой ответ» после моего ответа."
     good = sum(1 for r in rows if r["score"] >= 4)
     bad = [r for r in rows if r["score"] <= 3]
-    return f"За {days} дней оценок {len(rows)}: хороших {good}, плохих {len(bad)}." + \
+    return f"За {__import__('ru_plural').pl(days, 'день', 'дня', 'дней')} оценок {len(rows)}: хороших {good}, плохих {len(bad)}." + \
         (f" Последний плохой: «{bad[-1]['q'][:80]}»." if bad else "")
 
 

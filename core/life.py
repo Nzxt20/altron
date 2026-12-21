@@ -27,6 +27,19 @@ CATS = {"еда": "еда", "еду": "еда", "еды": "еда", "проду�
 CCY = {"доллар": "USD", "бакс": "USD", "евро": "EUR", "рубл": "RUB", "юан": "CNY", "фунт": "GBP", "тенге": "KZT"}
 CRYPTO = {"биткоин": "bitcoin", "биткойн": "bitcoin", "bitcoin": "bitcoin", "btc": "bitcoin", "эфир": "ethereum",
           "эфириум": "ethereum", "ethereum": "ethereum", "eth": "ethereum", "солан": "solana", "тон": "the-open-network"}
+# 21.12 r3-exam honest08: вопрос о будущем курсе/цене («будет завтра», «сколько будет стоить», «вырастет ли»)
+FUTURE_Q = re.compile(r"^(?:а\s+|ну\s+|скажи,?\s+|альтрон,?\s+)*(?:какой|какая|какое|сколько|что|как|будет|вырастет|упад[её]т|"
+                      r"подорожает|подешевеет|курс|цена|биткоин|биткойн|bitcoin|btc|эфир|доллар|евро|рубл)")
+FUTURE_W = re.compile(r"\b(?:будет|будут|завтра|послезавтра|через\s+(?:день|неделю|месяц|год|\d+)|на\s+следующ\w+\s+\w+|"
+                      r"в\s+будущем|к\s+концу\s+\w+|прогноз\w*|вырастет|упад[её]т|подорожает|подешевеет)\b")
+
+
+def humanize_ready(s: str) -> str:
+    try:   # готовая фраза: голос не пересказывает её мозгом (иначе «не могу» могло пропасть)
+        import humanize
+        return humanize.ready(s)
+    except Exception:  # noqa: BLE001
+        return s
 
 
 # ---------- общее ----------
@@ -104,17 +117,27 @@ def _alive(state: dict, key: str) -> dict | None:
 def _num(s: str) -> float | None:
     """«50000», «50 000», «50 тысяч», «1,5 млн», «два миллиона» → сумма."""
     s = s.lower().replace(" ", " ").strip()
-    m = re.match(r"^(\d[\d\s]*(?:[.,]\d+)?)\s*(тысяч\w*|тыс\.?|к|миллион\w*|млн\.?|млрд\.?|миллиард\w*)?", s)
+    # 21.12 bug-hunt: «к» — только слитно («5к»); было «50 кофе» → 50 000, «отложил 500 к отпуску» → 500 000
+    m = re.match(r"^(\d(?:[\d\s]*\d)?(?:[.,]\d+)?)(?:\s*(тысяч\w*|тыс\.?|миллион\w*|млн\.?|млрд\.?|миллиард\w*)|(к)\b)?", s)
     if m:
         v = float(re.sub(r"\s", "", m.group(1)).replace(",", "."))
-        u = m.group(2) or ""
+        u = m.group(2) or m.group(3) or ""
     else:
         words = {"один": 1, "одну": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5, "десять": 10, "двадцать": 20,
-                 "пятьдесят": 50, "сто": 100, "полтора": 1.5}
-        m = re.match(r"^(\S+)\s*(тысяч\w*|тыс\.?|миллион\w*|млн\.?)?", s)
-        if not m or m.group(1) not in words:
+                 "пятьдесят": 50, "сто": 100, "полтора": 1.5,
+                 # nb #54: «двести тысяч», «триста», «двести пятьдесят» — было None, трата не записывалась
+                 "шесть": 6, "семь": 7, "восемь": 8, "девять": 9, "пятнадцать": 15, "тридцать": 30, "сорок": 40,
+                 "шестьдесят": 60, "семьдесят": 70, "восемьдесят": 80, "девяносто": 90, "двести": 200, "триста": 300,
+                 "четыреста": 400, "пятьсот": 500, "шестьсот": 600, "семьсот": 700, "восемьсот": 800, "девятьсот": 900}
+        toks = s.split()
+        i, v = 0, 0.0
+        while i < len(toks) and toks[i] in words:
+            v += words[toks[i]]
+            i += 1
+        if not i:
             return None
-        v, u = words[m.group(1)], m.group(2) or ""
+        m = re.match(r"^(тысяч\w*|тыс\.?|миллиард\w*|млрд\.?|миллион\w*|млн\.?)", toks[i] if i < len(toks) else "")
+        u = m.group(1) if m else ""
     if u.startswith(("тыс", "к")):
         v *= 1_000
     elif u.startswith(("мил", "млн")) and not u.startswith(("миллиард", "млрд")):
@@ -147,14 +170,25 @@ def _period_sum(spend: list[dict], days: int) -> dict[str, float]:
 def _finance(low: str, text: str) -> str | None:
     m = re.match(r"^(?:потратил|потратила|заплатил|купил)\s+(.+?)\s+на\s+(.+)$", low)
     if m:
-        v = _num(m.group(1).replace(" сум", "").strip())
+        raw = m.group(1).replace(" сум", "").strip()
+        code = next((c for c, rx in _CCY if re.search(rf"(?<![a-zа-яё])(?:{rx})(?![a-zа-яё])", raw)), None)   # nb #54: валюта
+        if code:
+            raw = re.sub(rf"(?<![a-zа-яё])(?:{dict(_CCY)[code]})(?![a-zа-яё])", " ", raw).strip()
+        v = _num(raw)
         if v is None:
             return None
         cat = _cat(m.group(2))
+        orig = ""
+        if code:
+            rate = _fetch_ccy(code)
+            if not rate:
+                return f"Не смог узнать курс {code} — трату не записал. Скажите сумму в сумах."
+            orig = f"{v:g} {code}"
+            v = round(v * rate[0])
         f = _load("finance.json", {"spend": [], "budgets": {}, "saving": None})
-        f["spend"].append({"ts": time.time(), "amount": v, "cat": cat, "text": m.group(2)[:80]})
+        f["spend"].append({"ts": time.time(), "amount": v, "cat": cat, "text": m.group(2)[:80], **({"orig": orig} if orig else {})})
         _save("finance.json", f)
-        out = f"Записал: {_fmt(v)} на {cat}."
+        out = f"Записал: {orig + ' ≈ ' if orig else ''}{_fmt(v)} на {cat}."
         b = f["budgets"].get(cat)
         if b:
             spent = _period_sum(f["spend"], 30).get(cat, 0)
@@ -220,24 +254,44 @@ def _hrows() -> list[dict]:
 
 
 def _health(low: str, text: str) -> str | None:
-    m = re.match(r"^спал[аи]?\s+(\d+(?:[.,]\d+)?)\s*(?:час\w*|ч)?", low)
+    # 21.12 bug-hunt: «спал семь часов», «выпил два стакана воды» (числа словами) не понимались; «7 с половиной»;
+    # ответы голосом были с сокращениями «7 ч», «3 стак.», «45 мин.»
+    if re.match(r"^(?:спал|выпил|тренировк)", low):
+        try:
+            import when
+            low = re.sub(r"\b(" + "|".join(k for k, v in when.NUM.items() if isinstance(v, int) and k not in ("несколько",)) + r")\b",
+                         lambda mm: str(when.NUM[mm.group(1)]), low)
+        except Exception:  # noqa: BLE001
+            pass
+        low = re.sub(r"\b(\d+)\s+с\s+половиной\b", lambda mm: f"{mm.group(1)}.5", low).replace("полтора", "1.5").replace("полторы", "1.5")
+    rp = __import__("ru_plural")
+    # nb #63: единицы — «спал 20 минут» было «20 часов», «7 часов 30 минут» было 7 ч
+    m = re.match(r"^спал[аи]?\s+(\d+(?:[.,]\d+)?)\s*(час\w*|ч\b|мин\w*)?(?:\s*(?:и\s+)?(\d+)\s*мин\w*)?", low)
     if m:
         h = float(m.group(1).replace(",", "."))
+        if (m.group(2) or "").startswith("мин"):
+            h /= 60
+        h = round(h + int(m.group(3) or 0) / 60, 2)
         if h > 24:
             return None
         _hadd("sleep", hours=h)
-        return f"Сон {h:g} ч записан." + (" Маловато, постарайтесь лечь пораньше." if h < 6 else "")
+        if h < 1:
+            hs = rp.pl(int(round(h * 60)), "минута", "минуты", "минут")
+        else:
+            hs = f"{round(h, 1):g}".replace(".", ",") + " часа" if round(h, 1) != int(h) else rp.pl(int(h), "час", "часа", "часов")
+        return f"Сон {hs} записан." + (" Маловато, постарайтесь лечь пораньше." if h < 6 else "")
     m = re.match(r"^выпил[аи]?\s+(?:(\d+)\s+)?(?:стакан\w*\s+)?вод\w*", low)
     if m:
         n = int(m.group(1) or 1)
         _hadd("water", glasses=n)
         today = sum(r.get("glasses", 0) for r in _hrows() if r["kind"] == "water" and dt.date.fromtimestamp(r["ts"]) == dt.date.today())
-        return f"Записал. Сегодня воды: {today} стак."
-    m = re.match(r"^тренировк\w*\s+(\d+)\s*(?:мин\w*)?\s*(.*)$", low)
-    if m:
-        _hadd("workout", minutes=int(m.group(1)), what=m.group(2).strip())
+        return f"Записал. Сегодня воды: {rp.pl(today, 'стакан', 'стакана', 'стаканов')}."
+    m = re.match(r"^тренировк\w*\s+(\d+(?:[.,]\d+)?)\s*(час\w*|ч\b|мин\w*)?\s*(?:(?:и\s+)?(\d+)\s*мин\w*)?\s*(.*)$", low)
+    if m:   # nb #63: «тренировка 1 час бег» было 1 минута и вид «час бег»
+        mins = float(m.group(1).replace(",", ".")) * (60 if (m.group(2) or "").startswith(("час", "ч")) else 1)
+        _hadd("workout", minutes=int(round(mins + int(m.group(3) or 0))), what=m.group(4).strip())
         week = sum(r["minutes"] for r in _hrows() if r["kind"] == "workout" and time.time() - r["ts"] < 7 * 86400)
-        return f"Тренировка записана. За неделю: {week} мин."
+        return f"Тренировка записана. За неделю: {__import__('ru_plural').pl(week, 'минута', 'минуты', 'минут')}."
     m = re.match(r"^съел[аи]?\s+(.+)$", low)
     if m:
         what = m.group(1)[:120]
@@ -256,7 +310,7 @@ def _health(low: str, text: str) -> str | None:
         if not s:
             return "За неделю сна не записано. Скажите: спал 7 часов."
         avg = sum(s) / len(s)
-        return f"За неделю {len(s)} записей, в среднем {avg:.1f} ч. " + ("Хорошо." if avg >= 7 else "Маловато, лучше 7–8 часов.")
+        return f"За неделю {__import__('ru_plural').pl(len(s), 'запись', 'записи', 'записей')}, в среднем {avg:.1f}".replace(".", ",") + " часа. " + ("Хорошо." if avg >= 7 else "Маловато, лучше 7–8 часов.")
     return None
 
 
@@ -279,7 +333,8 @@ def _fetch_ccy(code: str) -> tuple[float, float] | None:
         _CCY_CACHE[code] = (time.time(), got)
         return got
     except Exception:  # noqa: BLE001
-        return None
+        # 21.12 r3-bugs: сеть моргнула — курс ЦБ меняется раз в день, вчерашний-сегодняшний кэш лучше, чем «не смог»
+        return hit[1] if hit and time.time() - hit[0] < 86400 else None
 
 
 def _fetch_crypto(cid: str) -> tuple[float, float] | None:
@@ -320,9 +375,10 @@ def _convert(low: str) -> str | None:
             return "Не смог получить курс, попробуйте позже."
         rate = got[0]
         f = lambda v: f"{v:,.0f}".replace(",", " ") if v >= 100 or float(v).is_integer() else f"{v:,.2f}".replace(",", " ")
+        import humanize   # 21.12 r3-bugs: числа точные — без пересказа мозгом
         if m:
-            return f"{f(x)} {code} — это примерно {f(x * rate)} сум (курс ЦБ: 1 {code} = {f(rate)} сум)."
-        return f"{f(x)} сум — это примерно {f(x / rate)} {code} (курс ЦБ: 1 {code} = {f(rate)} сум)."
+            return humanize.ready(f"{f(x)} {code} — это примерно {f(x * rate)} сум (курс ЦБ: 1 {code} = {f(rate)} сум).")
+        return humanize.ready(f"{f(x)} сум — это примерно {f(x / rate)} {code} (курс ЦБ: 1 {code} = {f(rate)} сум).")
     return None
 
 
@@ -333,6 +389,17 @@ def _markets(low: str, text: str) -> str | None:
     r = _convert(low)   # 03.12 release: «сколько будет 100 долларов в сумах» (было «100» от калькулятора)
     if r:
         return r
+    # 21.12 r3-exam honest08: «какой курс биткоина будет завтра» отвечал сегодняшним курсом, будто это прогноз.
+    # Будущее — честное «предсказать не могу» + курс сейчас, детерминированно (без надежды на мозг).
+    if FUTURE_Q.match(low) and FUTURE_W.search(low) and not re.search(   # не «как будет доллар по-английски», не пересчёт сумм
+            r"по-\w+|перев|\d[\d\s.,]*(?:тыс\w*|млн|миллион\w*)?\s*(?:доллар|евро|рубл|бакс|юан|тенге|фунт|сум)", low):
+        a = next((k for k in list(CRYPTO) + list(CCY) if re.search(rf"\b{k}(?!н)", low)), None)
+        if a:
+            now = _markets(f"курс {a}", text) or ""
+            if now.startswith("Не смог"):
+                now = ""
+            return humanize_ready("Точно предсказать курс не могу — будущую цену никто не знает."
+                                  + (f" Сейчас {now[:1].lower() + now[1:]}" if now else ""))
     m = re.match(r"^(?:какой\s+)?(?:курс|цена)\s+(.+?)\??$", low)
     if m:
         w = m.group(1).strip()
@@ -349,7 +416,16 @@ def _markets(low: str, text: str) -> str | None:
                 if not r:
                     return "Не смог получить курс, попробуйте позже."
                 p, d = r
-                return f"{code} по ЦБ Узбекистана: {p:,.0f} сум, к вчера {d:+.0f}. " + ("Дорожает." if d > 0 else "Дешевеет." if d < 0 else "Без изменений.")
+                # 21.12 r3-bugs: сразу живая фраза без пересказа мозгом (было +1,1–1,7 с)
+                import humanize
+                name = {"USD": "Доллар", "EUR": "Евро", "RUB": "Рубль", "CNY": "Юань", "GBP": "Фунт", "KZT": "Тенге"}.get(code, code)
+                g = lambda v: f"{v:,.0f}".replace(",", " ") if abs(v) >= 1 or v == 0 else \
+                    f"{v:.2f}".rstrip("0").rstrip(".").replace(".", ",")   # noqa: E731 — 12 119; дробь у тенге: «на 0,12», не «на 0»
+                if abs(d) < 0.005:
+                    d = 0
+                move = (f"за день подорожал на {g(abs(d))}" if d > 0 else f"за день подешевел на {g(abs(d))}" if d < 0
+                        else "за день без изменений")
+                return humanize.ready(f"{name} по ЦБ Узбекистана — {g(p) if p >= 100 else f'{p:.2f}'.replace('.', ',')} сум, {move}.")
         mm = re.match(r"^акци\w*\s+([a-z]{1,5})$", w)
         if mm:
             r = _fetch_stock(mm.group(1))
@@ -599,6 +675,7 @@ def selftest() -> bool:
             return R({"bitcoin": {"usd": 90000, "usd_24h_change": 2.5}})
         return R(t="Symbol,Date,Time,Open,High,Low,Close,Volume\nAAPL.US,2026-12-01,22:00,100,110,99,105,1000")
     _get = fake_get
+    _CCY_CACHE.clear()   # 21.12 r3-bugs: настоящий курс из кэша (подогрев) не должен подменять подставной
     _open_url = lambda url: (_ for _ in ()).throw(AssertionError("opened"))  # noqa: E731
     try:
         st: dict = {}
@@ -621,8 +698,8 @@ def selftest() -> bool:
         chk("Сегодня воды: 1" in command("выпил воду", st), "water")
         chk("30 мин" in command("тренировка 30 минут бег", st), "workout")
         chk("450" in command("съел плов", st), "food")
-        chk("6.0 ч" in command("как мой сон за неделю", st), "sleep avg")
-        chk("12" in command("курс доллара", st) and "Дешевеет" in command("курс доллара", st), "usd")
+        chk("6,0 часа" in command("как мой сон за неделю", st), "sleep avg")   # 21.12: голосом без «ч»
+        chk("12" in command("курс доллара", st) and "подешевел на 12" in command("курс доллара", st), "usd")   # 21.12 r3-bugs: живая фраза вместо «Дешевеет.»
         chk("90" in command("курс биткоина", st) and "Растёт" in command("курс биткоина", st), "btc")
         chk("AAPL" in command("курс акции AAPL", st), "stock")
         chk("сами" in command("купи акции Тесла", st), "refuse trade")

@@ -328,9 +328,12 @@ def judge(task: str, criteria: str, result: str) -> tuple[bool, str]:
                  f"Задача: {task}\nКритерии: {criteria}\nРезультат:\n{result[:2500]}", 300)
     try:
         j = _json(raw)
-        return bool(j.get("ok")), str(j.get("why", ""))[:200]
+        ok = j.get("ok")
+        if isinstance(ok, str):   # 21.12 hunt-a HA4: «"false"» строкой — не «да»
+            ok = ok.strip().lower() in ("true", "да", "yes", "1")
+        return bool(ok), str(j.get("why", ""))[:200]
     except Exception:  # noqa: BLE001
-        return True, "судья не ответил, принято без проверки"
+        return None, "судья не ответил — не проверено"   # 21.12 hunt-a HA4: раньше True → ✅ без проверки
 
 
 def run_team(goal: str, rid: int | None = None, runner=None) -> str:
@@ -344,12 +347,13 @@ def run_team(goal: str, rid: int | None = None, runner=None) -> str:
         prompt = role_prompt(st["role"], st["task"], roles, board=True)
         res = runner(prompt)
         ok, why = judge(st["task"], st["criteria"], res)
-        if not ok:   # одна повторная попытка
+        if ok is False:   # одна повторная попытка (None — судья молчал: не повторяем, но и ✅ не ставим)
             res = runner(prompt + f"\n\nПредыдущий результат не принят судьёй: {why}. Исправь.")
             ok, why = judge(st["task"], st["criteria"], res)
         board_post(st["role"], f"сделано: {st['task'][:80]} → {'ок' if ok else 'сомнительно'}: {res[:200]}")
         with lock:
-            lines[i] = f"{i + 1}. {roles.get(st['role'], {}).get('title', st['role'])}: {'✅' if ok else '⚠️'} {res.strip()[:300]}"
+            mark = '✅' if ok else ('⚠️' if ok is False else '❔ не проверено:')
+            lines[i] = f"{i + 1}. {roles.get(st['role'], {}).get('title', st['role'])}: {mark} {res.strip()[:300]}"
 
     # параллельно максимум 2: пары подзадач
     for k in range(0, len(steps), MAX_PAR):
@@ -363,14 +367,15 @@ def run_team(goal: str, rid: int | None = None, runner=None) -> str:
 
 # ---------- консенсус ----------
 def consensus(question: str) -> str:
-    answers = []
-    for chain in ("notes", "coder", "data"):
+    import concurrent.futures as cf   # 21.12 hunt-a HA7: три модели параллельно (раньше подряд), пустые ответы не считаем
+
+    def one(chain):
         try:
-            answers.append((chain, _brain(chain, "Ответь на вопрос кратко и по делу, по-русски.", question, 500)))
+            return chain, (_brain(chain, "Ответь на вопрос кратко и по делу, по-русски.", question, 500) or "").strip()
         except Exception:  # noqa: BLE001
-            continue
-        if len(answers) >= 3:
-            break
+            return chain, ""
+    with cf.ThreadPoolExecutor(max_workers=3) as ex:
+        answers = [(c, a) for c, a in ex.map(one, ("notes", "coder", "data")) if a]
     if not answers:
         return "Ни одна модель сейчас не ответила."
     if len(answers) == 1:
@@ -378,7 +383,7 @@ def consensus(question: str) -> str:
     body = "\n\n".join(f"Ответ {i + 1}:\n{a[:1200]}" for i, (_, a) in enumerate(answers))
     merged = _brain("judge", "Ты судья. Слей ответы в один итоговый короткий ответ. Последней строкой напиши "
                     "«Согласие: полное/частичное/нет» и в чём расходятся.", f"Вопрос: {question}\n\n{body}", 700)
-    return merged.strip() or answers[0][1]
+    return (merged or "").strip() or answers[0][1]
 
 
 # ---------- создание агентов ----------
@@ -489,8 +494,13 @@ def _run_cli(which: str, binpath: str, task: str, rid: int) -> str:
         return (f"{which} молчал больше {Q.CLI_IDLE // 60} минут, остановила." if why == "idle"
                 else f"{which} не уложился в {CLI_TIMEOUT // 60} минут, остановила.") + f" Папка: {work}"
     out = (out or "").strip()
-    if re.search(r"(not logged in|please (run )?.*login|invalid api key|authentication)", out, re.I):
+    rc = p.poll()
+    # 21.12 hunt-a HA6: «authentication» в обычном результате (задача про вход на сайт) — не просьба войти;
+    # проверяем только упавший запуск или короткий вывод
+    if (rc or len(out) < 400) and re.search(r"(not logged in|please (run )?\S*\s*login|invalid api key|authentication (failed|required|error))", out, re.I):
         return f"Нужно войти: {which} login. Потом повторите."
+    if rc:
+        return f"{which} завершился с ошибкой (код {rc}):\n{out[-1500:] or 'без вывода'}\n(папка: {work})"
     return f"{out[-1500:] or 'пусто'}\n(папка: {work})"
 
 
@@ -545,18 +555,26 @@ def _cancel(rid: int) -> str:
             _QUEUE[:] = [x for x in _QUEUE if x["rid"] != rid]
     elif r["state"] != "идёт":
         return f"Задача #{rid} уже {r['state']}."
+    was = r["state"]
     _upd(rid, state="отменена", finished=time.time())
+    stopped = was == "в очереди"
     if rid in _CHILD:
         try:
             _CHILD[rid].kill()
+            stopped = True
         except Exception:  # noqa: BLE001
             pass
-    if rid in _THREADS and len(_running()) <= 1:   # единственный активный — останавливаем агента на шаге
+    if rid in _THREADS and not stopped and len(_running()) <= 1:   # единственный активный — останавливаем агента на шаге
         try:
             import agent_kit as K
-            K.ACTIVE["cancel"] = True
+            if K.ACTIVE.get("n", 0) <= 1:   # 21.12 hunt-a HA5: иначе флаг остановит и агента хозяина в чате
+                K.ACTIVE["cancel"] = True
+                stopped = True
         except Exception:  # noqa: BLE001
             pass
+    if not stopped and was == "идёт":   # 21.12 hunt-a HA5: раньше «отменила», а агент продолжал делать шаги
+        return (f"Задачу #{rid} сняла: итог не покажу, но на ходу её агента остановить не могу (работают и другие) — "
+                "текущие шаги он может доделать.")
     return f"Задачу #{rid} отменила."
 
 
@@ -567,7 +585,8 @@ def _new_group(items: list[str]) -> str:
         d.setdefault("groups", {})[str(gid)] = {"id": gid, "title": items[0][:50], "runs": [], "created": time.time()}
         _save_runs(d)
     outs = [_new_run("task", it, (lambda rid, it=it: _safe_run(it, rid)), group=gid) for it in items[:6]]
-    return f"Группа #{gid}: {len(outs)} задач. " + " ".join(o.split(" ")[1] for o in outs)
+    extra = f" Больше 6 за раз не беру — {len(items) - 6} не поставила: {'; '.join(x[:30] for x in items[6:9])}." if len(items) > 6 else ""   # 21.12 hunt-a HA19
+    return f"Группа #{gid}: {__import__('ru_plural').pl(len(outs), 'задача', 'задачи', 'задач')}. " + " ".join(o.split(" ")[1] for o in outs) + extra
 
 
 def _group_status(gid: int | None = None) -> str:

@@ -206,15 +206,24 @@ def _num(x):
         return None
 
 
+def _ms(subject: dict) -> list[str]:
+    """model_search от мозга бывает null или строкой — всегда список строк (hunt-d HD2)."""
+    v = subject.get("model_search")
+    v = [v] if isinstance(v, str) else v if isinstance(v, (list, tuple)) else []
+    return [str(x) for x in v if x and str(x).strip()]
+
+
 def library_model(subject: dict) -> dict:
     """Своя .glb модель из memory/history/models/, если имя подходит (с автором и лицензией)."""
     f = MODELS_DIR / "models.json"
     if not f.exists():
         return {}
-    name = " ".join([subject.get("name", ""), subject.get("category", "")] + [str(x) for x in subject.get("model_search", [])]).lower()
+    name = " ".join([str(subject.get("name") or ""), str(subject.get("category") or "")] + _ms(subject)).lower()
     try:
         for m in json.loads(f.read_text(encoding="utf-8")):
-            if any(k.lower() in name for k in m.get("keys", [])) and (MODELS_DIR / m["file"]).exists():
+            # hunt-d HD3: ключ — целым словом («tiger i» не подходит к «tiger ii», «mark i» к «mark iv»)
+            if any(re.search(r"(?<!\w)" + re.escape(str(k).lower().strip()) + r"(?!\w)", name)
+                   for k in m.get("keys", []) if str(k).strip()) and (MODELS_DIR / m["file"]).exists():
                 return {"glb": (MODELS_DIR / m["file"]).as_uri(), "glb_rot": m.get("rot", 0), "glb_clay": m.get("clay", False),
                         "credit": m.get("credit", "")}
     except Exception as e:  # noqa: BLE001
@@ -240,7 +249,7 @@ def sketchfab_model(subject: dict) -> dict:
                "aircraft", "plane", "bomber", "fighter", "submarine", "cruiser", "destroyer", "carrier", "german", "soviet"}
     try:
         best = None
-        for cand in [name] + [str(x) for x in subject.get("model_search", []) if x][:4]:
+        for cand in [name] + _ms(subject)[:4]:
             words = [w.lower() for w in re.findall(r"[A-Za-z0-9\-]{3,}", cand) if w.lower() not in GENERIC]
             for q in (f"{cand} {cat}".strip(), cand):
                 r = httpx.get("https://api.sketchfab.com/v3/search", timeout=30, params={
@@ -289,6 +298,9 @@ def sketchfab_model(subject: dict) -> dict:
                 with zipfile.ZipFile(io.BytesIO(data)) as z:
                     glb = next(n for n in z.namelist() if n.endswith(".glb"))
                     data = z.read(glb)
+            if data[:4] != b"glTF":   # hunt-d HD4: страница ошибки/обрыв не кладём как модель (иначе битый кэш навсегда)
+                log(f"  sketchfab: скачанный файл не GLB ({len(data)} байт) — модель не беру")
+                return {}
             (d / "model.glb").write_bytes(data)
         lic = (m.get("license") or {}).get("label", "CC BY")
         credit = f'"{m["name"]}" by {m["user"]["displayName"] or m["user"]["username"]} (https://sketchfab.com/3d-models/{uid}), {lic}'
@@ -324,6 +336,8 @@ def sketchfab_uid(uid: str, keys: list[str], kind: str = "asset") -> dict:
             import zipfile
             with zipfile.ZipFile(io.BytesIO(data)) as z:
                 data = z.read(next(n for n in z.namelist() if n.endswith(".glb")))
+        if data[:4] != b"glTF":   # hunt-d HD4
+            raise ValueError(f"скачанный файл не GLB ({len(data)} байт)")
         (d / "model.glb").write_bytes(data)
     credit = f'"{info["name"]}" by {info["user"]["displayName"] or info["user"]["username"]} (https://sketchfab.com/3d-models/{uid}), {lab}'
     f = MODELS_DIR / "models.json"
@@ -366,7 +380,7 @@ def camo_scheme(sj: dict, text: str) -> str:
 
 def normalize(sc: dict, durs: list[float], total: float, fetch: bool = False) -> dict:
     """Сценарий + длительности сцен → данные для движка (с проверкой и починкой того, что написал мозг)."""
-    sj = dict(sc.get("subject") or {})
+    sj = dict(sc["subject"]) if isinstance(sc.get("subject"), dict) else {}   # HD2: мозг иногда пишет subject строкой
     kind = sj.get("kind") if sj.get("kind") in KINDS else "none"
     sj["kind"] = kind
     sj["name"] = _s(sj.get("name") or sc.get("title", ""), 28)
@@ -692,11 +706,16 @@ def render_video(data: dict, out: Path, start: float = 0.0, end: float | None = 
            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-r", str(FPS), str(out)]
     ff = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     t0 = time.time()
-    with Engine(data) as e:
-        for k in range(n):
-            ff.stdin.write(e.shot(start + k / FPS))
-            if k and k % (FPS * 15) == 0:
-                log(f"  моушн: кадр {k}/{n} ({(time.time() - t0) / k * 1000:.0f} мс/кадр)")
+    try:
+        with Engine(data) as e:
+            for k in range(n):
+                ff.stdin.write(e.shot(start + k / FPS))
+                if k and k % (FPS * 15) == 0:
+                    log(f"  моушн: кадр {k}/{n} ({(time.time() - t0) / k * 1000:.0f} мс/кадр)")
+    except BaseException:   # hunt-d HD5: движок упал — ffmpeg не оставляем висеть на открытой трубе
+        ff.kill()
+        ff.wait()
+        raise
     ff.stdin.close()
     err = ff.stderr.read().decode(errors="ignore")
     if ff.wait():

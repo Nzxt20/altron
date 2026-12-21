@@ -78,7 +78,7 @@ def repeat_note(sess: dict, name: str, args, out: str) -> str | None:
         note = (note + " " if note else "") + ("Ты уже 3 раза вызвал это с теми же параметрами — результат не изменится. "
                                                "Смени подход.")
     elif n >= 5:
-        sess["loop_stop"] = f"«{name}» с теми же параметрами {n} раз"
+        sess["loop_stop"] = f"«{name}» с теми же параметрами {__import__('ru_plural').pl(n, 'раз', 'раза', 'раз')}"
     return note
 
 
@@ -393,14 +393,23 @@ def resume_hint() -> str | None:
 # `2>/dev/null` — не запись; «исправил ошибку» — не признание провала; ls/test/grep с ненулевым кодом — тоже проверка
 # (мозг видел вывод: для «переименуй/удали» отсутствие файла и есть успех).
 VERIFY = re.compile(r"\bcurl\b|--version|\b-V\b|\bls\b|\bcat\b|\bhead\b|\btail\b|\btest\b|^\s*\[|pytest|npm (run )?test|\bgrep\b|"
-                    r"\bstat\b|\bwhich\b|python[\d.]*\s+(-c|-m\s+(pytest|py_compile|json\.tool)|\S+\.py)|node (-e|\S+\.js)|\bopen_url\b|"
+                    r"\bstat\b|\bwhich\b|python[\d.]*\s+(-c|-m\s+(pytest|unittest|py_compile|json\.tool)|\S+\.py)|node (-e|\S+\.js)|\bopen_url\b|"
                     r"http://127|\bwc\b|\bfind\b|ffprobe|git (log|status|show|diff)|\bjq\b|\bdu\b|\bfile\b|pip3? (show|list)|"
                     r"\bdiff\b|\btree\b|^read\s|\bimport\b|--help", re.I)
 WRITE = re.compile(r"(>|\btee\b|\bmv\b|\bcp\b|\bmkdir\b|\btouch\b|\brm\b|pip install|npm (i|install)|git (clone|commit|init|add)|"
                    r"write_file|^write\s|\bsed -i\b|brew install|uv (add|pip)|^bg\s|background|ffmpeg)", re.I)
 READ_ONLY = re.compile(r"^\s*(ls|cat|head|tail|test|\[|grep|stat|which|wc|find|ffprobe|file|du|tree|diff|jq|git (log|status|show|diff))\b", re.I)
 FAILY = re.compile(r"не (вышло|получилось|удалось|смог|сделан|закончен|работает|запустил|запускается|прош)|"
-                   r"\bупал[аио]?\b|провалил|задача не (выполнена|сделана)", re.I)
+                   r"\bупал[аио]?\b|провалил|задача не (выполнена|сделана)|"
+                   r"ничего не (поставлено|собрано|сделано|запущено|установлено)|не проход(ит|ят)", re.I)
+# 21.12 (стенд терминала): просмотр — не действие; упавшее действие без успешного после него — провал, даже без записи
+VIEW = re.compile(r"^\s*(cd|pwd|echo|printf|sed|awk|sort|uniq|cut|tr|nl|cat|less|ls|head|tail|grep|find|stat|which|wc|file|du|"
+                  r"tree|diff|jq|test|\[|git (log|status|show|diff|branch))\b", re.I)
+
+
+def _view_only(cmd: str) -> bool:
+    segs = _segs(cmd)
+    return bool(segs) and all(VIEW.match(x) and not WRITE.search(x) for x in segs)
 DEVNULL = re.compile(r"\d?>&\d|&?\d?>\s*/dev/null")
 
 
@@ -430,6 +439,12 @@ def outcome(sess: dict, text: str) -> str:
                 wrote, verified = True, False
             elif VERIFY.search(x) and (code == 0 or (read_only(c) and x == _segs(c)[-1])):
                 verified = True
+    act_failed = False
+    for c, code in log:
+        if not _view_only(c) and code is not None:
+            act_failed = code != 0
+    if act_failed:
+        return "failed"   # 21.12: «запусти build.sh/тесты» упало, дальше только смотрел — это не «готово»
     last_c, last_code = log[-1]
     if last_code not in (0, None) and not read_only(last_c):
         return "failed"   # последнее действие упало, и это не проверка «файла больше нет»

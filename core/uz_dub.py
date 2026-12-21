@@ -428,7 +428,10 @@ def start(src: Path) -> str:
 
 def command(text: str, state: dict) -> str | None:
     low = text.lower().strip(" .!?")
-    st = json.loads(PENDING.read_text()) if PENDING.exists() else None
+    try:   # 21.12 hunt-b: битый файл ожидания ронял КАЖДУЮ фразу (uz_dub.command зовётся на всё)
+        st = json.loads(PENDING.read_text()) if PENDING.exists() else None
+    except (OSError, ValueError):
+        st = None
     if TRIG.search(low) or (st and re.search(r"озвучк|ovoz", low)):
         if re.search(r"(как|статус|где).{0,10}озвучк", low) and st:
             return f"Озвучка: этап «{st.get('stage')}», папка {st.get('job')}."
@@ -445,9 +448,12 @@ def command(text: str, state: dict) -> str | None:
             return start(src)
     if not st or st.get("stage") != "review":
         return None
-    job = Path(st["job"])
-    if re.fullmatch(r"(да,? )?(озвучивай|озвучь|ovozla)\w*|да|ha,? ovozla\w*|да,? всё верно|все слова корректн\w*", low) \
-            and not state.get("pending"):
+    job = Path(st.get("job") or "")
+    if not (job / "blocks.json").exists():
+        return None   # 21.12 hunt-b: папку задачи удалили — раньше FileNotFoundError на любую фразу
+    fresh = time.time() - float(st.get("t") or 0) < 3 * 3600   # голое «да» — только пока перевод свежий (озвучка платная)
+    if (re.fullmatch(r"(да,? )?(озвучивай|озвучь|ovozla)\w*|ha,? ovozla\w*|все слова корректн\w*", low)
+            or (fresh and re.fullmatch(r"да|да,? всё верно", low))) and not state.get("pending"):
         st["stage"] = "render"
         PENDING.write_text(json.dumps(st, ensure_ascii=False))
         _spawn("render", job)

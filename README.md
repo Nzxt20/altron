@@ -1,23 +1,72 @@
-# Альтрон — личный голосовой ИИ для Mac
+<p align="center"><img src="docs/img/hero.png" alt="Altron notch pill listening at the top of a Mac screen" width="100%"></p>
 
-**Версия 1.0.1**
+<h1 align="center">Altron 3.0</h1>
+<p align="center"><b>Your personal voice AI for Mac.</b><br>Say it — Altron understands and does it, right in your MacBook's notch.</p>
+<p align="center"><a href="docs/promo.mp4">Watch the 40‑second film</a> · <a href="docs/presentation.html">Presentation</a> · <a href="CHANGELOG.md">What's new</a> · <a href="#по-русски">По-русски</a></p>
 
-Альтрон слушает, отвечает голосом и в окне чата, помнит разговоры, ставит напоминания, ищет в интернете,
-работает с файлами, почтой, календарём и Telegram. Думает через Claude (ключ Anthropic); без интернета — через Ollama, если её поставить.
+## What's new in 3.0
 
-## Новости
+- **Your Mac by voice.** System Settings, apps and windows. In a test of 30 real tasks Altron did **28 (93%)**, about **4 s** each — up from 22/30 and 14.7 s.
+- **It asks first.** Voice **yes / no** before risky steps. Nothing is deleted without **Touch ID**.
+- **Interface V3.** A notch pill that opens like Dynamic Island, a living copper neuron (now without lags) and a mini chat in the menu bar.
+- **4153 skills**, answers from **Stack Exchange**, live **central‑bank exchange rates**.
 
-- **07.12.2026 — Unreal Engine.** К Альтрону можно подключить Unreal Engine 5 и рендерить в нём 3D-ролики про технику:
-  самолёты, корабли, подлодки, танки. Подключение идёт через MCP-сервер `unreal`; такие же серверы есть для Blender,
-  DaVinci Resolve и After Effects. Как установить и подключить — [docs/UNREAL.md](docs/UNREAL.md).
+<p align="center"><img src="docs/img/notch-states.png" alt="Notch states: listening, speaking, working, done" width="100%"></p>
 
-## Установка на новый Mac
+## What Altron does
+
+| | |
+|---|---|
+| **Listens** | Answers only when a phrase starts with “Altron, …”. Russian, Uzbek and English. |
+| **Acts** | Settings, apps, windows, files, notes, reminders, mail, calendar, Telegram, web search. |
+| **Remembers** | Conversations and facts, stored on your Mac. |
+| **Knows how** | 4153 step‑by‑step skills: design, code, video, 3D, YouTube, SEO, sound. |
+| **Is always on** | Chat window and listening start by themselves after a restart. |
+
+<p align="center"><img src="docs/img/mini-chat.png" alt="Mini chat with a demo question" width="49%"> <img src="docs/img/touch-id.png" alt="Touch ID confirmation before deleting files" width="49%"></p>
+
+## Install
+
+```bash
+git clone https://github.com/Nzxt20/altron.git ~/Altron
+cd ~/Altron
+mkdir -p config && cp <your-anthropic-key-file> config/anthropic.key   # or: export ANTHROPIC_API_KEY=…
+./install.sh
+```
+
+`install.sh` sets up packages, settings and autostart, then opens http://127.0.0.1:7777. macOS asks once for microphone access.
+Or open the folder in Claude Code and say “install Altron” ([CLAUDE.md](CLAUDE.md)).
+
+**Requirements:** Mac with Apple Silicon, macOS 14+, Python 3.11–3.13 (the installer can add it via Homebrew), ~6 GB of disk,
+16 GB RAM recommended (8 GB works). One key — Anthropic; or a local brain with [Ollama](https://ollama.com).
+
+## Privacy
+
+- Memory, notes, logs and files live **on your Mac**, next to the code. Keys stay in `config/` and `keys/` and are never committed.
+- Altron thinks through **your own** Anthropic key, or fully offline through Ollama.
+- Deleting anything needs your fingerprint; a password said out loud is never accepted.
+
+## Version
+
+`VERSION` is the single source of truth. Ask “Altron, what's your version?” — it answers “Altron 3.0”. The server reports it at `/api/version`.
+
+---
+
+## По-русски
+
+**Альтрон 3.0** — личный голосовой ИИ для Мака. Слушает, отвечает голосом и в окне чата, помнит разговоры и делает дела на компьютере.
+
+- **Мак голосом:** Системные настройки, программы, окна — 28 из 30 задач (93%), ~4 с на задачу.
+- **Сначала спрашивает:** «да / нет» голосом, удаление — только по Touch ID.
+- **Интерфейс V3:** чёлка‑пилюля, медный нейрон без лагов, мини‑чат в строке меню.
+- **4153 навыка**, ответы из Stack Exchange, курс ЦБ.
+- Ролик — [docs/promo.mp4](docs/promo.mp4), презентация — [docs/presentation.html](docs/presentation.html), список изменений — [CHANGELOG.md](CHANGELOG.md).
+
+> 🥚 Привет с первого Мака — [.easter-egg.md](.easter-egg.md) · 🧠 Самообучение для ИИ‑агентов — [AGENTS.md](AGENTS.md)
+
+### Установка
 
 Проще всего — открыть папку в Claude Code и сказать «установи Альтрона» (инструкция для Claude — в [CLAUDE.md](CLAUDE.md)).
-
-> 🥚 Привет с первого Мака — [.easter-egg.md](.easter-egg.md)
->
-> 🧠 Самообучение (для Claude, Codex и других ИИ-агентов) — [AGENTS.md](AGENTS.md)
 
 Вручную:
 
@@ -47,7 +96,7 @@ mkdir -p config && cp <файл-с-ключом-Anthropic> config/anthropic.key 
 Нужен один ключ — Anthropic. По желанию: [Ollama](https://ollama.com) для офлайн-мозга, Xcode Command Line Tools
 (`xcode-select --install`) — для эхоподавления.
 
-## Настройки
+### Настройки
 
 `config/config.yaml` (создаётся из `config.example/`): имя (`owner`), город (`city`, `city_ru`), язык, `address: ты|вы`,
 голос, модели. Для бизнеса — `shop:` (название, адрес, телефон, Telegram, сайт) и `channels:` (ваши YouTube-каналы).
@@ -60,7 +109,7 @@ mkdir -p config && cp <файл-с-ключом-Anthropic> config/anthropic.key 
 | Ключи сервисов | `keys/<Сервис>/…txt` | `api_dir:` в config или `ALTRON_API_DIR` |
 | Модели Ollama | `~/.ollama` | `ollama_dir:` или `ALTRON_OLLAMA` |
 
-## Ключи
+### Ключи
 
 Нужен только `config/anthropic.key` (или переменная `ANTHROPIC_API_KEY`, или папка ключей `api_dir`). Без него мозг есть, только если стоит Ollama с моделью. Остальные ключи — по желанию; без них функция, которой нужен ключ, просто скажет, какой ключ и куда положить.
 Один ключ — один файл, без переносов строки:
@@ -72,7 +121,7 @@ mkdir -p config && cp <файл-с-ключом-Anthropic> config/anthropic.key 
 
 Ключи, память и журналы перечислены в `.gitignore` и никогда не попадают в git.
 
-## Дополнительно (по желанию)
+### Дополнительно (по желанию)
 
 Расширение Chrome (`extension/`, «Загрузить распакованное»): его ID закреплён ключом в manifest, сервер пускает только его.
 Своя сборка или Firefox/Safari — добавьте ID в `extension_ids: [...]` в `config/config.yaml`.
@@ -80,22 +129,10 @@ mkdir -p config && cp <файл-с-ключом-Anthropic> config/anthropic.key 
 `venv/bin/python -m pip install -r requirements-optional.txt` — точнее поиск по документам (sentence-transformers),
 выгрузка датасетов (pyarrow), голос в Discord (discord.py). ffmpeg для видео установщик ставит сам, если есть Homebrew.
 
-## Проверка
+### Проверка
 
 ```bash
 ALTRON_SELFTEST=1 venv/bin/python core/selftest.py --fast
 ```
 
 Тесты, которым нужны ключи, сеть или внешние программы, пропускаются.
-
----
-
-## English (short)
-
-Altron is a personal voice AI assistant for macOS (Apple Silicon). Install: `git clone … ~/Altron && cd ~/Altron`, put your Anthropic key into `config/anthropic.key`, run `./install.sh`.
-It starts the chat window (http://127.0.0.1:7777) and always-on listening at login; the «Микрофон» button turns the mic on/off.
-On first run Altron asks your name, city, language (ru/uz/en) and formal/informal address; say «зови меня …» / "call me …" to rename.
-Settings: `config/config.yaml`. API keys are optional — put them in `config/*.key` or `keys/<Service>/`; missing keys only
-disable the feature that needs them. The UI and most commands are in Russian.
-
-New: Altron can drive Unreal Engine 5 (plus Blender, DaVinci Resolve and After Effects) through its own MCP servers and render 3D vehicle videos unattended — see [docs/UNREAL.md](docs/UNREAL.md) (Russian).

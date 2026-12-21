@@ -142,7 +142,7 @@ def dialog_stats(days: int = 30) -> dict:
 
 def dialog_text(days: int = 30) -> str:
     s = dialog_stats(days)
-    return (f"Диалоги за {days} дн.: довольных сообщений {s['pos']}, недовольных {s['neg']}.\n"
+    return (f"Диалоги за {__import__('ru_plural').pl(days, 'день', 'дня', 'дней')}: довольных сообщений {s['pos']}, недовольных {s['neg']}.\n"
             "О чём спрашивают: " + (", ".join(f"{k} ×{v}" for k, v in s["topics"]) or "—") +
             ("\nЧастые вопросы:\n" + "\n".join(f"• {q} ×{n}" for q, n in s["faq"]) if s["faq"] else "") +
             "\nСовет: самые частые вопросы — в шапку профиля, закреп и базу ответов (config/shop_kb.yaml).")
@@ -165,7 +165,7 @@ def funnel(days: int = 30) -> str:
     for L in d:
         by_ch.setdefault(L["channel"], []).append(L)
     ch = ", ".join(f"{k}: {len(v)} → продано {sum(1 for L in v if L.get('status') == 'won')}" for k, v in by_ch.items())
-    return (f"Воронка за {days} дн.: лидов {tot} → назвали модель {qual} ({pct(qual)}) → горячих {hot} ({pct(hot)}) → "
+    return (f"Воронка за {__import__('ru_plural').pl(days, 'день', 'дня', 'дней')}: лидов {tot} → назвали модель {qual} ({pct(qual)}) → горячих {hot} ({pct(hot)}) → "
             f"продано {c['won']} ({pct(c['won'])}); потеряно {c['lost']}, ждут вас {c['handoff']}.\nПо каналам: {ch}")
 
 
@@ -306,7 +306,8 @@ def debt_reminders() -> str:
         try:
             import tg_business as TB
             conns = list((TB.load().get("conns") or {}).keys())
-            if L.get("channel") == "tg" and conns:
+            same = (L.get("name") or "").strip().lower() == x["name"].strip().lower()   # 21.12 hunt-b: «Ali» ≠ «Alisher» — долг не тому
+            if L.get("channel") == "tg" and conns and same:
                 TB.queue_draft(conns[0], L["chat"], x["name"], text, head="💸 Напоминание о долге\n")
                 n += 1
                 continue
@@ -581,10 +582,11 @@ def chief() -> str:
 
 
 # ---------- голос / чат ----------
-HINT = re.compile(r"карточк\w*\s+\S|склей\s+клиент|аналитик\w*\s+диалог|воронк|прогноз\s+продаж|риск\s+сделк|приход\s+\d|"
+TAX_W = r"(?:оборот\s+за|\bналог\w*\s+(?:магазин\w*|бизнес\w*|за\s+(?:месяц|\d{4}))|(?:подготов\w*|выгрузк\w*|выгрузи)\s+(?:к|для|по)\s+налог|для\s+бухгалтер)"
+HINT = re.compile(r"карточк\w*\s+(?!товар|банк|игр|памят|сим|продукт|магазин|для\b|в\b|на\b|с\b|из\b)\S|склей\s+клиент|аналитик\w*\s+диалог|воронк|прогноз\s+продаж|риск\s+сделк|приход\s+\d|"
                   r"продал\s+\S|остатки|сообщи\s+\S+\s+когда|напомни\s+должник|оцени\s+звонок|обогати|найди\s+почт|"
                   r"холодн\w*\s+письм|ссылк\w*\s+(на\s+)?оплат|забронируй\s+столик|ссылк\w*\s+для\s+записи|промокод|"
-                  r"оборот\s+за|налог|блогер\w*\s+для\s+реклам|инфлюенсер|анализ\s+клиентов|утренн\w*\s+отч[её]т\s+по\s+бизнес|"
+                  r"(?:оборот\s+за|\bналог\w*\s+(?:магазин\w*|бизнес\w*|за\s+(?:месяц|\d{4}))|(?:подготов\w*|выгрузк\w*|выгрузи)\s+(?:к|для|по)\s+налог|для\s+бухгалтер)|блогер\w*\s+для\s+реклам|инфлюенсер|анализ\s+клиентов|утренн\w*\s+отч[её]т\s+по\s+бизнес|"
                   r"шеф\s+штаба|план\s+дня\s+бизнес", re.I)
 
 
@@ -593,7 +595,7 @@ def handle(text: str, low: str, state: dict) -> str | None:
         return None
     if m := re.search(r"склей\s+клиента?\s+(\S+)\s+с\s+(\S+)", low):
         return link(m.group(1), m.group(2))
-    if m := re.search(r"карточк\w*\s+(?:клиента\s+)?(\S+)", low):
+    if m := re.search(r"карточк\w*\s+(?:клиента\s+)?(?!товар|банк|игр|памят|сим|продукт|магазин|для\b|в\b|на\b|с\b|из\b)(\S+)", low):   # 21.12 hunt-b: «карточку товара/банка» — не CRM
         auto_link()
         return card(m.group(1))
     if "диалог" in low:
@@ -608,7 +610,7 @@ def handle(text: str, low: str, state: dict) -> str | None:
         return _stock_change(m.group(2), int(m.group(1)))
     if m := re.search(r"продал\w*\s+(?:(\d+)\s+)?(.+)", low):
         return _stock_change(m.group(2), -int(m.group(1) or 1))
-    if "остатки" in low:
+    if re.search(r"(?:^|покажи\s+|какие\s+)остатки(?:\s+(?:на\s+склад\w*|товар\w*|телефон\w*|в\s+прайс\w*|в\s+магазин\w*))?\s*\??$", low.strip(" .!")):   # 21.12 hunt-b
         return stock_text()
     if m := re.search(r"сообщи\s+(\S+)\s+когда\s+(?:будет|появится|при[её]дет)\s+(.+)", low):
         return wait_add(m.group(1), m.group(2))
@@ -634,7 +636,7 @@ def handle(text: str, low: str, state: dict) -> str | None:
         return booking_link()
     if m := re.search(r"промокод\w*\s+(.+)", low):
         return promo(m.group(1))
-    if "оборот" in low or "налог" in low:
+    if re.search(TAX_W, low):   # 21.12 hunt-b: «аналог», «какой налог на машину» — не выгрузка для бухгалтера
         m = re.search(r"(\d{4}-\d{2})", low)
         return turnover(m.group(1) if m else "")
     if re.search(r"блогер|инфлюенсер", low):

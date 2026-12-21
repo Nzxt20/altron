@@ -97,6 +97,8 @@ def volume(delta: int | None = None, value: int | None = None) -> str:
     got = osa("output volume of (get volume settings)")
     cur = int(got) if got.isdigit() else 50
     v = max(0, min(100, value if value is not None else cur + (delta or 0)))
+    if value is None and (delta or 0) < 0 and v == 0 and cur > 5:
+        v = 5                                   # 20.12: «потише» — это тише на шаг, а не выключить звук совсем
     remember("volume", cur)
     ok, _, err = osa_run(f"set volume output volume {v}")
     now = osa("output volume of (get volume settings)")   # 01.12: проверяем, что громкость правда стала такой
@@ -125,8 +127,8 @@ def _display():
 
 
 def brightness(delta: float | None = None, value: float | None = None) -> str:
-    if DRY:
-        return "Яркость 55 (тест)."
+    if DRY:   # 21.12: тест отвечает тем значением, которое попросили (было всегда 55 — стенд не видел ошибок)
+        return f"Яркость {round((value if value is not None else 0.55 + (delta or 0)) * 100)} (тест)."
     try:
         ds, d = _display()
         b = ctypes.c_float()
@@ -178,6 +180,8 @@ def run_shortcut(name: str) -> str:
 
 def via_shortcut(key: str, what: str) -> str:
     """Bluetooth, «Не беспокоить» и т.п. — через Быструю команду хозяина (имя в config.yaml → mac_shortcuts)."""
+    if DRY:   # 21.12: в тесте не открывать окно «Добавить быструю команду» на настоящем Маке
+        return f"Готов {what} (тест)."
     name = (A.CFG.get("mac_shortcuts") or {}).get(key) or DEFAULT_SC.get(key)
     if name and any(n.lower() == name.lower() for n in shortcuts()):
         return run_shortcut(name)
@@ -222,6 +226,34 @@ def lock() -> str:
         return "Блокировка (тест)."
     r = subprocess.run(["pmset", "displaysleepnow"], check=False)   # экран гаснет и блокируется (если включён пароль)
     return "Блокирую экран." if r.returncode == 0 else "Не получилось заблокировать экран."
+
+
+_SCREEN_TIMER = None
+
+
+def screen_off_in(sec: int) -> str:
+    """21.12: выключить экран через время (таймер в процессе Альтрона; отмена — «не выключай экран»)."""
+    global _SCREEN_TIMER
+    import threading
+    when = time.strftime("%H:%M", time.localtime(time.time() + sec))
+    span = f"{sec // 60} мин" if sec >= 60 else f"{sec} с"
+    if DRY:
+        return f"Выключу экран через {span}, в {when} (тест)."
+    if _SCREEN_TIMER:
+        _SCREEN_TIMER.cancel()
+    _SCREEN_TIMER = threading.Timer(sec, lambda: subprocess.run(["pmset", "displaysleepnow"], check=False))
+    _SCREEN_TIMER.daemon = True
+    _SCREEN_TIMER.start()
+    return f"Выключу экран через {span}, в {when}. Передумаете — скажите «не выключай экран»."
+
+
+def screen_off_cancel() -> str:
+    global _SCREEN_TIMER
+    if not _SCREEN_TIMER or not _SCREEN_TIMER.is_alive():
+        return "Выключение экрана и так не запланировано."
+    _SCREEN_TIMER.cancel()
+    _SCREEN_TIMER = None
+    return "Хорошо, экран не выключаю."
 
 
 # ---------- приложения ----------
@@ -285,6 +317,15 @@ def switch_to(name: str) -> str:
         return apps.handle(f"открой {name}") or f"Не нашёл «{name}»."
     a.unhide()
     a.activateWithOptions_(1 << 1)   # NSApplicationActivateIgnoringOtherApps
+    try:   # 21.12 mac-bench: из фонового сервера activate часто не выводит окно вперёд — open -a делает это надёжно
+        p = a.bundleURL().path() if a.bundleURL() else None
+        if p and not DRY:
+            subprocess.run(["open", "-a", str(p)], capture_output=True, timeout=10)
+            bid = str(a.bundleIdentifier() or "")
+            if bid:   # сервер — фоновый процесс: без activate по Apple Events окно остаётся сзади
+                subprocess.run(["osascript", "-e", f'tell application id "{bid}" to activate'], capture_output=True, timeout=10)
+    except Exception:  # noqa: BLE001
+        pass
     return f"Переключаюсь на {a.localizedName()}."
 
 
@@ -295,11 +336,32 @@ def quit_all_except(keep: list[str]) -> tuple[str, list]:
 
 
 # ---------- файлы ----------
+# 21.12 (чат аудита): программы, установщики и скрипты голосом не запускаем — только показываем в Finder
+RISKY_EXT = {".app", ".pkg", ".mpkg", ".dmg", ".command", ".sh", ".bash", ".zsh", ".terminal", ".tool", ".workflow", ".scpt",
+             ".applescript", ".scptd", ".py", ".rb", ".pl", ".jar", ".exe", ".msi", ".bat", ".action", ".shortcut", ".prefpane",
+             ".kext", ".plugin", ".osax", ".mobileconfig", ".webloc", ".inetloc", ".fileloc"}
+
+
+def open_safely(p: Path) -> str:
+    """Открыть документ/медиа; программу, установщик или скрипт — только показать в Finder. Возвращает "opened" или "revealed"."""
+    risky = p.suffix.lower() in RISKY_EXT or (p.is_file() and os.access(p, os.X_OK) and not p.suffix)
+    subprocess.run(["open", "-R", str(p)] if risky else ["open", str(p)], check=False)
+    return "revealed" if risky else "opened"
+
+
+def _open_say(p: Path, uz: bool = False) -> str:
+    if open_safely(p) == "revealed":
+        return (f"«{p.name}» — dastur yoki o'rnatuvchi, ishga tushirmayman: Finderda ko'rsatdim." if uz
+                else f"«{p.name}» — это программа или установщик, запускать голосом не буду. Показал его в Finder.")
+    return f"«{p.name}» ni ochyapman." if uz else f"Открываю «{p.name}»."
+
+
 def find_files(q: str, n: int = 5) -> list[Path]:
     out = subprocess.run(["mdfind", "-onlyin", str(HOME), "-name", q], capture_output=True, text=True,
                          timeout=20).stdout.splitlines()
     skip = ("/Library/", "/.Trash/", "/node_modules/", "/venv/", "/.git/", ".app/")
-    hits = [Path(p) for p in out if not any(s in p for s in skip)]
+    hits = [Path(p) for p in out if not any(s in p for s in skip) and p.startswith(str(HOME) + "/")
+            and not any(part.startswith(".") for part in Path(p).relative_to(HOME).parts)]   # 21.12: без скрытых и чужих томов
     hits.sort(key=lambda p: (p.is_dir(), -(p.stat().st_mtime if p.exists() else 0)))
     return hits[:n]
 
@@ -308,9 +370,8 @@ def open_file(q: str) -> str:
     hits = find_files(q)
     if not hits:
         return f"Не нашёл файл «{q}»."
-    subprocess.run(["open", str(hits[0])], check=False)
     more = f" Ещё нашёл: {', '.join(h.name for h in hits[1:4])}." if len(hits) > 1 else ""
-    return f"Открываю {hits[0].name}.{more}"
+    return _open_say(hits[0]) + more
 
 
 def recent_downloads() -> str:
@@ -361,10 +422,22 @@ def dark_mode(on: bool) -> str:
 
 
 # ---------- разбор фразы ----------
+SET_ONE = re.compile(r"^(?:(?:сделай|поставь|ещ[её]|чуть|немного)\s+)*(?:громкост\w*|яркост\w*|звук|громче|погромче|тише|потише|ярче|темнее)\b")
+
+
 def handle(t: str, low: str, state: dict) -> str | None:  # noqa: C901 — простой список команд
     def ask(what: str, fn, risk: str = "medium") -> str:
         import guard   # запомненные «всегда да/нет», LoopGuard; выполнит skills.confirm только после «да»
         return guard.ask(state, what, fn, risk=risk)
+
+    import understand
+    if understand.not_command(low):   # 21.12 аудит #50/#72: «не делай громче», «тише едешь — дальше будешь»
+        return None
+    parts = [x.strip(" ,.") for x in re.split(r"\s*,\s*(?:а\s+|и\s+)?|\s+(?:и|а|а ещё|а еще|и ещё|и еще)\s+", low) if x.strip(" ,.")]
+    if len(parts) >= 2 and all(SET_ONE.match(x) for x in parts):   # 21.12 аудит #69: две настройки в одной фразе
+        import skills
+        outs = [handle(x, x, state) or skills.computer(x, state) or "" for x in parts]
+        return " ".join(o for o in outs if o) or None
 
     # 01.12: тема оформления в любом порядке слов («светлую тему», «тему светлее/светлой»); не путать с «темнее»
     if re.search(r"(светл\w*|дневн\w*)\s+(тем[уыае]\w*|режим\w*)|(тем[уыае]|режим\w*)\s+(\S+\s+)?(светл\w*|дневн\w*)|light\s*mode", low):
@@ -409,15 +482,29 @@ def handle(t: str, low: str, state: dict) -> str | None:  # noqa: C901 — пр�
             return ask("выключить Bluetooth (отключатся наушники и клавиатура)",
                        lambda: via_shortcut("bluetooth_off", "выключать Bluetooth"))
         return via_shortcut("bluetooth_on", "включать Bluetooth")
-    m = re.search(r"(включи|выключи|отключи) (режим )?(не беспокоить|фокус)", low)
-    if m:
-        on = m.group(1) == "включи"
+    m = re.search(r"(включи|выключи|отключи) (режим )?(не беспокоить|фокус)", low) or re.fullmatch(
+        r"(?:поставь\s+|сделай\s+)?(?:режим\s+)?(не беспокоить)(?:\s+(?:на|до)\s+[\w\s]{1,20})?", low.strip(" .!"))
+    if m:   # 21.12 стенд: «не беспокоить на час» уходило в мозг → «Спокойной ночи», ничего не включалось
+        on = m.group(1) in ("включи", "не беспокоить")
         return via_shortcut("focus_on" if on else "focus_off", ("включать" if on else "выключать") + " «Не беспокоить»")
     if re.search(r"(сделай|сними) (скриншот|снимок экрана)", low):
         said = screenshot()
         if re.search(r"(скажи|опиши|расскажи|посмотри|что (там|на нём|на экране))", low):   # «…и скажи, что на экране»
             return A.look_screen("Что сейчас на экране?")
         return said
+    m = re.fullmatch(r"(?:выключи|погаси|отключи)\s+(?:экран|дисплей|монитор)\s+через\s+(\d+|полчаса|час|минуту|пару минут)"
+                     r"\s*(секунд\w*|минут\w*|час\w*)?[.!]?", low.strip())
+    if m:   # 21.12 стенд Мака: «выключи экран через 10 минут» уходило в мозг («мозг занят»)
+        n = {"полчаса": 1800, "час": 3600, "минуту": 60, "пару минут": 120}.get(m.group(1))
+        if n is None:
+            k = int(m.group(1))
+            unit = (m.group(2) or "минут")
+            n = k * (1 if unit.startswith("секунд") else 3600 if unit.startswith("час") else 60)
+        if not 5 <= n <= 6 * 3600:
+            return "Могу выключить экран через время от 5 секунд до 6 часов."
+        return screen_off_in(n)
+    if re.fullmatch(r"(?:не\s+выключай|отмени\s+выключение)\s+(?:экран\w*|дисплей)[.!]?", low.strip()):
+        return screen_off_cancel()
     if re.search(r"(заблокируй|блокируй|закрой) (экран|мак|компьютер)", low):
         return lock()
     m = re.match(r"^(закрой|выключи) (все|всё) (приложения |программы )?(кроме|но не)\s+(.+)", low)
@@ -484,3 +571,200 @@ def handle(t: str, low: str, state: dict) -> str | None:  # noqa: C901 — пр�
         return r
     import mac_ui   # клавиши, браузер, окна, последние файлы
     return mac_ui.handle(t, low, state)
+
+
+# ---------- 21.12 стенд «файлы, музыка, YouTube»: быстрые ответы без мозга и агента ----------
+_FILE_NOUN = (r"файл\w*|документ\w*|отч[её]т\w*|договор\w*|контракт\w*|презентаци\w*|таблиц\w*|резюме|скан\w*|смет\w*|"
+              r"счёт\w*|сч[её]т-фактур\w*|инвойс\w*|pdf|docx?|xlsx?|pptx?|txt|zip")
+_EXT = {"pdf": ".pdf", "docx": ".docx", "doc": ".doc", "xlsx": ".xlsx", "xls": ".xls", "pptx": ".pptx", "txt": ".txt", "zip": ".zip"}
+_MON = {"январ": ("январ", "01", "jan"), "феврал": ("феврал", "02", "feb"), "март": ("март", "03", "mar"), "апрел": ("апрел", "04", "apr"),
+        "ма[йя]": ("ма", "05", "may"), "июн": ("июн", "06", "jun"), "июл": ("июл", "07", "jul"), "август": ("август", "08", "aug"),
+        "сентябр": ("сентябр", "09", "sep"), "октябр": ("октябр", "10", "oct"), "ноябр": ("ноябр", "11", "nov"), "декабр": ("декабр", "12", "dec")}
+_STOP = {"мой", "моя", "мои", "моё", "мое", "за", "про", "в", "на", "файл", "файлы", "файла", "документ", "документы", "где", "найди",
+         "поищи", "лежит", "этот", "тот", "с", "по", "и", "у", "меня", "faylini", "fayl", "faylni", "hujjat", "hujjatni", "top", "qidir"}
+_UZ_DIRS = {"yuklama": "Downloads", "yuklamalar": "Downloads", "hujjatlar": "Documents", "ish stoli": "Desktop", "rasmlar": "Pictures",
+            "videolar": "Movies", "musiqalar": "Music"}
+_RU_DIR = {"Downloads": "Загрузки", "Documents": "Документы", "Desktop": "Рабочий стол", "Pictures": "Изображения", "Movies": "Фильмы",
+           "Music": "Музыка"}
+
+
+def _stem(w: str) -> str:
+    w = w.lower().replace("ё", "е")
+    return re.sub(r"(ами|ями|ого|его|ому|ему|ой|ей|ом|ем|ах|ях|ов|ев|ы|и|а|я|у|ю|е)$", "", w) if len(w) > 5 else w
+
+
+def _latest_download() -> Path | None:
+    dl = HOME / "Downloads"
+    try:
+        items = [p for p in dl.iterdir() if not p.name.startswith(".") and not p.name.endswith((".crdownload", ".download", ".part"))]
+    except OSError:
+        return None
+    return max(items, key=lambda p: p.stat().st_mtime) if items else None
+
+
+def _search(words: list[str], ext: str | None) -> list[Path]:
+    words = [w for w in words if w.lower() not in _STOP and len(w) >= 3]
+    mon = None
+    for k, v in _MON.items():
+        if any(re.match(k, w.lower()) for w in words):
+            mon = v
+            words = [w for w in words if not re.match(k, w.lower())]
+    if not words and not ext:
+        return []
+    key = _stem(words[0]) if words else ""
+    hits = find_files(key or ext.strip("."), 40) if (key or ext) else []
+    if ext:
+        hits = [h for h in hits if h.suffix.lower() == ext]
+    for w in words[1:]:
+        s = _stem(w)
+        f = [h for h in hits if s in __import__("unicodedata").normalize("NFC", h.name).lower().replace("ё", "е")]
+        hits = f or hits
+    if mon:
+        f = [h for h in hits if any(x in __import__("unicodedata").normalize("NFC", h.name).lower()
+                                    for x in (mon[0], f"-{mon[1]}", f".{mon[1]}.", f"_{mon[1]}", mon[2]))]
+        if not f:   # по дате изменения: файл ноября
+            f = [h for h in hits if h.exists() and time.strftime("%m", time.localtime(h.stat().st_mtime)) == mon[1]]
+        hits = f
+    return hits[:5]
+
+
+def _where(p: Path) -> str:
+    try:
+        rel = p.parent.relative_to(HOME)
+    except ValueError:
+        return "вне домашней папки"
+    top = rel.parts[0] if rel.parts else ""
+    return ("в папке «" + _RU_DIR.get(top, top) + "»" + (f" → {'/'.join(rel.parts[1:3])}" if len(rel.parts) > 1 else "")) if top else "в домашней папке"
+
+
+def _size_say(folder: Path, title: str, uz: bool) -> str:
+    try:
+        r = subprocess.run(["du", "-sk", str(folder)], capture_output=True, text=True, timeout=2.5)
+        kb = int((r.stdout.split() or ["0"])[0])
+        size, more = kb * 1024, False
+    except (subprocess.TimeoutExpired, ValueError, OSError):
+        import skills
+        _, size, more = skills._du([folder], 2.0)
+    import skills
+    hs = skills._human_size(size)
+    if uz:
+        return f"«{title}» papkasi — {'kamida ' if more else ''}{hs.replace('ГБ', 'GB').replace('МБ', 'MB').replace('КБ', 'KB').replace('байт', 'bayt')}."
+    return f"Папка «{title}» весит {'не меньше ' if more else ''}{hs}."
+
+
+def _trash_ask(p: Path, state: dict, uz: bool) -> str:
+    import skills
+    try:
+        size = skills._human_size(p.stat().st_size if p.is_file() else skills._du([p], 1.5)[1])
+    except OSError:
+        size = "?"
+    state["pending"] = (f"переместить в Корзину «{p.name}»", lambda: skills.to_trash([p]), time.time(), "trash:" + p.name[:80], "high")
+    if uz:
+        return f"«{p.name}» ({size}, {_where(p)}) Savatga o'tkazaymi? Savatdan qaytarish mumkin. «ha» yoki «yo'q» deng."
+    return f"Переместить в Корзину «{p.name}» ({size}, {_where(p)})? Вернуть можно будет из Корзины. Скажите «да» или «нет»."
+
+
+def files_quick(t: str, low: str, state: dict) -> str | None:
+    """Имена файлов в macOS — в NFD («Ё» = Е + точки): для речи и сравнения — NFC."""
+    import unicodedata
+    r = _files_quick(t, low, state)
+    return unicodedata.normalize("NFC", r) if r else r
+
+
+def _files_quick(t: str, low: str, state: dict) -> str | None:  # noqa: C901 — список коротких шаблонов
+    """21.12 стенд: файлы, музыка, YouTube — RU/UZ, без мозга. Удаление — только вопрос с показом и «да»."""
+    q = low.strip(" .!?").replace("ё", "е")
+    uz = bool(re.search(r"\b(och|top|o'chir|qo'y|to'xtat|o'ynayapti|qidir|yoq|papkasi\w*|faylini?|haqida)\b|youtubeda", q))
+    # --- последний скачанный: открыть / удалить
+    if re.fullmatch(r"(?:открой|покажи)\s+(?:последн\w+\s+(?:скачанн\w+|загруженн\w+)(?:\s+файл)?|последнюю\s+загрузку)"
+                    r"|oxirgi\s+(?:yuklangan|yuklab\s+olingan)\s+(?:faylni\s+)?och", q):
+        p = _latest_download()
+        if not p:
+            return "Yuklamalar papkasi bo'sh." if uz else "В Загрузках пусто."
+        return _open_say(p, uz)
+    if re.fullmatch(r"(?:удали|сотри|убери\s+в\s+корзину)\s+последн\w+\s+(?:скачанн\w+|загруженн\w+)(?:\s+файл)?|последнюю\s+загрузку\s+удали"
+                    r"|oxirgi\s+yuklangan\s+faylni\s+o'chir", q):
+        p = _latest_download()
+        return (("Yuklamalar bo'sh." if uz else "В Загрузках пусто — удалять нечего.") if not p else _trash_ask(p, state, uz))
+    # --- узбекское удаление по имени
+    m = re.fullmatch(r"(.+?)\s+(?:faylini|fayl(?:ni)?|hujjatini)\s+o'chir", q)
+    if m:
+        hits = _search(m.group(1).split(), None)
+        if not hits:
+            return f"«{m.group(1)}» fayli topilmadi."
+        if len(hits) > 1:
+            return "Qaysi biri: " + ", ".join(h.name for h in hits[:4]) + "? To'liq nomini ayting."
+        return _trash_ask(hits[0], state, True)
+    # --- размер папки
+    m = re.fullmatch(r"(?:сколько\s+(?:весит|места\s+занима\w+|занима\w+)|какой\s+размер|размер)\s+(?:у\s+)?(?:папк\w+\s+)?(.+?)"
+                     r"|(.+?)\s+papkasi\s+(?:qancha\s+(?:joy\s+olgan|og'ir)|hajmi\s+qancha)", q)
+    if m:
+        name = (m.group(1) or m.group(2) or "").strip()
+        import skills
+        d = next((v for k, v in {**skills._STD_DIRS, **_UZ_DIRS}.items() if name.startswith(k) or k in name), None)
+        if d:
+            return _size_say(HOME / d, _RU_DIR.get(d, d), bool(m.group(2)))
+        if m.group(1) and re.search(r"папк", q):
+            dirs = [p for p in find_files(name, 10) if p.is_dir()]
+            if dirs:
+                return _size_say(dirs[0], dirs[0].name, False)
+            return f"Не нашёл папку «{name}»."
+    # --- открыть стандартную папку по-узбекски
+    m = re.fullmatch(r"(yuklamalar|yuklama|hujjatlar|ish stoli|rasmlar|videolar|musiqalar)\s+papkasi\w*\s+och", q)
+    if m:
+        d = _UZ_DIRS[m.group(1)]
+        subprocess.run(["open", str(HOME / d)], check=False)
+        return f"{m.group(1).capitalize()} papkasini ochdim."
+    # --- поиск файла: «где мой отчёт за ноябрь», «найди pdf договор», «shartnoma faylini top»
+    m = re.fullmatch(rf"(?:где|найди|поищи)\s+(?:мой\s+|моя\s+|мои\s+|мое\s+)?((?:pdf|docx?|xlsx?|pptx?|txt|zip)\s+)?((?:{_FILE_NOUN}).*)", q) \
+        or re.fullmatch(r"()(.+?)\s+(?:faylini|fayl(?:ni)?|hujjatini)\s+(?:top|qidir|qayerda)", q)
+    if m and not re.match(r"(?:найди|поищи|где)\s+(?:файл|документ|папку)\s", q):   # «найди файл X» — прежний путь (открыть)
+        ext = _EXT.get((m.group(1) or "").strip())
+        words = re.findall(r"[\w'-]+", m.group(2))
+        if words and _EXT.get(words[0]):
+            ext = ext or _EXT[words[0]]
+            words = words[1:]
+        hits = _search(words, ext)
+        what = " ".join(w for w in words if w not in _STOP) or (ext or "")
+        if not hits:
+            return f"«{what}» fayli topilmadi." if uz else f"Не нашёл файл «{what}» в домашней папке."
+        h = hits[0]
+        more = ", ".join(x.name for x in hits[1:4])
+        if uz:
+            return f"Topdim: «{h.name}» — {_where(h)}." + (f" Yana: {more}." if more else "") + " Ochish uchun «och» deng."
+        state["open_last_found"] = str(h)
+        return f"Нашёл «{h.name}» {_where(h)}." + (f" Ещё: {more}." if more else "") + " Открыть — скажите «открой его»."
+    if re.fullmatch(r"открой\s+(?:его|этот\s+файл)|och|uni\s+och", q) and state.get("open_last_found"):
+        p = Path(state.pop("open_last_found"))
+        return _open_say(p, uz)
+    # --- YouTube
+    m = re.fullmatch(r"(?:найди|поищи|покажи)\s+(?:мне\s+)?(?:видео|ролик\w*|лекци\w+)\s+(.+?)\s+(?:на|в)\s+(?:ютуб\w*|youtube)"
+                     r"|youtube(?:da|'da)\s+(.+?)\s+(?:haqida\s+)?(?:video\w*\s+)?(?:top|qidir|izla)", q)
+    if m:
+        s = (m.group(1) or m.group(2)).strip()
+        import apps
+        from urllib.parse import quote
+        apps.chrome("https://www.youtube.com/results?search_query=" + quote(s))
+        return f"YouTube'da qidiryapman: {s}." if m.group(2) else f"Ищу на YouTube: {s}."
+    if re.fullmatch(r"(?:youtube|ютуб|ютубни?)\s+och|(?:youtube|ютуб)ni\s+och", q):
+        import apps
+        apps.chrome("https://www.youtube.com")
+        return "YouTube'ni ochyapman."
+    # --- музыка по-узбекски: тот же плеер, ответ по-узбекски
+    mu = {r"musiqa(?:ni)?\s+(?:qo'y|yoq|qo'sh)|qo'shiq\s+qo'y": "включи музыку", r"musiqa(?:ni)?\s+(?:to'xtat|o'chir)|pauza": "пауза",
+          r"keyingi\s+qo'shiq\w*": "следующий трек", r"oldingi\s+qo'shiq\w*": "предыдущий трек",
+          r"hozir\s+nima\s+(?:o'ynayapti|chalinyapti|qo'shiq)|qanday\s+qo'shiq\s+(?:o'ynayapti|chalinyapti)": "что сейчас играет"}
+    for rx, ru in mu.items():
+        if re.fullmatch(rx, q):
+            import apps
+            r = apps._music(ru) or ""
+            tr = {"Сейчас ничего не играет.": "Hozir hech narsa o'ynamayapti.", "Включаю музыку.": "Musiqani yoqyapman.",
+                  "Пауза.": "Pauza.", "Следующий трек.": "Keyingi qo'shiq.", "Предыдущий трек.": "Oldingi qo'shiq."}
+            if r in tr:
+                return tr[r]
+            if r.startswith("Играет: "):
+                return "Hozir: " + r[8:]
+            if r.startswith("Не получилось"):
+                return "Musiqani yoqib bo'lmadi: pleer o'ynamadi." if ru == "включи музыку" else "Bo'lmadi: pleer javob bermadi."
+            return r or None
+    return None

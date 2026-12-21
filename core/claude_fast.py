@@ -19,6 +19,7 @@ _HTTP: dict[str, httpx.Client] = {}
 # Opus выключить нельзя (без поля). Не принял — запоминаем модель и шлём без поля.
 NO_THINK = {"haiku": {"type": "disabled"}, "sonnet": {"type": "between_tools"}}
 _THINK_BAD: set[str] = set()
+CACHE_TTL = "1h"   # 21.12 opt: срок кэша системной подсказки ("5m" или "1h"; API проверен — принимает 1h)
 
 
 class Busy(RuntimeError):
@@ -138,7 +139,9 @@ def stream(msgs: list[dict], model: str = "claude-haiku-5-5", max_tokens: int = 
             # 06.12: первая системная часть (характер, правила; ~10 тыс. символов) одинакова между запросами —
             # кэш Anthropic: первое слово после паузы 5–6 с → ~1 с, и дешевле. Время/память — во втором блоке, без кэша.
             rest = system[len(first):].lstrip("\n")
-            body["system"] = [{"type": "text", "text": first, "cache_control": {"type": "ephemeral"}}] + \
+            # 21.12 opt: кэш на час, а не 5 мин — голосом говорят с паузами; после паузы >5 мин кэш писался заново
+            # (первое слово 1,04–1,14 с против 0,6–0,9 с при попадании, замер на 12 фразах). Попадание продлевает час.
+            body["system"] = [{"type": "text", "text": first, "cache_control": {"type": "ephemeral", "ttl": CACHE_TTL}}] + \
                 ([{"type": "text", "text": rest}] if rest else [])
     with _HTTP["c"].stream("POST", URL, json=body, timeout=timeout or httpx.Timeout(60, connect=5, read=12),
                            headers={"x-api-key": k, "anthropic-version": "2023-06-01"}) as r:
@@ -178,7 +181,8 @@ def gemini_fold(msgs: list[dict]) -> list[dict]:
     return ([{"role": "system", "content": "\n\n".join(sys_)}] if sys_ else []) + talk
 
 
-def race(makers: list, hedge_after: float = 1.2, hedge_max: int = 3, info: dict | None = None, live_max: int = 2):
+def race(makers: list, hedge_after: float = 1.2, hedge_max: int = 3, info: dict | None = None, live_max: int = 2,
+         deadline: float | None = None):
     """04.12 night: гонка за первое слово. makers — [(имя, () -> генератор кусочков)] или
     (имя, fn, {"after": с, "cancel_prev": True}) — 03.12 brain: свой порог запуска (повтор того же Claude — только
     при настоящем зависании, ≥5 с без слова) и отмена зависшего первого.
@@ -217,6 +221,8 @@ def race(makers: list, hedge_after: float = 1.2, hedge_max: int = 3, info: dict 
         if opt(started).get("cancel_prev"):
             stop.update(range(started))   # повтор того же запроса: зависший первый больше не ждём
         threading.Thread(target=run, args=(started, makers[started][1]), daemon=True).start()
+        # r3-robust: кто и когда стартовал — в запись llm (почему запасные не подключились при медленном Claude)
+        info.setdefault("started", []).append((makers[started][0], round(time.time() - t_first, 2)))
         started += 1
 
     if not makers:
@@ -226,9 +232,15 @@ def race(makers: list, hedge_after: float = 1.2, hedge_max: int = 3, info: dict 
     try:
         while True:
             live = started - len(failed)
+            if winner is None and deadline and time.time() - t_first > deadline:
+                # 21.12 r3-bugs (Тирпиц): ни слова за deadline с — честно «заняты», а не минуты тишины
+                stop.update(range(len(makers)))
+                raise TimeoutError(f"модели заняты: нет ответа за {deadline:.0f} с")
+            # 21.12 r3-bugs: упавший заменяется сразу (как обещает docstring) — раньше после 429 Gemini
+            # лимит hedge_max не пускал следующую, и чат минутами ждал зависшую Ollama
             if winner is None and started < len(makers) and (
                     live == 0 or (time.time() - t_first >= max(hedge_after, opt(started).get("after", 0))
-                                  and started < hedge_max and live < live_max)):
+                                  and (started < hedge_max or failed) and live < live_max)):
                 start()
                 continue
             try:

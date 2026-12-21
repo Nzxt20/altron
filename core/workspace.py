@@ -284,24 +284,23 @@ def term_input(pid: str, r: TermIn):
     import shell_agent
     t = term(pid)
     data = r.data
-    if "\r" in data and not r.force:
-        head, _, _ = data.partition("\r")
-        cmd = _track(t.line, head).replace("\x00", "").strip()
+    line, pos = t.line, 0
+    for m in re.finditer(r"\r\n|\r|\n", data):   # #258: проверяем КАЖДУЮ строку; \n — тоже ввод
+        head = data[pos:m.start()]
+        cmd = _track(line, head).replace("\x00", "").strip()
         d = shell_agent.danger(cmd, t.cwd, t.cwd) if cmd else None
-        if d and d[0] == "never":
-            t.write(head + "\x15")   # стереть строку, не выполняя
+        if d and d[0] == "never":                   # «never» флагом клиента не снимается
+            t.write(data[:pos] + head + "\x15")    # стереть строку, не выполняя
             t.line = ""
             return {"blocked": d[1], "cmd": cmd}
-        if d:
-            t.write(head)
-            t.line = _track(t.line, head)
+        if d and not (r.force and pos == 0):        # force подтверждает только первую строку
+            t.write(data[:pos] + head)
+            t.line = _track(line, head)
             return {"confirm": d[1], "cmd": cmd}
-    if "\r" in data:
-        t.line = _track("", data.rsplit("\r", 1)[1])
-        if r.force:
+        if d:
             A.log("term_danger_yes", project=pid)
-    else:
-        t.line = _track(t.line, data)
+        line, pos = "", m.end()
+    t.line = _track(line, data[pos:])
     t.write(data)
     return {"ok": True}
 

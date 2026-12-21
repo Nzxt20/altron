@@ -15,6 +15,7 @@ import no_launch  # noqa: F401,E402 — 02.12: фон/самотест не от
 
 import datetime as dt
 import json
+import os
 import re
 import sys
 import threading
@@ -25,7 +26,42 @@ ROOT = Path(__file__).resolve().parent.parent
 TASKS = ROOT / "memory" / "tasks_sched.json"
 SAY = ROOT / "cache" / "tasks_say.json"        # очередь на голос: [{"at": ts, "text": "..."}]
 LOG = ROOT / "logs" / "tasks_sched.log"
-_lock = threading.Lock()
+
+
+class _FileLock:
+    """21.12 #307: замок и между процессами (чат/слух и демон правят один tasks_sched.json) — fcntl.flock на
+    tasks_sched.lock, и внутри процесса повторный (RLock): due() → _warn() → push_say() берут его второй раз."""
+
+    def __init__(self) -> None:
+        self._r = threading.RLock()
+        self._n = 0
+        self._fh = None
+
+    def __enter__(self):
+        self._r.acquire()
+        if self._n == 0:
+            try:
+                import fcntl
+                TASKS.parent.mkdir(parents=True, exist_ok=True)
+                self._fh = open(TASKS.with_suffix(".lock"), "a")  # noqa: SIM115
+                fcntl.flock(self._fh, fcntl.LOCK_EX)
+            except OSError:
+                self._fh = None
+        self._n += 1
+        return self
+
+    def __exit__(self, *a) -> None:
+        self._n -= 1
+        if self._n == 0 and self._fh:
+            try:
+                self._fh.close()   # закрытие снимает flock
+            except OSError:
+                pass
+            self._fh = None
+        self._r.release()
+
+
+_lock = _FileLock()
 
 DOW = {"понедельник": 0, "вторник": 1, "сред": 2, "четверг": 3, "пятниц": 4, "суббот": 5, "воскресень": 6}
 DOW_NAME = ["понедельникам", "вторникам", "средам", "четвергам", "пятницам", "субботам", "воскресеньям"]
@@ -163,11 +199,9 @@ def parse(text: str) -> dict | None:
         a = AT.search(rest)
         if a:
             h, mi = int(a.group(1)), int(a.group(2) or 0)
-            part = a.group(3) or ("вечера" if g == "evening" else "")
-            if part in ("вечера", "дня") and h < 12:
-                h += 12
-            if part == "ночи" and h == 12:
-                h = 0
+            part = a.group(3) or {"evening": "вечера", "night": "ночи"}.get(g, "")
+            from when import part_hour   # nb #42: «в 11 ночи» → 23:00 (было 11:00), «в 12 ночи» → 0:00
+            h = part_hour(h, part)
             if h > 23 or mi > 59:
                 return None
             t["hm"] = f"{h}:{mi:02d}"
@@ -176,14 +210,18 @@ def parse(text: str) -> dict | None:
         o = ONCE.search(low)
         a = AT.search(low)
         if o and o.group("u") or (o and o.group("n") == "полчаса"):
-            n = 30 if o.group("n") == "полчаса" else (int(o.group("n")) if (o.group("n") or "1").isdigit() else NUM.get(o.group("n"), 1))
+            n = 30 if o.group("n") == "полчаса" else (int(o.group("n")) if (o.group("n") or "").isdigit() else NUM.get(o.group("n") or "", 1))   # nb #62: «через час» без числа падал int(None)
             sec = n * (3600 if (o.group("u") or "").startswith("час") else 60)
             t = {"kind": "once", "at": time.time() + sec}
             rest = low[:o.start()] + " " + low[o.end():]
         elif a:
+            # 21.12 mac-bench: «посчитай 125 умножить на 8» → «на 8» = не время (была задача на 08:00)
+            if re.search(r"умнож|подел|раздел|плюс|минус|процент|[\d)]\s*[*/×÷+-]\s*\d|увелич|уменьш", low) or (
+                    a.group(0).lower().startswith("на") and not (a.group(2) or a.group(3) or re.search(r"час", a.group(0)))):
+                return None
             h, mi = int(a.group(1)), int(a.group(2) or 0)
-            if (a.group(3) or "") in ("вечера", "дня") and h < 12:
-                h += 12
+            from when import part_hour   # nb #42 (+ 21.12 #327: «в 12 ночи» — полночь)
+            h = part_hour(h, a.group(3))
             if h > 23 or mi > 59:
                 return None
             d = dt.datetime.now().replace(hour=h, minute=mi, second=0, microsecond=0)
@@ -216,6 +254,10 @@ def add(t: dict, confirmed: bool = False) -> str:
         t["at"] = next_run(t)
     with _lock:
         items = load()
+        for i, x in enumerate(items, 1):   # 21.12 nb #130: такая же задача уже стоит — второй не ставим
+            if (x.get("cmd") == t.get("cmd") and x.get("kind") == t.get("kind") and x.get("hm") == t.get("hm")
+                    and all(x.get(k) == t.get(k) for k in ("every", "day", "dow")) and x.get("operator") == t.get("operator") and t["kind"] != "once" and not x.get("paused")):
+                return f"Такая задача уже стоит ({i}): {when_text(x)} — «{x['cmd']}»."
         items.append(t)
         save(items)
     n = len(items)
@@ -226,32 +268,72 @@ def listing() -> str:
     items = load()
     if not items:
         return "Задач по расписанию нет. Например: «каждый день в 9:00 пришли сводку по ютубу»."
-    return "Задачи: " + "; ".join(f"{i}) {when_text(t)} — {t['cmd']}" for i, t in enumerate(items, 1))
+    return "Задачи: " + "; ".join(f"{i}) {when_text(t)} — {t['cmd']}" + (" (на паузе)" if t.get("paused") else "")
+                                  for i, t in enumerate(items, 1))
 
 
-def delete(arg: str) -> str:
+def resume(arg: str) -> str:
+    """21.12: снять паузу с задачи по номеру."""
+    with _lock:
+        items = load()
+        m = re.search(r"\d+", arg)
+        paused = [i for i, t in enumerate(items) if t.get("paused")]
+        i = int(m.group()) - 1 if m else (paused[0] if len(paused) == 1 else -1)
+        if not 0 <= i < len(items) or not items[i].get("paused"):
+            return "Скажите номер задачи на паузе. " + listing()
+        items[i].pop("paused", None)
+        items[i]["at"] = next_run(items[i], time.time())
+        save(items)
+    return f"Возобновил задачу «{items[i]['cmd']}» ({when_text(items[i])})."
+
+
+def delete(arg: str, state: dict | None = None) -> str | None:
+    # 21.12 nb #72: «все» — только «удали все задачи» целиком и после «да»; номер — только «удали задачу 2»;
+    # по словам — одна подходящая задача и тоже после «да». «…про все отчёты», «…за 3 дня» больше не стирают
+    # всё/чужую задачу; «…из списка дел» — это Apple Напоминания, не наше.
+    state = {} if state is None else state
+    arg = re.sub(r"\s+", " ", arg).strip(" ,.:;—-")
     with _lock:
         items = load()
         if not items:
             return "Задач нет."
-        if re.search(r"\bвсе\b", arg):
-            save([])
-            return f"Удалил все задачи ({len(items)})."
-        m = re.search(r"\d+", arg)
+        if re.fullmatch(r"все(\s+(задачи|задания))?", arg):
+            def _clear() -> str:
+                with _lock:
+                    n = len(load())
+                    save([])
+                return f"Удалил все задачи ({n})."
+            state["pending"] = (f"удалить все задачи ({len(items)})", _clear, time.time(), "task:clear", "low")
+            return f"Удалить все задачи ({len(items)})? Скажите «да»."
+        m = re.fullmatch(r"(?:номер\s+|№\s*)?(\d+)", arg)
         if m:
-            i = int(m.group()) - 1
+            i = int(m.group(1)) - 1
             if not 0 <= i < len(items):
                 return f"Задачи {i + 1} нет. {listing()}"
             gone = items.pop(i)
-        else:
-            words = [w for w in re.findall(r"[а-яёa-z]{4,}", arg) if w not in ("удали", "задачу", "задача", "отмени", "убери")]
-            hit = [t for t in items if words and any(w[:5] in t["cmd"] for w in words)]
-            if len(hit) != 1:
-                return "Скажите номер: " + listing()
-            gone = hit[0]
-            items.remove(gone)
-        save(items)
-    return f"Удалил задачу «{gone['cmd']}» ({when_text(gone)})."
+            save(items)
+            return f"Удалил задачу «{gone['cmd']}» ({when_text(gone)})."
+    if re.search(r"\b(из|в)\s+(списк\w*\s+)?(дел|напоминани\w*)$", arg):
+        return None
+    stop = {"удали", "задачу", "задача", "отмени", "убери", "которая", "которую", "эту", "все", "всех", "про"}
+    words = [w for w in re.findall(r"[а-яёa-z]{4,}", arg) if w not in stop]
+    score = [(sum(w[:5] in t["cmd"].lower() for w in words), k) for k, t in enumerate(items)]
+    best = max((s for s, _ in score), default=0)
+    hit = [items[k] for s, k in score if s and s == best]
+    if len(hit) != 1:
+        return ("Не понял, какую. Скажите номер: " if hit or not words else "Такой задачи не нашёл. ") + listing()
+    gone = hit[0]
+
+    def _drop() -> str:
+        with _lock:
+            cur = load()
+            keep = [t for t in cur if not (t.get("cmd") == gone.get("cmd") and t.get("created") == gone.get("created"))]
+            if len(keep) == len(cur):
+                return "Этой задачи уже нет."
+            save(keep)
+        return f"Удалил задачу «{gone['cmd']}» ({when_text(gone)})."
+    state["pending"] = (f"удалить задачу «{gone['cmd']}»", _drop, time.time(), "task:del:" + gone["cmd"][:80], "low")
+    return f"Удалить задачу «{gone['cmd']}» ({when_text(gone)})? Скажите «да»."
 
 
 def command(text: str, state: dict) -> str | None:
@@ -261,7 +343,10 @@ def command(text: str, state: dict) -> str | None:
         return listing()
     m = re.match(r"^(удали|отмени|убери|сотри)\s+(все\s+)?(задач|задани)\w*\s*(.*)$", low)
     if m:
-        return delete((m.group(2) or "") + (m.group(4) or ""))
+        return delete((m.group(2) or "") + (m.group(4) or ""), state)
+    m = re.match(r"^(возобнови|продолжи|сними с паузы|включи)\s+(задач|задани)\w*\s*(.*)$", low)
+    if m:
+        return resume(m.group(3) or "")
     t = parse(text)
     if not t:
         m = REGULAR.match(low)
@@ -291,6 +376,13 @@ def command(text: str, state: dict) -> str | None:
 
 
 # ---------- выполнение (демон) ----------
+def _write(p: Path, s: str) -> None:
+    """21.12 #307: через временный файл — читатель не увидит обрезанную очередь."""
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(s, encoding="utf-8")
+    tmp.replace(p)
+
+
 def push_say(text: str) -> None:
     with _lock:
         try:
@@ -299,7 +391,7 @@ def push_say(text: str) -> None:
             q = []
         q.append({"at": time.time(), "text": text})
         SAY.parent.mkdir(parents=True, exist_ok=True)
-        SAY.write_text(json.dumps(q[-5:], ensure_ascii=False), encoding="utf-8")
+        _write(SAY, json.dumps(q[-5:], ensure_ascii=False))
 
 
 def take_say() -> list[str]:
@@ -311,7 +403,7 @@ def take_say() -> list[str]:
             return []
         if not q:
             return []
-        SAY.write_text("[]", encoding="utf-8")
+        _write(SAY, "[]")
     return [x["text"] for x in q if time.time() - x["at"] < 600]
 
 
@@ -367,9 +459,10 @@ def run(t: dict) -> str:
                 return f"скрипт не запускаю без «да»: {v.get('reason', v.get('verdict'))}"
             pr = subprocess.run(m.group(2).strip(), shell=True, capture_output=True, text=True, timeout=600)
             return (pr.stdout or pr.stderr or f"код {pr.returncode}").strip()[-1500:]
-        r = A.handle(cmd, fallback=fallback) or ""
-        if t.get("confirmed") and "pending" in A.STATE:   # хозяин заранее сказал «да» при постановке задачи
-            r = (A.handle("да", fallback=fallback) or r)
+        with A.session("sched"):   # 21.12 r3 #137: свой сеанс у фоновых задач (контекст чата и его реплики не путаются)
+            r = A.handle(cmd, fallback=fallback) or ""
+            if t.get("confirmed") and "pending" in A.STATE:   # хозяин заранее сказал «да» при постановке задачи
+                r = (A.handle("да", fallback=fallback) or r)
         A.STATE.pop("pending", None)
         return str(r).strip() or "Готово."
     finally:
@@ -379,9 +472,12 @@ def run(t: dict) -> str:
 def deliver(t: dict, result: str) -> None:
     import subprocess
     head = f"Задача «{t['cmd']}»: "
-    subprocess.run(["osascript", "-e", "on run argv", "-e",
-                    'display notification (item 1 of argv) with title "Альтрон · задача" sound name "Glass"',
-                    "-e", "end run", (head + result)[:240]], check=False, timeout=10)
+    try:   # 21.12 r3-bugs: таймаут уведомления под нагрузкой обрывал доставку — результат не звучал и терялся
+        subprocess.run(["osascript", "-e", "on run argv", "-e",
+                        'display notification (item 1 of argv) with title "Альтрон · задача" sound name "Glass"',
+                        "-e", "end run", (head + result)[:240]], check=False, timeout=10)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        log("уведомление не показалось:", e)
     try:
         import altron as A
         A.record(A.CFG["name"], f"[задача по расписанию: {t['cmd']}] {result}")
@@ -413,16 +509,43 @@ def due() -> list[dict]:
     Пропущенные больше чем на 2 часа (Мак спал) не догоняются, а переносятся."""
     now = time.time()
     out = []
+    missed, broken = [], []
     with _lock:
         items = load()
         keep = []
+        changed = False          # keep и items держат одни и те же словари — сравнение списков правок не видит
         for t in items:
             if t.get("notice") and t.get("at") and 0 < t["at"] - now <= t["notice"] and t.get("noticed") != t["at"]:
                 t["noticed"] = t["at"]
+                changed = True
                 _warn(dict(t, _mins=round((t["at"] - now) / 60)), items.index(t) + 1)
+            if t.get("paused"):
+                keep.append(t)
+                continue
+            if t.get("running"):   # 21.12 #308: разовая уже выполняется; удалит её finish() после доставки
+                if t["running"] == os.getpid():
+                    keep.append(t)
+                    continue
+                changed = True     # процесс, выполнявший её, умер (убили / Мак уснул / перезапуск)
+                if t.get("retried") or t.get("confirmed"):   # опасную и уже повторённую молча не повторяем
+                    broken.append(t)
+                    continue
+                t["retried"] = True
+                t["running"] = os.getpid()
+                keep.append(t)
+                out.append(dict(t, late=True))
+                continue
+            if t.get("confirmed") and t.get("kind") != "once" and t.get("at") and now - t["at"] > 86400:
+                t["paused"] = True          # 21.12: «да» давали давно — простоявшую больше суток не оживляем молча
+                changed = True
+                keep.append(t)
+                push_say(f"Задача «{t['cmd']}» давно не выполнялась — поставил на паузу. "
+                         f"Скажите «возобнови задачу {items.index(t) + 1}» или «удали задачу {items.index(t) + 1}».")
+                continue
             if t.get("at") and t["at"] <= now:
                 if t.get("confirmed") and not t.get("hold_until") and now - t["at"] < 7200:   # окно отмены
                     t["hold_until"] = now + GRACE
+                    changed = True
                     _warn(t, items.index(t) + 1)
                     keep.append(t)
                     continue
@@ -430,30 +553,90 @@ def due() -> list[dict]:
                     keep.append(t)
                     continue
                 t.pop("hold_until", None)
+                changed = True
                 late = now - t["at"]
                 if late < 7200 or (t["kind"] == "once" and late < 86400):   # разовую догоняем в пределах суток
+                    if t["kind"] == "once":   # 21.12 #308: не стираем до выполнения — помечаем «выполняется»
+                        t["running"] = os.getpid()
+                        keep.append(t)
+                        out.append(dict(t, late=late > 600))
+                        continue
                     out.append(dict(t, late=late > 600))
+                else:
+                    missed.append(t)          # 21.12 #310: Мак спал — пропуск больше не молчаливый
                 if t["kind"] == "once":
                     continue
                 t["at"] = next_run(t, now)
             keep.append(t)
-        if out or keep != items:
+        if out or changed or len(keep) != len(items):
             save(keep)
+    for t in missed:
+        log("пропущена (Мак спал):", t["cmd"])
+        _note(f"Пропустил задачу «{t['cmd']}» — Мак спал." + ("" if t["kind"] == "once" else " Следующий раз — по расписанию."))
+    for t in broken:
+        log("прервана, повторно не выполняю:", t["cmd"])
+        _note(f"Задача «{t['cmd']}» прервалась (Альтрон перезапускался) — повторно не выполняю. Поставьте заново, если нужно.")
     return out
+
+
+def _note(text: str) -> None:
+    import subprocess
+    try:
+        subprocess.run(["osascript", "-e", "on run argv", "-e", 'display notification (item 1 of argv) with title "Альтрон · задачи"',
+                        "-e", "end run", text[:240]], check=False, timeout=10)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def finish(t: dict) -> None:
+    """21.12 #308: разовая задача выполнена и доставлена — теперь убрать из списка."""
+    if t.get("kind") != "once":
+        return
+    with _lock:
+        items = load()
+        keep = [x for x in items if not (x.get("created") == t.get("created") and x.get("cmd") == t.get("cmd"))]
+        if len(keep) != len(items):
+            save(keep)
+
+
+LIMIT = 15 * 60   # 21.12 #309: предел одной задачи — зависшая не держит остальные
+
+
+def run_limited(t: dict, limit: float | None = None) -> str:
+    box: dict = {}
+
+    def go() -> None:
+        try:
+            box["r"] = run(t)
+        except Exception as e:  # noqa: BLE001
+            box["r"] = f"не получилось: {e}"
+    th = threading.Thread(target=go, daemon=True, name="task")
+    th.start()
+    th.join(limit or LIMIT)
+    if th.is_alive():
+        return f"не уложилась в {round((limit or LIMIT) / 60)} мин — бросил её, остальные задачи идут дальше."
+    return box.get("r", "Готово.")
 
 
 def daemon() -> None:
     log("задачи: старт")
+    import supervisor
+    busy = supervisor.ALIVE_DIR / "tasks_sched.busy"   # 21.12 #329: пока задача идёт, сторож не перезапускает ради новой версии
     while True:
+        supervisor.beat("tasks_sched")   # 21.12 #305: метка «я жив»
         try:
             for t in due():
                 log("выполняю:", t["cmd"])
                 try:
-                    r = run(t)
-                except Exception as e:  # noqa: BLE001
-                    r = f"не получилось: {e}"
-                log("результат:", r[:300])
-                deliver(t, ("С опозданием (Мак спал): " if t.get("late") else "") + r)
+                    busy.parent.mkdir(parents=True, exist_ok=True)
+                    busy.touch()
+                    r = run_limited(t)
+                    log("результат:", r[:300])
+                    deliver(t, ("С опозданием (Мак спал): " if t.get("late") else "") + r)
+                finally:
+                    finish(t)
+                    busy.unlink(missing_ok=True)
+                    supervisor.beat("tasks_sched")
         except Exception as e:  # noqa: BLE001
             log("error:", e)
         time.sleep(20)

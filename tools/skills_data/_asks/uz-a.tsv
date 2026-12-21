@@ -1,0 +1,108 @@
+resolve-nastrojki-proekta	Resolve'da yangi proektni qanday sozlayman; videoning fps ini qanaqa qoʻyaman; Resolve да проект созламаларини қандай қўяман; видео ҳажми ва fps ни қанақа танлайман
+resolve-media-pool-i-proksi	4K klip qotyapti nima qilsam; media pool da fayllarni qanday tartiblayman; 4K видео қотяпти прокси қандай қиламан; клипларни папкаларга қандай ажратаман
+resolve-chernovoj-montazh-i-klavishi	videoni tez kesish uchun qaysi tugmalar; birinchi montaj variantini qanday yigʻaman; видеони тез кесиш учун қайси тугмалар; хом материални қандай қирқаман
+resolve-j-l-skleyki	ovozni tasvirdan oldin qanday kirgizaman; suhbatda J va L skleyka qanday qilinadi; овозни расмдан олдин қандай киритаман; гапни кесмасдан кадрларни қандай улайман
+resolve-multikamera-i-sinhron	ikki kamera ovozini qanday sinxronlayman; mikrofon ovozini videoga qanday qoʻshaman; икки камерани овоз орқали қандай синхронлайман; алоҳида ёзилган овозни видеога қандай улайман
+resolve-skorost-retime-i-stabilizaciya	videoni sekinlashtirish qanday qilinadi; qoʻl titragan kadrni qanday tekislayman; видеони секинлаштириш ва тезлаштиришни қандай қиламан; титраётган кадрни қандай тўғрилайман
+resolve-cvetokorrekciya-po-nodam	video juda qorongʻi chiqdi rangni qanday tuzataman; kadr sariq boʻlib qolgan nima qilsam; видео ранги нега сап-сариқ чиқяпти; нодалар билан ранг тузатишни қандай қиламан
+resolve-log-lut-color-space-transform	LOG video oqarib chiqyapti nima qilsam; Apple Log ni oddiy rangga qanday oʻtkazaman; LOG видео нега хира чиқяпти; LUT ни тўғри қандай қўяман
+resolve-kozha-i-kvalifikator	yuzning rangi nega qizarib ketyapti; teri rangini qanday toʻgʻrilayman; юз ранги нега сариқ чиқяпти; терини квалификатор билан қандай тузатаман
+resolve-titry-text-plus	videoga yozuv qanday qoʻshaman; ismli plashka qanday qilinadi; видеога ёзув ва титр қандай қўяман; Text+ да чиройли ёзув қанақа қилинади
+resolve-subtitry-srt	videoga subtitr qanday qoʻshaman; SRT faylni qanday chiqaraman; видеога субтитр қандай қўяман; SRT файлни қандай ҳосил қиламан
+resolve-fairlight-zvuk-i-shum	ovoz nega past chiqyapti qanday koʻtaraman; musiqa gapni bosib ketyapti nima qilsam; овоздаги шовқинни қандай йўқотаман; мусиқа овозни босиб кетяпти нима қилсам
+resolve-eksport-youtube-deliver	YouTube uchun videoni qanday eksport qilaman; qaysi bitreyt va kodekni qoʻyaman; YouTube учун видеони қандай чиқараман; экспорт қилганда сифат нега тушиб кетяпти
+resolve-vertikalnye-shorts-1080x1920	shorts uchun vertikal videoni qanday qilaman; gorizontal videoni 9:16 ga qanday oʻtkazaman; шортс учун вертикал видеони қандай қиламан; кенг видеони тик форматга қандай ўтказаман
+ae-dinamicheskaya-svyaz-s-montazhkoj	After Effects dagi ishni montajga qanday qaytaraman; Resolve dan AE ga klipni qanday yuboraman; After Effects даги ишни монтажга қандай қайтараман; клипни AE га сифатини йўқотмай қандай ўтказаман
+ae-keylight-hromakey	yashil fonni qanday kesib olaman; xromakey chetida yashil chiziq qolyapti nima qilsam; яшил фонни қандай ўчираман; хромакей четида яшиллик нега қоляпти
+ae-zamena-ekrana-telefona	telefon ekraniga oʻz videomni qanday qoʻyaman; ekranni kadrda qanday kuzatib qoʻyaman; телефон экрани ўрнига бошқа расмни қандай қўяман; экран ҳаракат пайтида нега сурилиб кетяпти
+ae-udalenie-obekta-content-aware-fill	videodan keraksiz narsani qanday oʻchiraman; kadrdagi simni qanday yoʻqotaman; видеодан ортиқча нарсани қандай ўчираман; логотипни кадрдан қандай йўқотаман
+ae-shum-i-rezkost	videodagi shovqinni qanday kamaytiraman; tungi kadr donador chiqyapti nima qilsam; видеодаги шовқинни қандай камайтираман; кадр хира чиқяпти ўткирликни қандай ошираман
+ae-uskorenie-previu-i-rendera	After Effects nega qotyapti; renderni qanday tezlashtiraman; After Effects нега қотиб қоляпти; рендер соатлаб кетяпти нима қилсам
+montazh-ritm-i-temp	montaj ritmi sust chiqyapti nima qilsam; video zerikarli boʻlmasligi uchun qancha kesaman; монтаж суст ва зерикарли чиқяпти; кадрларнинг узунлигини қанча қилиш керак
+montazh-obzora-telefona-struktura	telefon obzorini qanday tartibda montaj qilaman; obzorda nimadan boshlayman; телефон обзорини қандай тартибда йиғаман; обзор охирини қандай якунлайман
+b-roll-i-perebivki	gapirayotgan odam ustiga qanday kadr qoʻyaman; b-roll ni qayerga va qancha qoʻyaman; гапираётган одам устига қандай кадр қўяман; кесилган жойни қандай ёпаман
+montazh-pod-muzyku	videoni musiqa ritmiga qanday moslayman; kadrlar urishga toʻgʻri kelmayapti nima qilsam; видеони мусиқа битига қандай мослайман; кадрлар ритмга нега тушмаяпти
+uderzhanie-pervye-30-sekund	videoning boshini qanday qiziq qilaman; birinchi sekundlarda tomoshabin nega ketyapti; видеонинг бошини қандай қизиқарли қиламан; ролик бошида томошабинни қандай ушлаб қоламан
+perehody-bez-shablonnosti	kadrlar orasidagi oʻtishni qanday chiroyli qilaman; tayyor effektlarsiz qanday ulayman; кадрлар орасидаги ўтишни қандай чиройли қиламан; тайёр эффектларсиз кадрларни қандай улайман
+arhivnye-kadry-i-fotografii-kens-berns	eski surat ustida zoom effektini qanday qilaman; arxiv xronikani videoda qanday koʻrsataman; эски суратни қандай жонлантираман; тарихий хроникани видеога қандай қўшаман
+struktura-istoricheskogo-rolika	tarixiy video senariysini qanday tuzaman; tarix haqidagi rolikni qaysi tartibda yigʻaman; тарихий видео сценарийсини қандай тузаман; тарих ҳақидаги роликни қандай бошлайман ва тугатаман
+montazh-shorts-i-reels	shorts ni qanday tez montaj qilaman; reels uchun qisqa video qanday boʻladi; шортсни қандай тез монтаж қиламан; қисқа вертикал видеода субтитрни қаерга қўяман
+proekt-papki-bekap-arhiv	proekt fayllarini qanday saqlayman; bekapni qayerga va qanday qilaman; проект папкаларини қандай тартибга келтираман; тайёр лойиҳани архивга қандай сақлайман
+proksi-dlya-4k-na-slabom-make	kuchsiz Makda 4K montaj qanday qilinadi; timeline nega sekin ishlayapti; кучсиз Макда 4K монтажни қандай қиламан; таймлайн нега секин ишлаяпти
+proverka-rolika-pered-publikaciej	yuklashdan oldin videoni nimalarga tekshiraman; rolikni chiqarishdan oldin chek-list bormi; юклашдан олдин видеони нималарга текшираман; ролик чиқаришдан олдин қандай хатолар бор
+дерево-узлов-баланс-контраст-вторичка-look	rang uchun nodlar daraxtini qanday tuzaman; greydni qaysi tartibda quraman; ранг учун нодалар дарахтини қандай тузаман; грейдда нодаларни қайси тартибда қўяман
+серийные-параллельные-и-слойные-узлы	serial va parallel nod nima farqi bor; layer nodni qachon ishlataman; serial ва параллел нода нима фарқи бор; қатлам нодасини қачон ишлатаман
+чтение-scopes-waveform-parade-vectorscope	scopes orqali ekspozitsiyani qanday toʻgʻrilayman; waveform va parade ni qanday oʻqiyman; waveform ва parade ни қандай ўқийман; приборларга қараб оқ балансни қандай тўғрилайман
+lift-gamma-gain-против-offset	lift gamma gain nima va qanday ishlaydi; offset bilan gain farqi nima; lift gamma gain нима ва қандай ишлайди; офсет билан гейн фарқи нимада
+log-wheels-тени-середина-света	log wheels bilan soyalarni qanday boʻyayman; faqat yorugʻ joylarni qanday tuzataman; лог гилдираклар билан соялар рангини қандай ўзгартираман; фақат ёруғ жойларни қандай тузатаман
+кривые-custom-hue-vs-sat-lum-vs-sat	faqat bitta rangni egri chiziq bilan qanday oʻzgartiraman; hue vs sat qanday ishlaydi; фақат битта рангни эгри чизиқ билан қандай ўзгартираман; осмонни қоронғилаштиришни қандай қиламан
+квалификатор-и-power-windows-с-трекингом	kadrning bir qismini qanday ajratib tuzataman; power window kuzatib bormayapti nima qilsam; кадрнинг бир қисмини қандай ажратиб тузатаман; маска ҳаракат пайтида нега сурилиб кетяпти
+кожа-и-skin-tone-line-на-vectorscope	skin tone line nima va qanday qoʻllayman; yuz rangi tabiiy koʻrinishi uchun nima qilaman; тери ранги чизиғини векторскопда қандай топаман; юз ранги нега ғалати чиқяпти
+согласование-кадров-shot-match-вручную	ikki kadr rangini qanday bir xil qilaman; telefon va kamera kadrlari rangi har xil nima qilsam; икки кадр рангини қандай бир хил қиламан; қўшни клиплар ранги нега фарқ қиляпти
+цветовое-управление-color-managed	Resolve da color managed rejimni qanday yoqaman; turli kameralarni bitta rang fazosiga qanday keltiraman; Resolve да ранг бошқарувини қандай ёқаман; турли камералар рангини қандай бирлаштираман
+lut-когда-и-куда-ставить	LUT ni qaysi nodga qoʻyaman; LUT rangni buzib yuboryapti nima qilsam; LUT ни қайси нодага қўйиш керак; LUT нега ёруғ жойларни ёқиб юборяпти
+свой-look-и-экспорт-lut	oʻz lookimni LUT qilib qanday saqlayman; kanalim uchun bir xil rang uslubi qanday qilinadi; ўз лукимни LUT қилиб қандай сақлайман; канал учун ягона ранг услубини қандай қиламан
+film-look-halation-grain-glow	videoga plyonka effektini qanday beraman; donador va yorugʻ nur effekti qanday qilinadi; видеога плёнка кўринишини қандай бераман; ёруғликка нур ва дона эффектини қандай қўшаман
+teal-and-orange-со-вкусом	teal and orange rangini qanday qilaman; yuzlar apelsin boʻlib ketyapti nega; кинодаги яшил-зарғалдоқ рангни қандай қиламан; юзлар нега зарғалдоқ бўлиб кетяпти
+день-в-ночь	kunduzgi kadrni qanday tunga aylantiraman; tungi effektni Resolve da qanday qilaman; кундузги кадрни қандай кечага айлантираман; ойдин кеча кўринишини қандай қиламан
+спасение-пересвета-и-недосвета	kuygan yorugʻ kadrni qanday qutqaraman; qorongʻi chiqqan kadrni qanday yoritaman; ёниб кетган кадрни қандай тузатаман; ёруғлиги етмаган кадрни қандай ёритаман
+шумоподавление-бесплатные-обходы	Studio sotib olmay shovqinni qanday kamaytiraman; qorongʻi joylarda shovqin nega koʻp; Studio сотиб олмай шовқинни қандай камайтираман; соядаги шовқинни қандай йўқотаман
+группы-клипов-pre-clip-post-clip	butun sahnaga bitta greyd qanday qoʻyiladi; pre-clip bilan post-clip farqi nima; бутун саҳнага битта ранг қандай қўйилади; клиплар гуруҳини қандай тузаман
+stills-и-копирование-грейда	greydni boshqa klipga qanday koʻchiraman; still va power grade nima; грейдни бошқа клипга қандай кўчираман; ранг услубини лойиҳалар орасида қандай сақлайман
+hdr-обзорно-для-блогера	HDR nima va qachon kerak boʻladi; iPhone HDR videosi nega oqarib chiqyapti; HDR нима ва қачон керак бўлади; HDR видеони YouTube га қандай чиқараман
+fusion-основы-узлов	Fusion da nodlar qanday ishlaydi; merge nodni qanday ishlataman; Fusion да нодалар қандай ишлайди; Merge нодасини қандай ишлатаман
+fusion-титры-и-lower-third	Fusion da ism plashkasini qanday animatsiya qilaman; lower third qanday yasaladi; Fusion да исм плашкасини қандай анимация қиламан; интервьюга ном ёзувини қандай қўяман
+поиск-youtube-название-описание	YouTube qidiruvida videoni qanday chiqaraman; video nomini qanday yozsam qidiruvda chiqadi; YouTube қидирувида роликни қандай чиқараман; видео номини қандай ёзсам қидирувда чиқади
+описание-ролика-шаблон	video tavsifini qanday yozaman; tavsifga nimalarni qoʻshaman; видео тавсифини қандай ёзаман; тавсифда ҳаволаларни қаерга қўяман
+теги-и-хэштеги	teglar va xeshteglarni qanday yozaman; nechta xeshteg qoʻysam boʻladi; теглар ва хэштегларни қандай ёзаман; нечта хэштег қўйсам бўлади
+главы-таймкоды	videoga boblarni qanday qoʻshaman; taymkod yozganda nega boblar chiqmayapti; видеога бобларни қандай қўшаман; таймкод ёзганимда бўлимлар нега чиқмаяпти
+субтитры-и-расшифровка	YouTube ga subtitrni qanday yuklayman; avtomatik subtitrdagi xatolarni qanday tuzataman; YouTube га субтитрни қандай юклайман; автоматик субтитрдаги хатоларни қандай тузатаман
+конечные-заставки-и-подсказки	oxirgi ekran va kartochkalarni qanday qoʻyaman; keyingi videoga havolani qanday chiqaraman; охирги экран ва карточкаларни қандай қўяман; кейинги видеога ҳаволани қандай чиқараман
+плейлисты-и-серии	pleylistni qanday yasayman; video seriyasini qanday tartibga solaman; плейлистни қандай ясайман; видеолар туркумини қандай тартибга соламан
+закреплённый-комментарий	kommentariyani qanday qadab qoʻyaman; birinchi izohga nima yozaman; шарҳни тепага қандай қадаб қўяман; биринчи шарҳга нима ёзаман
+расписание-публикаций	videoni qaysi vaqtda chiqarsam yaxshi; haftada necha marta video joylayman; видеони қайси вақтда чиқарсам яхши; ролик чиқариш жадвалини қандай тузаман
+анализ-удержания	tomoshabin videoning qayerida ketyapti; retention grafigini qanday oʻqiyman; томошабин видеонинг қаерида кетяпти; ушлаб қолиш графигини қандай ўқийман
+анализ-ctr-и-показов	CTR nega past chiqyapti; koʻrsatuvlar koʻp lekin bosishmayapti nima qilsam; CTR нега паст чиқяпти; кўрсатувлар кўп-у, босишмаяпти нима қилсам
+источники-трафика	tomoshabinlar qayerdan kelyapti; traffik manbalarini qanday tahlil qilaman; томошабинлар қаердан келяпти; трафик манбаларини қандай таҳлил қиламан
+вкладка-исследования	YouTube da odamlar nima qidirayotganini qanday bilaman; video uchun mavzuni qayerdan topaman; YouTube да одамлар нима қидираётганини қандай биламан; видео учун мавзуни қаердан топаман
+анализ-конкурентов-телефоны	telefon kanallari raqiblarini qanday tahlil qilaman; boshqa kanallarda nima yaxshi ketyapti; телефон каналлари рақибларини қандай таҳлил қиламан; бошқа каналларда нима яхши кетяпти
+контент-план-на-месяц	bir oyga kontent rejani qanday tuzaman; keyingi oyda qaysi videolarni olaman; бир ойга контент режани қандай тузаман; кейинги ойда қайси видеоларни оламан
+запуск-ролика-первые-24-часа	video chiqqandan keyin birinchi kunda nima qilaman; yangi videoni qanday targʻib qilaman; видео чиққандан кейин биринчи куни нима қиламан; янги роликни қандай тарғиб қиламан
+работа-с-комментариями-youtube	izohlarga qanday javob beraman; spam izohlarni qanday oʻchiraman; шарҳларга қандай жавоб бераман; спам ва ҳақорат шарҳларни қандай яшираман
+сообщество-посты-опросы-youtube	jamiyat boʻlimida soʻrovnoma qanday yasayman; obunachilarga post qanday yozaman; жамоа бўлимида сўровнома қандай ясайман; обуначиларга пост қандай ёзаман
+shorts-формат-и-зацикливание	shorts qancha davom etishi kerak; shorts ni oxirigacha koʻrishi uchun nima qilaman; шортс қанча давом этиши керак; шортсни охиригача қарашлари учун нима қиламан
+shorts-связь-с-длинными-роликами	shorts orqali uzun videoga qanday olib kelaman; uzun videodan shorts ni qanday kesaman; шортс орқали узун видеога қандай олиб келаман; узун видеодан шортсни қандай қирқаман
+прямой-эфир-и-премьера	jonli efirni qanday oʻtkazaman; premyera qoʻyish uchun nima qilaman; жонли эфирни қандай ўтказаман; премьера қўйиш учун нима қилишим керак
+перевод-названий-описаний-дорожки	kanalni oʻzbekcha va ruscha qanday yuritaman; video nomini boshqa tilga qanday tarjima qilaman; канални ўзбекча ва русча қандай юритаман; видео номини бошқа тилга қандай таржима қиламан
+оформление-канала-трейлер-разделы	kanal dizaynini qanday qilaman; kanal treyleri va bannerini qanday yasayman; канал дизайнини қандай қиламан; канал трейлери ва баннерини қандай ясайман
+авторские-права-и-content-id	musiqa uchun mualliflik huquqi daʼvosi kelsa nima qilaman; videoga qaysi musiqani qoʻysam boʻladi; мусиқа учун муаллифлик ҳуқуқи даъвоси келса нима қиламан; видеога қайси мусиқани қўйсам бўлади
+страйки-и-апелляция	kanalga strayk kelsa nima qilaman; apellyatsiya qanday beriladi; каналга страйк келса нима қиламан; апелляцияни қандай бераман
+монетизация-партнёрская-программа	monetizatsiyani qanday yoqaman; pul ishlash uchun nechta obunachi kerak; монетизацияни қандай ёқаман; пул ишлаш учун нечта обуначи керак
+реклама-и-интеграции-маркировка	reklama integratsiyasini qanday belgilayman; homiy videosiga reklama deb yozish kerakmi; реклама интеграциясини қандай белгилайман; ҳомий видеосига реклама деб ёзиш керакми
+а-б-тест-обложек-youtube	muqova testini Studio da qanday oʻtkazaman; qaysi muqova yaxshi ekanini qanday bilaman; муқова синовини Studio да қандай ўтказаман; қайси муқова яхши эканини қандай биламан
+обновление-старых-роликов	eski videolarni qanday yangilayman; koʻrilishi kam videoga nima qilsam; эски видеоларни қандай янгилайман; кўрилиши кам видеога нима қилсам
+аудит-канала-раз-в-месяц	kanalni oyda bir marta qanday tekshiraman; oy yakunida statistikani qanday tahlil qilaman; канални ойда бир марта қандай текшираман; ой охирида статистикани қандай таҳлил қиламан
+просмотры-упали-что-делать	koʻrishlar nega tushib ketdi; kanal koʻrishlari kamaysa nima qilaman; кўришлар нега тушиб кетди; канал кўрилиши камайса нима қиламан
+ежедневная-рутина-автора-20-минут	kanal uchun har kuni nima qilishim kerak; kunlik 20 daqiqalik tartib qanday boʻladi; канал учун ҳар куни нима қилишим керак; кунлик 20 дақиқалик тартиб қандай бўлади
+позиционирование-и-обещание-зрителю	kanalim nima haqida ekanini qanday tushuntiraman; tomoshabin nega obuna boʻlsin; каналим нима ҳақида эканини қандай тушунтираман; томошабин нега обуна бўлсин
+техника-и-история-на-одном-канале	texnika va tarixni bitta kanalda qilsam boʻladimi; ikkinchi kanal ochishim kerakmi; техника ва тарихни битта каналда қилсам бўладими; иккинчи канал очишим керакми
+портрет-зрителя-по-данным-studio	mening tomoshabinim kim ekanini qanday bilaman; tomoshabinlar yoshi va davlati qayerda koʻrinadi; менинг томошабиним ким эканини қандай биламан; томошабинлар ёши ва мамлакати қаерда кўринади
+контент-столпы-и-форматы-сериалы	kanal uchun asosiy mavzularni qanday tanlayman; video seriyasi formatini qanday oʻylab topaman; канал учун асосий мавзуларни қандай танлайман; видео туркуми форматини қандай ўйлаб топаман
+банк-идей-и-оценка-идеи	video gʻoyalarini qanday baholayman; qaysi mavzudan boshlashni qanday hal qilaman; видео ғояларини қандай баҳолайман; қайси мавзудан бошлашни қандай ҳал қиламан
+исследование-спроса-подсказки-trends	mavzuga talab bor-yoʻqligini qanday tekshiraman; Google Trends da Oʻzbekiston boʻyicha qanday qidiraman; мавзуга талаб бор-йўқлигини қандай текшираман; одамлар нима қидираётганини бепул қандай биламан
+разбор-роликов-конкурента-outlier	raqib kanalning eng yaxshi videolarini qanday topaman; nega ularning videosi koʻp koʻrilgan; рақиб каналнинг энг зўр видеоларини қандай топаман; нега уларнинг видеоси кўп кўрилган
+упаковка-до-сценария	avval nom va muqovani oʻylab keyin senariy yozsam boʻladimi; video gʻoyasini qanday qadoqlayman; аввал ном ва муқовани ўйлаб кейин сценарий ёзсам бўладими; видео ғоясини қандай ўраб тақдим қиламан
+формулы-заголовка-без-обмана	video uchun nomni qanday topaman; aldamasdan qiziqarli nom qanday yoziladi; видео учун номни қандай топаман; алдамасдан қизиқарли сарлавҳа қандай ёзилади
+удержание-типовые-формы-графика	retention grafigi nega mana bunday koʻrinyapti; grafikdagi chuqurlik nimani bildiradi; ушлаб қолиш графиги нега мана бундай кўриняпти; графикдаги чуқурлик нимани билдиради
+провал-на-первых-30-секундах	odamlar birinchi 30 soniyada nega ketyapti; video boshi zerikarli chiqyapti nima qilsam; одамлар биринчи 30 сонияда нега кетяпти; видео боши зерикарли чиқяпти нима қилсам
+ctr-в-контексте-источника	CTR yaxshimi yoki yoʻqmi qanday bilaman; qidiruv va tavsiyadagi CTR nega har xil; CTR яхшими ёки йўқми қандай биламан; қидирув ва тавсиядаги CTR нега ҳар хил
+рекомендуемые-главная-поиск-разница	tavsiyalar, bosh sahifa va qidiruv farqi nima; qaysi manba uchun qanday video qilaman; тавсиялар, бош саҳифа ва қидирув фарқи нима; қайси манба учун қандай видео қиламан
+возвращающиеся-и-новые-зрители	yangi va doimiy tomoshabinlar nisbatini qanday koʻraman; kimlar uchun video olay; янги ва доимий томошабинлар нисбатини қандай кўраман; кимлар учун видео олай
+время-просмотра-и-средняя-длительность	oʻrtacha koʻrish vaqti nimani anglatadi; video qancha uzun boʻlsa yaxshi; ўртача кўриш вақти нимани англатади; видео қанча узун бўлса яхши
+первые-48-часов-что-делать-и-не-делать	video chiqqandan keyingi 48 soatda nima qilaman; birinchi kunlarda nimalarni qilmaslik kerak; видео чиққандан кейинги 48 соатда нима қиламан; биринчи кунларда нималарни қилмаслик керак
+разбор-провального-ролика	video yomon ketdi sababini qanday topaman; nega bu video kam koʻrildi; видео ёмон кетди сабабини қандай топаман; нега бу видео кам кўрилди
+разбор-успешного-и-повтор-формулы	video ommabop boʻldi buni qanday takrorlayman; nega bu video yaxshi ketdi; видео оммабоп бўлди буни қандай такрорлайман; нега бу видео яхши кетди
+сравнение-ролика-с-обычным-по-каналу	yangi video yaxshi chiqdimi qanday solishtiraman; kanalimning oʻrtacha koʻrsatkichini qanday bilaman; янги видео яхши чиқдими қандай солиштираман; каналимнинг ўртача кўрсаткичини қандай биламан
+цели-на-квартал-и-метрики	kanal uchun uch oylik maqsadni qanday qoʻyaman; qaysi koʻrsatkichlarni kuzataman; канал учун уч ойлик мақсадни қандай қўяман; қайси кўрсаткичларни кузатаман
+типовые-ошибки-растущего-канала	kanalim nega oʻsmayapti; blogerlar koʻp qiladigan xatolar qaysilar; каналим нега ўсмаяпти; блогерлар кўп қиладиган хатолар қайсилар
+результат-теста-обложек-как-читать	muqova testi natijasini qanday oʻqiyman; test gʻolibini qanday tanlayman; муқова синови натижасини қандай ўқийман; синов ғолибини қандай танлайман

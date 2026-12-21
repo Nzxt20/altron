@@ -118,8 +118,11 @@ def _count_today() -> dict:
             _today["day"], _today["n"] = day, defaultdict(int)
             try:
                 for line in USAGE.read_text(encoding="utf-8").splitlines()[-20000:]:
-                    r = json.loads(line)
-                    if r.get("day") == day:
+                    try:   # 21.12 hunt-f HF16: одна битая строка (обрыв записи) обнуляла счёт дня → лимиты не держались
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(r, dict) and r.get("day") == day:
                         _today["n"][r.get("prov", "free")] += 1
                         if r.get("bg"):
                             _today["n"]["background_total"] += 1
@@ -173,8 +176,11 @@ def stats(day: str | None = None) -> dict:
     agg: dict = defaultdict(lambda: {"n": 0, "fail": 0, "ms": [], "in": 0, "out": 0})
     try:
         for line in USAGE.read_text(encoding="utf-8").splitlines()[-50000:]:
-            r = json.loads(line)
-            if r.get("day") != day:
+            try:   # 21.12 hunt-f HF16: битая строка обрывала подсчёт — «расход моделей» занижал числа
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(r, dict) or r.get("day") != day:
                 continue
             a = agg[r.get("model", "?")]
             a["n"] += 1
@@ -271,7 +277,8 @@ def command(text: str, state: dict | None = None) -> str | None:
                 "Болтовня — лёгкая модель, код — coder, анализ — сильная, без сети — локальная qwen3.")
     m = re.match(r"^(лимит|бюджет) (\w+) (\d+)", t)
     if m:
-        prov = next((v for k, v in PROVS.items() if m.group(2).startswith(k)), None)
+        w = m.group(2)   # 21.12 hunt-f HF18: «лимит фонда 1000» менял лимит фоновых запросов («фонда».startswith(«фон»))
+        prov = next((v for k, v in PROVS.items() if w.startswith(k) and (k != "фон" or w in ("фон", "фона", "фоновый", "фоновые"))), None)
         if prov:
             return set_limit(prov, int(m.group(3)))
     m = re.match(r"^какая модель (для|под) (.+)$", t)

@@ -85,7 +85,7 @@ body.code .empty h1::after{content:" · Код";color:#ff6a5e}
 .citem .bd{font:600 9.5px var(--mono);color:#ff8a80;border:1px solid rgba(255,70,60,.3);border-radius:5px;padding:0 4px;flex:none}
 .citem .pin{color:#ff6a5e;font-size:11px;flex:none}
 .citem .dots{width:22px;height:22px;flex:none;border-radius:6px;display:grid;place-items:center;color:#8b8b91;opacity:0;font-size:15px;line-height:1}
-.citem:hover .dots,.citem.on .dots,.citem .dots.open{opacity:1}
+.citem:hover .dots,.citem.on .dots,.citem .dots.open,.citem:focus-within .dots{opacity:1}
 .citem .dots:hover{background:rgba(255,255,255,.08);color:#fff}
 .citem input{flex:1;min-width:0;height:24px!important;font-size:13px!important;padding:0 6px!important;border-radius:6px!important;border:1px solid rgba(255,90,80,.5)!important;background:rgba(0,0,0,.5)!important}
 .kids{margin-left:15px;padding-left:7px;border-left:1px dashed rgba(255,90,80,.22)}

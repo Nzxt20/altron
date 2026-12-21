@@ -53,6 +53,19 @@ def label(el) -> str:
 
 
 def front() -> tuple[int, str]:
+    """21.12 pilot: NSWorkspace в фоновом потоке сервера «залипает» на старом приложении (нет цикла событий) —
+    берём владельца верхнего обычного окна из Quartz (всегда свежо), NSWorkspace — запасной путь."""
+    try:
+        import Quartz
+        from AppKit import NSRunningApplication
+        for w in Quartz.CGWindowListCopyWindowInfo(
+                Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements, 0) or []:
+            if w.get("kCGWindowLayer") == 0 and float(w.get("kCGWindowAlpha", 1)) > 0.05:
+                pid = int(w.get("kCGWindowOwnerPID"))
+                a = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+                return pid, str((a.localizedName() if a else None) or w.get("kCGWindowOwnerName") or "")
+    except Exception:  # noqa: BLE001
+        pass
     from AppKit import NSWorkspace
     a = NSWorkspace.sharedWorkspace().frontmostApplication()
     return int(a.processIdentifier()), str(a.localizedName() or "")
@@ -103,10 +116,48 @@ def snapshot(pid: int | None = None) -> tuple:
         if w is None:
             return (pid, "", "", 0)
         focused = _get(_app_el(pid), "AXFocusedUIElement")
-        count = sum(1 for _ in walk(w, limit=400, depth=8))
-        return (pid, str(_get(w, "AXTitle") or ""), label(focused) if focused is not None else "", count)
+        import hashlib
+        h, count = hashlib.md5(), 0
+        for el, role, lab in walk(w, limit=400, depth=8):   # 21.12 pilot: и текст окна — табло «2+2» тоже изменение
+            count += 1
+            if role in TEXTY:
+                v = _get(el, "AXValue")
+                h.update(f"{lab}|{v if isinstance(v, (str, int, float)) else ''}".encode("utf-8", "ignore"))
+        return (pid, str(_get(w, "AXTitle") or ""), label(focused) if focused is not None else "", count,
+                h.hexdigest()[:12])
     except Exception:  # noqa: BLE001
-        return (pid, "", "", -1)
+        return (pid, "", "", -1, "")
+
+
+TEXTY = ("AXStaticText", "AXTextField", "AXTextArea", "AXScrollArea", "AXSearchField", "AXComboBox", "AXHeading",
+         "AXValueIndicator", "AXCell")
+
+
+def window_text(pid: int | None = None, limit: int = 700) -> str:
+    """21.12 pilot: видимый текст окна (табло, заголовки, поля) — чтобы мозг видел результат, а не только кнопки."""
+    try:
+        if pid is None:
+            pid, _ = front()
+        w = window(pid)
+        if w is None:
+            return ""
+        out, seen, n = [], set(), 0
+        for el, role, lab in walk(w, limit=1500, depth=30):
+            if role not in TEXTY:
+                continue
+            v = _get(el, "AXValue")
+            t = " ".join(str(v if isinstance(v, (str, int, float)) and str(v).strip() else lab or "").split())
+            t = re.sub(r"^\w+View;value:", "", t)
+            if not t or t in seen or len(t) < 1:
+                continue
+            seen.add(t)
+            out.append(t[:120])
+            n += len(t) + 3
+            if n > limit:
+                break
+        return " | ".join(out)[:limit]
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def score(want: str, have: str, role: str) -> float:

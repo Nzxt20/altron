@@ -159,15 +159,21 @@ def clear_pin() -> str:
     return "PIN убран."
 
 
+STRICT_YES = re.compile(r"^(да|ага|ок|окей|давай|конечно|подтверждаю|ha|xa|xop|yes|ok)\b[\s,.!]*([\w'-]+[\s,.!]*){0,3}$",
+                        re.I)
+NOT_YES = re.compile(r"\bне\b|\bнет\b|позже|потом|подожд|стоп|\bnot?\b|\bemas\b|\byo'?q\b|keyin", re.I)
+
+
 def pin_set() -> bool:
     return bool(_state().get("pin_hash"))
 
 
 def pin_ok(text: str) -> bool:
-    """True, если PIN не задан или в ответе есть верный PIN (цифры/слова-цифры)."""
+    """PIN задан — в ответе должен быть верный PIN (цифры/слова-цифры). Не задан — только строгое «да» (#260)."""
     d = _state()
     if not d.get("pin_hash"):
-        return True
+        t = str(text or "").strip().lower()
+        return bool(STRICT_YES.match(t)) and not NOT_YES.search(t)
     words = {"ноль": "0", "один": "1", "два": "2", "три": "3", "четыре": "4", "пять": "5", "шесть": "6",
              "семь": "7", "восемь": "8", "девять": "9"}
     digits = "".join(words.get(w, w) for w in re.findall(r"\d+|[а-яё]+", text.lower()) if w in words or w.isdigit())
@@ -181,42 +187,117 @@ def pin_ok(text: str) -> bool:
 # =====================================================================
 # Журнал аудита с хеш-цепочкой (OpenJarvis security/audit.py)
 # =====================================================================
-def audit(event: str, **data) -> None:
-    with _lock:
+# #294 (аудит 21.12): подпись HMAC с секретным ключом — без ключа хвост журнала не пересчитать.
+# Ключ — файл 600 на системном диске (вне тома Altron, где права не действуют, #268). Связку ключей не берём:
+# журнал пишут ~10 фоновых процессов, у части из них Связка может быть недоступна → разные ключи → ложная тревога.
+AUDIT_KEY_FILE = Path.home() / "Library" / "Application Support" / "Altron" / "audit.key"
+if TEST:
+    AUDIT_KEY_FILE = _T / "audit.key"
+_AKEY: dict = {}
+
+
+def _audit_key() -> bytes:
+    """Вызывать под блокировкой журнала: создание ключа не гоняется между процессами."""
+    if _AKEY.get("p") == str(AUDIT_KEY_FILE):
+        return _AKEY["k"]
+    try:
+        k = AUDIT_KEY_FILE.read_text().strip()
+    except OSError:
+        k = ""
+    if len(k) < 32:
+        k = secrets.token_hex(32)
+        AUDIT_KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(AUDIT_KEY_FILE), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(k)
+    _AKEY.update(p=str(AUDIT_KEY_FILE), k=k.encode())
+    return _AKEY["k"]
+
+
+def _sign(prev: str, rec: dict) -> str:
+    import hmac
+    return hmac.new(_audit_key(), (prev + json.dumps(rec, ensure_ascii=False, sort_keys=True)).encode(),
+                    hashlib.sha256).hexdigest()[:32]
+
+
+def _audit_lock():
+    import fcntl  # 21.12 r3-bugs: сервер и слух писали одну строку дважды (533 = 532) → вечная ложная тревога
+
+    class _L:
+        def __enter__(self):
+            AUDIT_LOG.parent.mkdir(parents=True, exist_ok=True)
+            self.f = AUDIT_LOG.with_suffix(".lock").open("a")
+            fcntl.flock(self.f.fileno(), fcntl.LOCK_EX)
+
+        def __exit__(self, *a):
+            self.f.close()
+    return _L()
+
+
+def _migrate_legacy() -> None:
+    """Старая цепочка (sha256 без ключа) → в сторону (не удаляется), новая — с подписью."""
+    try:
+        with AUDIT_LOG.open("rb") as f:
+            head = f.readline()
+    except OSError:
+        return
+    if head and b'"k": 1' not in head:
+        AUDIT_LOG.rename(AUDIT_LOG.with_name(f"audit-chain-legacy-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"))
+
+
+def audit(event: str, _reset: bool = False, **data) -> None:
+    with _lock, _audit_lock():
+        _migrate_legacy()
         prev = "0" * 16
-        try:
-            with AUDIT_LOG.open("rb") as f:
-                f.seek(max(0, AUDIT_LOG.stat().st_size - 4096))
-                last = f.read().splitlines()[-1]
-                prev = json.loads(last)["h"]
-        except (OSError, ValueError, IndexError, KeyError):
-            pass
-        rec = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "e": event,
+        if not _reset:
+            try:
+                with AUDIT_LOG.open("rb") as f:
+                    f.seek(max(0, AUDIT_LOG.stat().st_size - 4096))
+                    last = f.read().splitlines()[-1]
+                    prev = json.loads(last)["h"]
+            except (OSError, ValueError, IndexError, KeyError):
+                pass
+        rec = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "e": event, "k": 1,
                "d": S.redact(json.dumps(data, ensure_ascii=False, default=str))[:800] if data else "", "p": prev}
-        rec["h"] = hashlib.sha256((prev + json.dumps(rec, ensure_ascii=False, sort_keys=True)).encode()).hexdigest()[:16]
-        AUDIT_LOG.parent.mkdir(parents=True, exist_ok=True)
+        rec["h"] = _sign(prev, rec)
         with AUDIT_LOG.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
+def audit_reset(reason: str) -> None:
+    """#265: после найденной порчи — новая цепочка с пометкой (подписана ключом, подделать нельзя),
+    чтобы тревога не звучала при каждом запуске. Старые строки остаются в файле."""
+    audit("chain_reset", _reset=True, reason=str(reason)[:200])
+
+
 def audit_verify() -> tuple[bool, int]:
-    """(цепочка цела, номер первой испорченной строки или число строк)."""
-    prev, n = "0" * 16, 0
+    """(цепочка цела, номер первой испорченной строки или число строк). Проверка — от последней chain_reset."""
     try:
         lines = AUDIT_LOG.read_text(encoding="utf-8").splitlines()
     except OSError:
         return True, 0
-    for n, line in enumerate(lines, 1):
+    start = 0
+    for i in range(len(lines) - 1, -1, -1):
+        if '"e": "chain_reset"' in lines[i]:
+            start = i
+            break
+    prev, last, n = "0" * 16, None, start
+    for n, line in enumerate(lines[start:], start + 1):
+        if line == last:  # точный дубль прошлой строки (гонка двух процессов) — скрыть ничего не может
+            continue
         try:
             rec = json.loads(line)
             h = rec.pop("h")
-            if rec["p"] != prev or hashlib.sha256((prev + json.dumps(rec, ensure_ascii=False, sort_keys=True)).encode()
-                                                  ).hexdigest()[:16] != h:
+            if rec.get("k") is None:   # 21.12 r3-honest: строка процесса со старым кодом (до перезапуска) — старая подпись sha256
+                ok = hashlib.sha256((prev + json.dumps(rec, ensure_ascii=False, sort_keys=True)).encode()).hexdigest()[:16] == h
+            else:
+                ok = rec.get("k") == 1 and _sign(prev, rec) == h
+            if rec["p"] != prev or not ok:
                 return False, n
-            prev = h
-        except (ValueError, KeyError):
+            prev, last = h, line
+        except (ValueError, KeyError, TypeError):
             return False, n
-    return True, n
+    return True, len(lines)
 
 
 # =====================================================================
@@ -504,11 +585,62 @@ def extension_ids() -> set[str]:
     return ids
 
 
-def origin_ok(origin: str | None, host: str | None = None) -> bool:
-    """Запрос к локальному серверу Альтрона: чужие сайты (CSRF), чужие расширения и DNS-rebinding не проходят."""
+# #259 (аудит 21.12): ключ локального доступа к серверу Альтрона (файл 600 на системном диске).
+# Свои демоны шлют его в заголовке X-Altron-Local; сервер начнёт требовать его у запросов без Origin (см. handover).
+LOCAL_TOKEN_FILE = Path.home() / "Library" / "Application Support" / "Altron" / "local.token"
+if TEST:
+    LOCAL_TOKEN_FILE = _T / "local.token"
+LOCAL_HEADER = "x-altron-local"
+
+
+def local_token() -> str:
+    try:
+        t = LOCAL_TOKEN_FILE.read_text().strip()
+    except OSError:
+        t = ""
+    if len(t) >= 32:
+        return t
+    LOCAL_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(str(LOCAL_TOKEN_FILE), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        time.sleep(0.1)
+        t = LOCAL_TOKEN_FILE.read_text().strip()
+        if len(t) >= 32:   # другой процесс как раз создал ключ
+            return t
+        # 21.12 HG10: файл ключа пустой/битый — раньше ключ навсегда «пустой» (все свои → 401, каждый запрос ждал 0,1 с)
+        tmp = LOCAL_TOKEN_FILE.with_name(f".local.token.{os.getpid()}")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(secrets.token_urlsafe(32))
+        os.replace(tmp, LOCAL_TOKEN_FILE)
+        return LOCAL_TOKEN_FILE.read_text().strip()   # при гонке — чей ключ лёг последним, тот и общий
+    t = secrets.token_urlsafe(32)
+    with os.fdopen(fd, "w") as f:
+        f.write(t)
+    return t
+
+
+def local_token_ok(tok: str | None) -> bool:
+    import hmac
+    return bool(tok) and hmac.compare_digest(str(tok).strip().encode(), local_token().encode())
+
+
+def local_headers() -> dict:
+    try:
+        return {LOCAL_HEADER: local_token()}
+    except OSError:
+        return {}
+
+
+def origin_ok(origin: str | None, host: str | None = None, fetch_site: str | None = None) -> bool:
+    """Запрос к локальному серверу Альтрона: чужие сайты (CSRF), чужие расширения и DNS-rebinding не проходят.
+    fetch_site — заголовок Sec-Fetch-Site: браузер шлёт его и на простые GET (картинка, переход по ссылке) (#281)."""
     if host and not LOCAL_HOST.match(host.strip()):
         return False
     if not origin:
+        if str(fetch_site or "").lower() in ("cross-site", "same-site"):
+            return False      # #281: GET с чужой страницы (в т.ч. с другого порта localhost) без Origin
         return True           # curl, свои скрипты, Альтрон сам себе (браузер Origin на POST шлёт всегда)
     o = origin.strip()
     m = EXT_ORIGIN.match(o)

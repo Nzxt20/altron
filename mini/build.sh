@@ -17,8 +17,11 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Альтрон слушает ваш голос в мини-чате, когда вы нажимаете кнопку голоса.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PLIST
-codesign --force -s - "$APP" >/dev/null 2>&1 || true
+VER="$(cat "$(cd "$(dirname "$0")/.." && pwd)"/VERSION 2>/dev/null || echo 1.0)"; /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VER" -c "Add :CFBundleVersion string $VER" "$APP/Contents/Info.plist" 2>/dev/null || true
+# V3: постоянное правило подписи (по идентификатору, а не по хешу) — macOS помнит разрешение на диск между сборками
+codesign --force -s - -r='designated => identifier "uz.My Shop.altron.mini"' "$APP" >/dev/null 2>&1 || codesign --force -s - "$APP" >/dev/null 2>&1 || true
 du -sh "$APP"

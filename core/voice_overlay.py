@@ -58,6 +58,9 @@ def main() -> None:
                 reply.setStringValue_("→ " + t)
                 field.setStringValue_("")
 
+        def controlTextDidChange_(self, note):  # noqa: N802, ARG002 — audit #184: человек печатает
+            self.seen["edit"] = time.time()
+
         @objc.typedSelector(b"v@:@")
         def tick_(self, timer):  # noqa: N802, ARG002
             for key, path, view in (("live", LIVE, field), ("reply", REPLY, reply)):
@@ -75,6 +78,7 @@ def main() -> None:
     ctl = Ctl.alloc().init()
     field.setTarget_(ctl)
     field.setAction_("send:")
+    field.setDelegate_(ctl)              # audit #184: controlTextDidChange_ → seen["edit"]
     NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(0.3, ctl, "tick:", None, True)
     win.orderFrontRegardless()
     PID.write_text(str(__import__("os").getpid()))
@@ -95,15 +99,24 @@ def start() -> bool:
 def running() -> bool:
     import os
     try:
-        os.kill(int(PID.read_text()), 0)
-        return True
+        pid = int(PID.read_text())
+        os.kill(pid, 0)
     except (OSError, ValueError):
         return False
+    import subprocess                    # audit #196: после перезагрузки номер мог достаться чужой программе
+    cmd = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True).stdout
+    if "voice_overlay" in cmd:
+        return True
+    PID.unlink(missing_ok=True)
+    return False
 
 
 def stop() -> None:
     import os
     import signal
+    if not running():                    # audit #196: чужой процесс по старому номеру не трогаем
+        PID.unlink(missing_ok=True)
+        return
     try:
         os.kill(int(PID.read_text()), signal.SIGTERM)
     except (OSError, ValueError):

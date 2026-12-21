@@ -132,6 +132,9 @@ def draft(contact: str, hint: str = "") -> str:
     return txt[:600]
 
 
+_NOT_DRAFT = ("не нашёл", "нужно разрешение", "сообщений нет", "не смог")   # hunt-e HE11: ответы-ошибки, а не черновик
+
+
 def reply(contact: str, state: dict, hint: str = "", text: str = "") -> str:
     """Подготовить ответ и спросить «да». Если text задан — используем его как есть."""
     body = text.strip() or draft(contact, hint)
@@ -160,7 +163,8 @@ def send(contact: str, text: str, state: dict, shown: bool = False) -> str:
         A.log("imessage_sent", to=who[:30], ok=ok, chars=len(text))
         return f"Отправил {who}." if ok else f"Не отправилось: {mac_control.why(err)}"
     import guard
-    return guard.ask(state, f"отправить iMessage {who}: «{text[:140]}»", go, key=f"imsg:{to}", risk="high")
+    tail4 = re.sub(r"\D", "", to)[-4:] if "@" not in to else to   # 21.12: кому — имя + последние 4 цифры, текст целиком
+    return guard.ask(state, f"отправить iMessage {who} (…{tail4}): «{text}»", go, key=f"imsg:{to}", risk="high")
 
 
 def tapback(contact: str, kind: str, state: dict) -> str:
@@ -217,9 +221,16 @@ def watch_tick() -> list[str]:
         for w in watch:
             nums = [re.sub(r"\D", "", x)[-9:] for x in mac_plus._contact_numbers(w)]
             if any(n and n in re.sub(r"\D", "", hid) for n in nums) or w in hid.lower():
-                d = draft(w, hint=f"Отвечаем на: {text[:120]}")
-                ds[w] = {"text": d, "t": time.time(), "in": text[:200]}
-                msgs.append(f"{w.title()} написал: {text[:80]}. Черновик ответа готов — скажите «ответь {w.title()}».")
+                try:   # hunt-e HE11: сбой мозга не роняет проход (курсор сохранится, LLM не крутится по кругу)
+                    d = draft(w, hint=f"Отвечаем на: {text[:120]}")
+                except Exception as e:  # noqa: BLE001
+                    A.log("imessage_draft_error", error=str(e)[:120])
+                    d = ""
+                if d and not d.lower().startswith(_NOT_DRAFT):
+                    ds[w] = {"text": d, "t": time.time(), "in": text[:200]}
+                    msgs.append(f"{w.title()} написал: {text[:80]}. Черновик ответа готов — скажите «ответь {w.title()}».")
+                else:
+                    msgs.append(f"{w.title()} написал: {text[:80]}. Черновик не вышел — скажите «ответь {w.title()} что …».")
     _jsave(SEEN, st)
     _jsave(DRAFTS, ds)
     return msgs
@@ -227,8 +238,8 @@ def watch_tick() -> list[str]:
 
 def reply_saved(contact: str, state: dict) -> str:
     d = _jload(DRAFTS, {}).get(contact.lower())
-    if d and d.get("text") and time.time() - d.get("t", 0) < 86400:
-        return send(contact, d["text"], state)
+    if d and d.get("text") and time.time() - d.get("t", 0) < 86400 and not d["text"].lower().startswith(_NOT_DRAFT):
+        return send(contact, d["text"], state)   # hunt-e HE11: текст ошибки — не черновик, к собеседнику не идёт
     return reply(contact, state)
 
 
@@ -250,7 +261,8 @@ def _clean(low: str) -> str:
 def is_command(text: str) -> bool:
     low = _clean(text.lower())
     m = R_REPLY.search(low)
-    if m and not re.match(r"(?:мне|нам|кратко|коротко|подробно|честно|пожалуйста|вслух|да|нет)\b", m.group(1)):
+    if m and not re.match(r"(?:(?:мне|нам|кратко|коротко|подробно|честно|пожалуйста|вслух|да|нет|просто|быстро|сразу|точно|понятно|"
+                          r"нормально|списком|своими|одним|одной|двумя|тремя)\b|по[\s-]|в\s)", m.group(1)):   # hunt-e HE9
         if re.search(r"imessage|айметсидж|в\s+сообщениях", low) or m.group(2):
             return True
     return any(r.search(low) for r in ALL[1:])

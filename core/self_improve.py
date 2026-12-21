@@ -435,7 +435,7 @@ def _regress_n(root: Path | None = None) -> int:
     try:
         return int(_sub(code, [], root or ROOT, 180)[1].splitlines()[0])
     except Exception:  # noqa: BLE001
-        return 0
+        return -1   # 21.12 hunt-d HD12: проверка не прогналась — это не «0 сломано»
 
 
 def _clusters(root: Path | None = None) -> dict:
@@ -559,7 +559,9 @@ def pre_checks(g: dict, files: dict[Path, tuple[str, str]], sb: Path, base_ok: s
         ch.append(f"фразы провала: {ph_before}→{after}")
     reg_after, cl_after = _regress_n(sb), _clusters(sb)
     res.update(reg_before=reg_before, reg_after=reg_after)
-    if reg_after > reg_before:
+    if reg_after < 0 <= reg_before:   # 21.12 HD12: до правки вечные тесты шли, после — упали сами
+        return "вечные тесты не прогнались после правки"
+    if reg_after > reg_before >= 0:
         return f"сломал вечные тесты ({reg_before}→{reg_after})"
     worse = [k for k, (b, _) in cl_after.items() if b > cl_before.get(k, (0, 0))[0]]
     if worse:
@@ -861,6 +863,50 @@ def _learned_log() -> list[dict]:
         return []
 
 
+# nb #140b: не учить мусор — отрицание, вопрос/жалобу, рассказ, служебное слово, противоположный смысл.
+_J_NEG = {"не", "нет", "ни", "никогда", "хватит", "перестань", "прекрати", "отмени", "стоп"}
+_J_SERVICE = {"да", "нет", "ок", "окей", "ага", "угу", "спасибо", "стоп", "хватит", "привет", "пока", "ладно",
+              "понял", "хорошо", "отлично", "ясно", "алло", "слушай", "эй"}
+_J_QW = {"почему", "зачем", "как", "что", "когда", "где", "куда", "сколько", "какой", "какая", "какое", "какие",
+         "кто", "чей", "ли", "разве", "неужели", "откуда"}
+_J_POL = [(r"\bвключ", r"\bвыключ"), (r"\bоткр", r"\bзакр"), (r"\bзапуст|\bнач[аи]н|\bначн", r"\bостанов|\bпрекрат|\bзакончи"),
+          (r"\bгромч|\bприбав", r"\bтиш|\bубав"), (r"\bпокаж", r"\bскро|\bспряч"), (r"\bвключ|\bзапуст", r"\bотключ")]
+
+
+def _pol(s: str) -> set[tuple[int, int]]:
+    s = s.lower().replace("ё", "е")
+    return {(k, side) for k, pr in enumerate(_J_POL) for side in (0, 1) if re.search(pr[side], s)}
+
+
+def _opposite(a: str, b: str) -> bool:
+    pa, pb = _pol(a), _pol(b)
+    return any((k, 1 - side) in pb and (k, side) not in pb for k, side in pa)
+
+
+def _junk_reason(phrase: str, cmd: str, known: list[dict] | None = None) -> str | None:
+    """Почему фразу нельзя учить как команду (None — можно)."""
+    import intents
+    raw = phrase.strip()
+    p = intents.norm(raw)
+    w = p.split()
+    if len(w) < 2 or len(p) < 6 or set(w) <= _J_SERVICE:
+        return "короткая/служебная"
+    if len(w) > 8:
+        return "длинная (рассказ, не команда)"
+    if _J_NEG & set(w):
+        return "отрицание"
+    if "?" in raw or w[0] in _J_QW or {"почему", "зачем", "разве"} & set(w):
+        return "вопрос/жалоба"
+    if _opposite(p, cmd):
+        return "противоположна команде"
+    strip = lambda s: " ".join(x for x in intents.norm(s).split() if not _pol(x))  # noqa: E731
+    for it in known or []:
+        for other in (it.get("phrase", ""), it.get("command", "")):
+            if other and _opposite(p, other) and strip(other) and strip(other) == strip(p):
+                return "противоположна выученной"
+    return None
+
+
 def learn_from_success(items: list[dict], evs: list[dict], dry: bool = False) -> tuple[list[str], list[str]]:
     """Учёба на своих ошибках: провал («не понял»/«врал»), а через ≤3 мин хозяин сказал иначе и сработало →
     стенд (не действие на Маке + мозг подтвердил «то же намерение») → выучить фразу сам (intents.learn).
@@ -881,6 +927,12 @@ def learn_from_success(items: list[dict], evs: list[dict], dry: bool = False) ->
             continue
         cmd = nxt.get("command") or nxt["phrase"]
         if intents.norm(cmd) == intents.norm(i["text"]) or len(intents.norm(i["text"])) < 4:
+            continue
+        try:
+            known = intents._load()
+        except Exception:  # noqa: BLE001
+            known = []
+        if _junk_reason(i["text"], cmd, known):   # nb #140b: не учить мусор и не класть его в кандидаты
             continue
         pair = f"«{i['text'][:50]}» → «{cmd[:50]}»"
         if dry or RISKY.search(i["text"]) or RISKY.search(cmd) or not same_intent(i["text"], cmd):

@@ -3,7 +3,7 @@
 говорить только когда к нему обращаются). Одно и то же не повторяет 6 часов.
 
 Команда: «что важного» / «проверь всё» / «как дела у системы» → отчёт сейчас.
-Запуск фоном: core/heartbeat.py --daemon (в launch.sh, список BG).
+Запуск фоном: core/heartbeat.py --daemon (его держит core/supervisor.py, список DAEMONS).
 """
 from __future__ import annotations
 import no_launch  # noqa: F401,E402 — 02.12: фон/самотест не открывает Календарь, Почту, Музыку, Контакты
@@ -40,19 +40,36 @@ def save(st: dict) -> None:
     STATE_F.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-def _gb(path: str) -> float:
+def _gb(path: str) -> float | None:
     try:
         return shutil.disk_usage(path).free / 1e9
     except OSError:
-        return 1e9
+        return None   # 21.12 #321: диск недоступен — это не «места полно»
 
 
-def _alive(pidfile: Path) -> bool:
+def _alive(pidfile: Path, script: str = "") -> bool:
+    """Жив ли процесс из pid-файла; со script — ещё и что это именно он (21.12 #300: номер мог достаться чужому)."""
     try:
-        os.kill(int(pidfile.read_text()), 0)
-        return True
+        pid = int(pidfile.read_text().strip())
+        if pid == os.getpid():
+            return False
+        os.kill(pid, 0)
     except (OSError, ValueError):
         return False
+    if not script:
+        return True
+    try:
+        return script in subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, timeout=5).stdout
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _local_hdr() -> dict:
+    try:   # 21.12 audit #259: ключ локального доступа к серверу чата (пока сервер его не требует)
+        import security_ops
+        return security_ops.local_headers()
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def checks() -> list[tuple[str, str, bool]]:
@@ -68,10 +85,18 @@ def checks() -> list[tuple[str, str, bool]]:
                 out.append((f"paused_{n}", f"Демон {n} постоянно падает (пауза), лог logs/{n}.log.", True))
     except Exception as e:  # noqa: BLE001
         out.append(("sup_err", f"сторож: {e}", False))
+    try:   # 21.12 аудит #368: цены/конкуренты/заказы простаивали сутками незаметно
+        import bg_health
+        for x in bg_health.idle():
+            out.append(("idle:" + x.split(" не работает")[0], x[:1].upper() + x[1:] + ".", True))
+    except Exception:  # noqa: BLE001
+        pass
     # диски
     for path, name, low in (("/", "диске Mac", 15),) + ((OWN.ext_disk(), "внешнем диске", 20),) * bool(OWN.ext_disk()):
         free = _gb(path)
-        if free < low:
+        if free is None:
+            out.append((f"disk_na:{path}", f"Не могу прочитать {name} ({path}) — отключён или недоступен.", True))
+        elif free < low:
             out.append((f"disk:{path}", f"На {name} осталось {free:.0f} ГБ.", True))
     # батарея
     try:
@@ -89,7 +114,7 @@ def checks() -> list[tuple[str, str, bool]]:
         except Exception:  # noqa: BLE001
             st = {}
         on = (st.get("approved_until") or 0) > time.time()
-        alive = _alive(ROOT / "cache" / "yt_autopost.pid") or bool(
+        alive = _alive(ROOT / "cache" / "yt_autopost.pid", "yt_autopost") or bool(
             subprocess.run(["pgrep", "-f", "yt_autopost.py --worker"], capture_output=True).stdout)
         if on and not alive:
             out.append(("autopost_dead", "Автовыкладка YouTube включена, но не работает. Скажи «статус выкладки».", True))
@@ -99,7 +124,9 @@ def checks() -> list[tuple[str, str, bool]]:
         if n:
             out.append(("autopost_today", f"Сегодня в очередь YouTube ушло шортсов: {n}.", False))
         log = ROOT / "logs" / "yt_autopost.log"
-        if log.exists():
+        # 21.12 r3-bugs: ошибку из журнала показываем, только если выкладка включена и журнал свежий (<1 сут);
+        # раньше 429 от 02.12 напоминался каждые 4 ч до 21.12, хотя выкладка давно выключена.
+        if on and log.exists() and time.time() - log.stat().st_mtime < 86400:
             tail = log.read_text(encoding="utf-8", errors="ignore")[-6000:].splitlines()
             ok_at = max((i for i, x in enumerate(tail) if re.search(r"загружено|uploaded", x)), default=-1)
             errs = [x for x in tail[ok_at + 1:] if re.search(r"ошибк|error|traceback|не удалось|failed", x, re.I)]   # после удачной выкладки старые ошибки не в счёт
@@ -113,7 +140,11 @@ def checks() -> list[tuple[str, str, bool]]:
         bad = 0
         try:
             for line in jl.read_text(encoding="utf-8", errors="ignore").splitlines()[-3000:]:
-                if '"send_error"' in line or "Мозг недоступен" in line:
+                if '"test"' in line:   # 21.12 #298: записи самопроверок — не настоящие сбои (ложная тревога «кончились лимиты»)
+                    continue
+                # настоящие виды: llm_error и итоговый провал голосового ответа (не каждая модель гонки), «Мозг недоступен»
+                if ('"kind": "llm_error"' in line or ('"kind": "voice_llm_error"' in line and '"model": "fallback"' in line)
+                        or "Мозг недоступен" in line):
                     try:
                         t = json.loads(line).get("t") or json.loads(line).get("ts")
                         ts = float(t) if isinstance(t, (int, float)) else dt.datetime.fromisoformat(str(t)).timestamp()
@@ -123,19 +154,22 @@ def checks() -> list[tuple[str, str, bool]]:
         except OSError:
             pass
         if bad >= 3:
-            out.append(("brain_errors", f"За полчаса {bad} ошибок мозга в чате — возможно, кончились лимиты.", True))
+            out.append(("brain_errors", f"За полчаса {__import__('ru_plural').pl(bad, 'ошибка', 'ошибки', 'ошибок')} мозга в чате — возможно, кончились лимиты.", True))
     # чат-сервер
     try:
         import httpx
-        httpx.get("http://127.0.0.1:7777/api/status", timeout=5)
+        httpx.get("http://127.0.0.1:7777/api/status", timeout=5, headers=_local_hdr())   # 21.12 audit #259
     except Exception:  # noqa: BLE001
         out.append(("server_down", "Окно чата не отвечает (сторож перезапустит само).", False))
     return out
 
 
 def notify(text: str) -> None:
-    subprocess.run(["osascript", "-e", "on run argv", "-e", 'display notification (item 1 of argv) with title "Альтрон"',
-                    "-e", "end run", text], check=False)
+    try:   # 21.12 #320: зависший osascript не должен останавливать стража
+        subprocess.run(["osascript", "-e", "on run argv", "-e", 'display notification (item 1 of argv) with title "Альтрон"',
+                        "-e", "end run", text], check=False, timeout=10)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        print("уведомление не показалось:", e, flush=True)
 
 
 def tick() -> list[str]:
@@ -282,10 +316,34 @@ def llm_context() -> str:
             parts.append("Договорённости:\n" + d[:900])
     except Exception:  # noqa: BLE001
         pass
-    imp = [t for _, t, i in checks() if i]
+    # 21.12 #319: то, о чём tick() уже уведомил (за последние 6 ч), модели не даём — иначе та же проблема
+    # приходит вторым уведомлением другими словами через несколько секунд
+    seen = load().get("seen", {})
+    now = time.time()
+    imp = [t for k, t, i in checks() if i and now - seen.get(k, 0) > REPEAT]
     if imp:
         parts.append("Система:\n" + "\n".join(imp))
     return "\n\n".join(parts)
+
+
+ORDER = re.compile(r"^(мягко\s+|коротко\s+|честно\s+)?(напомни|предложи|скажи|сообщи)(\s+(хозяину|ему|хозяину|вопрос\w*|"
+                   r"(о|про)\s+\w+|маленький следующий шаг|одной фразой)){0,3}\s*:\s*", re.I)
+
+
+def clean_reply(out: str) -> str:
+    """21.12 #318: модель иногда повторяет строку чек-листа («Мягко напомни вопрос: "…"») — указание отрезаем,
+    оставляем саму фразу хозяину; одно указание без фразы или дословная строка чек-листа → пусто (молчим)."""
+    out = re.sub(r"\s+", " ", out or "").strip(" \"«»")
+    m = ORDER.match(out)
+    if m:
+        out = out[m.end():].strip(" \"«»")
+    try:
+        lines = (CHECKLIST.read_text(encoding="utf-8") if CHECKLIST.exists() else DEFAULT_CHECKLIST).lower()
+    except OSError:
+        lines = DEFAULT_CHECKLIST.lower()
+    if out and out.lower()[:40] in lines:
+        return ""
+    return out
 
 
 def llm_tick(force: bool = False) -> str | None:
@@ -312,7 +370,7 @@ def llm_tick(force: bool = False) -> str | None:
         out = _local(msgs) or open_brain.chat("notes", msgs, max_tokens=120, temperature=0.2, timeout=60)[0]
     except Exception:  # noqa: BLE001 — пул занят: молчим
         return None
-    out = re.sub(r"\s+", " ", out or "").strip(" \"«»")
+    out = clean_reply(out)
     if not out or "NO_REPLY" in out.upper() or out.upper() in ("OK", "ОК", "HEARTBEAT_OK") or len(out) < 8:
         return None
     seen = st.get("llm_seen", {})
@@ -342,9 +400,12 @@ def command(text: str) -> str | None:
 
 
 def daemon() -> None:
-    if _alive(PID):
+    if _alive(PID, "heartbeat.py"):   # 21.12 #300: чужой процесс с тем же номером не мешает запуску
+        print(dt.datetime.now().strftime("%F %T"), "страж уже работает — второй не запускаю", flush=True)
         return
-    PID.write_text(str(os.getpid()))
+    import supervisor
+    supervisor.own_pid(PID)   # pid-файл удаляется при выходе
+    supervisor.beat("heartbeat")
     time.sleep(120)   # дать системе подняться после запуска
     last_full = 0.0
     try:   # входящие webhook-алерты (только если в config.yaml есть alerts_token)
@@ -353,6 +414,7 @@ def daemon() -> None:
     except Exception as e:  # noqa: BLE001
         print("alerts server:", e, flush=True)
     while True:
+        supervisor.beat("heartbeat")   # 21.12 #305: метка «я жив» для сторожа
         try:   # лента экрана (если хозяин включил) — раз в 5 минут, отдельного демона нет
             import life_log
             life_log.tick()
@@ -378,10 +440,10 @@ def daemon() -> None:
         try:
             sent = tick()
             if sent:
-                print(dt.datetime.now().strftime("%H:%M"), "→", " | ".join(sent), flush=True)
+                print(dt.datetime.now().strftime("%F %T"), "→", " | ".join(sent), flush=True)   # 21.12 #322: с датой
             said = llm_tick()
             if said:
-                print(dt.datetime.now().strftime("%H:%M"), "LLM →", said, flush=True)
+                print(dt.datetime.now().strftime("%F %T"), "LLM →", said, flush=True)
         except Exception as e:  # noqa: BLE001
             print("heartbeat error:", e, flush=True)
         time.sleep(60)

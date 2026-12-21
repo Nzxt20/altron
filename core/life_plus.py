@@ -33,6 +33,11 @@ def _split(low: str, text: str) -> str | None:
         n = int(m.group(2)) if m.group(2).isdigit() else _ASKS.get(m.group(2))
         if not v or not n or n < 1:
             return None
+        # 21.12 hunt-f HF10: «раздели счёт 100 долларов на 3» отвечало «100 сум… по 33 сум»
+        cur = next((u for rx, u in ((r"долл|\$|usd|бакс", "$"), (r"евро|€|eur", "€"), (r"рубл|₽|rub", "₽")) if re.search(rx, m.group(1))), "")
+        if cur:
+            f2 = lambda x: (f"{x:,.2f}".rstrip("0").rstrip(".") if x % 1 else f"{x:,.0f}").replace(",", " ") + " " + cur  # noqa: E731
+            return f"{f2(v)} на {n}: по {f2(v / n)} с человека."
         return f"{U.fmt(v)} на {n}: по {U.fmt(v / n)} с человека."
     m = re.match(r"^общий\s+расход[:,\s]+(\w+)\s+заплатил\w*\s+(.+?)\s+за\s+(.+?)\s+на\s+(.+)$", text.strip(), re.I)
     if m:
@@ -94,7 +99,7 @@ def packing(dest: str, days: int) -> str:
         body = ", ".join(PACK_BASE + [f"одежда на {days} дн. (комплектов белья: {cl})", "головной убор и очки"])
     slug = re.sub(r"\W+", "_", dest.lower())[:30]
     U.write_text(f"trips/packing-{slug}.md", f"# Вещи: {dest}, {days} дн.\n\n{body}\n")
-    return f"Список вещей для «{dest}» ({days} дн.): " + U.short(body, 500)
+    return f"Список вещей для «{dest}» (на {__import__('ru_plural').pl(days, 'день', 'дня', 'дней')}): " + U.short(body, 500)
 
 
 def _pack(low: str, text: str) -> str | None:
@@ -192,7 +197,7 @@ def _uncat(low: str, text: str) -> str | None:
         if not rows:
             return "Все расходы размечены."
         lst = "; ".join(f"№{i}: {U.fmt(x['amount'])} ({x.get('text') or x['cat']})" for i, x in rows[-8:])
-        return (f"Без категории {len(rows)} шт.: {lst}. План: скажите «разметь расход N как еда» (или транспорт, одежда, "
+        return (f"Без категории {__import__('ru_plural').pl(len(rows), 'расход', 'расхода', 'расходов')}: {lst}. План: скажите «разметь расход N как еда» (или транспорт, одежда, "
                 "связь, дом), и я перенесу в бюджет.")
     m = re.match(r"^разметь\s+расход\s+(?:№\s*)?(\d+)\s+как\s+(.+)$", low)
     if m:
@@ -293,10 +298,10 @@ def travel_budget(city: str, days: int, budget: float, months: int | None = None
     split = {"жильё": 0.4, "еда": 0.25, "транспорт": 0.15, "развлечения и покупки": 0.2}
     r = U.llm(f"Составь маршрут на {days} дней по дням: 2-3 места на день, где поесть, как перемещаться. Бюджет на день "
               f"{U.fmt(per)}: подбирай места под него, отметь бесплатные. Кратко, по-русски.", f"Город: {city}.", 1600)
-    lines = [f"Бюджет {U.fmt(budget)} на {days} дн.: {U.fmt(per)} в день. Примерно: " +
+    lines = [f"Бюджет {U.fmt(budget)} на {__import__('ru_plural').pl(days, 'день', 'дня', 'дней')}: {U.fmt(per)} в день. Примерно: " +
              ", ".join(f"{k} {U.fmt(per * v)}" for k, v in split.items()) + "."]
     if months:
-        lines.append(f"Чтобы накопить за {months} мес., откладывайте {U.fmt(budget / months)} в месяц ({U.fmt(budget / months / 30)} в день).")
+        lines.append(f"Чтобы накопить за {__import__('ru_plural').pl(months, 'месяц', 'месяца', 'месяцев')}, откладывайте {U.fmt(budget / months)} в месяц ({U.fmt(budget / months / 30)} в день).")
     body = r or "Маршрут мозг не составил, но бюджет по дням посчитан."
     slug = re.sub(r"\W+", "_", city.lower())[:30]
     U.write_text(f"trips/{slug}-budget.md", "# " + city + f", {days} дн.\n\n" + "\n".join(lines) + "\n\n" + body + "\n")
@@ -328,12 +333,17 @@ def reorder_due(items: dict[str, list[float]], now: float | None = None) -> list
         med = statistics.median(gaps)
         since = (now - ts[-1]) / 86400
         if since >= 0.9 * med:
-            out.append(f"{name}: обычно раз в {med:.0f} дн., последний раз {since:.0f} дн. назад")
+            _p = __import__('ru_plural').pl
+            out.append(f"{name}: обычно раз в {_p(round(med), 'день', 'дня', 'дней')}, последний раз {_p(round(since), 'день', 'дня', 'дней')} назад")
     return out
 
 
 def _reorder(low: str, text: str) -> str | None:
     m = re.match(r"^заказал[аи]?\s+(.+)$", low)
+    # 21.12 hunt-f HF9: «заказал пиццу час назад, а её всё нет», «заказал такси?» — жалоба/вопрос, а не запись покупки
+    if m and text.strip().endswith("?") or m and re.search(r"[,?]|\b(?:где|нет|жду|ждем|ждём|не\s+привезл\w*|не\s+пришл\w*|"
+                                                                    r"опаздыва\w*|когда|назад|уже|до\s+сих\s+пор)\b", m.group(1)):
+        return None
     if m:
         name = m.group(1).strip()[:60]
         d = U.load("purchases.json", {"items": {}})

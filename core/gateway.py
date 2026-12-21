@@ -40,6 +40,10 @@ MODEL_ID = "altron"
 MAX_HIST = 40
 
 _sessions: dict[str, list] = {}
+MAX_SESSIONS = 200                  # #282: новые session на каждый запрос не раздувают память
+HOOK_FAILS = 10                     # #282: неверных секретов с одного адреса за 10 минут — дальше 429
+_hook_fails: dict[str, list[float]] = {}
+WS_AUTH_SEC = 10                    # #282: WebSocket без ключа дольше 10 с — закрываем
 _handle_lock = threading.Lock()     # A.handle делит общее состояние: по одному запросу
 
 
@@ -72,6 +76,8 @@ def _bearer(h: str | None) -> str:
 
 def _answer(text: str, sid: str) -> str:
     import altron as A
+    if sid not in _sessions and len(_sessions) >= MAX_SESSIONS:
+        del _sessions[next(iter(_sessions))]          # самая старая сессия
     hist = _sessions.setdefault(sid, [])
     hist.append({"role": "user", "content": text})
     with _handle_lock:
@@ -108,10 +114,18 @@ def hook_conf(name: str) -> dict | None:
     return {**h, "_secret": secret} if secret else None     # без секрета хук выключен
 
 
-def run_hook(name: str, secret: str, payload) -> tuple[int, str]:
+def run_hook(name: str, secret: str, payload, ip: str = "") -> tuple[int, str]:
     """→ (HTTP-код, ответ). Секрет — в заголовке X-Hook-Secret, сравнение постоянное по времени."""
+    now = time.time()
+    fails = _hook_fails.setdefault(ip or "?", [])
+    fails[:] = [t for t in fails if now - t < 600]
+    if len(fails) >= HOOK_FAILS:                     # #282: перебор секрета с одного адреса
+        return 429, "слишком много неверных попыток"
     h = hook_conf(re.sub(r"[^\w-]", "", name)[:40])
     if not h or not hmac.compare_digest(secret.strip().encode(), h["_secret"].encode()):
+        fails.append(now)
+        if len(_hook_fails) > 1000:
+            _hook_fails.clear()
         return 401, "нет такого хука или неверный секрет"
     now = time.time()
     calls = _hook_calls.setdefault(name, [])
@@ -216,7 +230,8 @@ def app():
             payload = json.loads(raw) if raw else {}
         except ValueError:
             payload = {"text": raw.decode("utf-8", "replace")[:4000]}
-        code, msg = await asyncio.to_thread(run_hook, name, request.headers.get("x-hook-secret", ""), payload)
+        code, msg = await asyncio.to_thread(run_hook, name, request.headers.get("x-hook-secret", ""), payload,
+                                            request.client.host if request.client else "")
         return JSONResponse({"ok": code == 200, "message": msg}, status_code=code)
 
     @api.get("/v1/runs")
@@ -234,7 +249,14 @@ def app():
         sid = sock.query_params.get("session") or secrets.token_hex(4)
         try:
             while True:
-                raw = await sock.receive_text()
+                if authed:
+                    raw = await sock.receive_text()
+                else:
+                    try:
+                        raw = await asyncio.wait_for(sock.receive_text(), timeout=WS_AUTH_SEC)
+                    except asyncio.TimeoutError:
+                        await sock.close(code=4401)
+                        return
                 try:
                     msg = json.loads(raw)
                 except ValueError:
@@ -342,6 +364,7 @@ def selftest() -> bool:
             finally:
                 HOOKS_CONF, GW_CONF = old_h, old_g
                 _hook_calls.clear()
+                _hook_fails.clear()
                 try:
                     orchestra.RUNS_FILE = so
                 except NameError:

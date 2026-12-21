@@ -33,7 +33,8 @@ SRC = ROOT / "core" / "gaze_cam.swift"
 FRAMES = ROOT / "tests" / "gaze_frames"       # размеченные кадры для проверки: look_*.jpg, away_*.jpg, none_*.jpg
 ADDR = ("127.0.0.1", 47811)
 DEFAULTS = {"enabled": True, "address": False, "address_mode": "command", "guard_stop": True, "yaw": 16, "pitch_min": -20, "pitch_max": 35, "min_face": 0.07,
-            "min_frames": 2, "wake_need": "off", "min_lp": -0.45, "max_nsp": 0.35, "min_words": 2, "wait": 0.3, "linger": 0.9}
+            "min_frames": 2, "wake_need": "off", "min_lp": -0.45, "max_nsp": 0.35, "min_words": 2, "wait": 0.3, "linger": 0.9,
+            "idle_cam": False}   # audit2112 #23: в ожидании (никто не звал) камеру не включать на каждую фразу комнаты
 PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -120,6 +121,15 @@ def begin() -> None:
     _send("begin")
 
 
+def want_idle() -> bool:
+    """audit2112 #23: фраза в комнате, пока Альтрон ждёт имя. Камера нужна только обращению без имени (address)
+    или явному gaze.idle_cam: true. Раньше камера включалась на каждую фразу (19.12: 3614 раз при 5 обращениях),
+    а её «отвернулся» в ожидании 2 раза из 3 глушило настоящие «Альтрон…» (13.12 «Привет, Альтрон!», 20.12 «…открой Сафари»).
+    Во время ответа и в разговоре (защита «стоп», look_ok) камера включается как раньше."""
+    g = cfg()
+    return bool(g.get("address") or g.get("idle_cam"))
+
+
 def cancel() -> None:
     """Речь оказалась шумом — погасить камеру."""
     if _st["on"]:
@@ -148,6 +158,7 @@ def _fetch(g: dict) -> None:
     else:
         info["first"] = snap.get("first")       # через сколько секунд после начала речи пришёл первый кадр
     _st["res"] = v
+    _st["info"] = info
     if v in ("looking", "away"):
         _hist[:] = (_hist + [v])[-30:]
     try:
@@ -160,6 +171,7 @@ def _fetch(g: dict) -> None:
 def snap() -> None:
     """Конец фразы: забрать числа и погасить камеру — в фоне, пока Whisper распознаёт."""
     if not _st["on"] or not enabled():
+        _st.update(res=None, th=None)   # audit2112 #23: камера на этой фразе не включалась — не брать вердикт прошлой
         return
     th = threading.Thread(target=_fetch, args=(cfg(),), daemon=True)
     _st["th"] = th
@@ -176,6 +188,18 @@ def verdict() -> str:
             _st["dl"] = time.time() + cfg()["wait"]
         th.join(max(0.0, _st["dl"] - time.time()))
     return _st["res"] or "none"
+
+
+def clearly_away(yaw_max: float = 30.0) -> bool:
+    """21.12 hub: для продолжения разговора без имени «отвернулся» — только явный поворот (медиана |yaw| > yaw_max
+    или наклон вне окна). 23° — человек смотрит чуть в сторону (второй экран, собеседник), а не ушёл из разговора."""
+    if verdict() != "away":
+        return False
+    info, g = _st.get("info") or {}, cfg()
+    yaw, pitch = info.get("yaw"), info.get("pitch")
+    if yaw is None:
+        return True
+    return yaw > max(yaw_max, g["yaw"]) or not (g["pitch_min"] <= (pitch if pitch is not None else 0) <= g["pitch_max"])
 
 
 def misplaced() -> bool:

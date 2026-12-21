@@ -81,16 +81,25 @@ def advance(state: dict, value: str) -> str:
     return _ask_text(form)
 
 
+_CMD = re.compile(r"^(?:альтрон\w*|открой|закрой|включи|выключи|запусти|останови|напомни|поставь|покажи|найди|сделай|скажи|"
+                  r"расскажи|позвони|напиши|отправь|удали|отмени|добавь|переведи|прочитай|посчитай|какая|какой|какие|"
+                  r"каков\w*|сколько|когда|где|почему|зачем|громче|тише|стоп)(?![\w-])", re.I)   # 21.12 nb #99
+
+
 def command(text: str, state: dict) -> str | None:
     t = (text or "").strip()
     low = t.lower().rstrip(".!?")
     form = state.get("_form")
     if form:
-        if time.time() - form["at"] > TTL:
+        # 21.12 nb #99 (как №70 в plans): ждём ответ на поле 3 минуты; команда/вопрос — не значение поля, форму снимаем
+        if time.time() - form["at"] > min(TTL, 180) or (not re.match(r"^(?:отмен|стоп|хватит|выйди|закрой\s+форм)", low) and _CMD.match(low)) \
+                or "?" in t or re.search(r"(?<![\w-])(?:напомни|погод\w*|открой|включи)(?![\w-])", low):
             state.pop("_form", None)
             state.pop("_choice", None)
+            if time.time() - form["at"] <= min(TTL, 180):
+                return None
         else:
-            if low in ("отмена", "отмени", "стоп форма", "хватит"):
+            if re.match(r"^(?:отмен\w*|стоп|хватит|выйди|закрой\s+форм\w*)(?![\w-])", low):
                 state.pop("_form", None)
                 state.pop("_choice", None)
                 return "Форму закрыл."
@@ -103,8 +112,18 @@ def command(text: str, state: dict) -> str | None:
                 form["i"] -= 1
                 return _ask_text(form)
             return advance(state, t)
-    if re.match(r"^какие (у (меня|тебя) )?(шаблоны|формы)( форм)?$|^шаблоны форм$", low):
+    if re.match(r"^какие (у (меня|тебя) )?(шаблоны форм|формы)$|^шаблоны форм$", low):
         return "Шаблоны: " + ", ".join(templates()) + ". Скажите «заполни шаблон …»."
+    if re.match(r"^какие (у (меня|тебя) )?шаблоны$", low):   # 21.12 nb #100: голое «какие шаблоны» — и формы, и шаблоны задач
+        r = "Шаблоны форм: " + ", ".join(templates()) + ". Скажите «заполни шаблон …»."
+        try:
+            import lifeutil
+            d = lifeutil.load("templates.json", {})
+            if d:
+                r += " Шаблоны задач: " + ", ".join(d) + ". Скажите «запусти шаблон <имя>»."
+        except Exception:  # noqa: BLE001
+            pass
+        return r
     m = re.match(r"^(?:заполни|открой|начни) (?:умный )?(?:шаблон|форму)\s+(.+)$", t, flags=re.I)
     if m:
         return start(state, m.group(1).strip(" «»\""))

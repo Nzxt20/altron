@@ -37,6 +37,8 @@ PERSON_HINT = re.compile(r"друг|подруг|брат|сестр|мам|па
 
 def _key(name: str) -> str:
     w = name.lower().replace("ё", "е").strip()
+    if " " not in w and w.endswith("ь") and len(w) >= 5:   # 21.12 r3: «Акмаль» и «Акмаля» были разными людьми
+        return w[:-1]
     for suf in ("ами", "ями", "ого", "ему", "ому", "ой", "ей", "ом", "ем", "ам", "ям", "ах", "ях", "у", "ю", "а", "я", "е", "ы", "и"):
         if len(w) - len(suf) >= 3 and w.endswith(suf):
             return w[:-len(suf)]
@@ -340,7 +342,7 @@ def learn_person(name: str, path: str) -> str:
         e["facts"] = (e["facts"] + [f for f in facts if f not in e["facts"]])[-60:]
         e.setdefault("sources", []).append(str(p))
         save(db)
-    return f"Модель «{e['name']}» по {p.name}: {len(facts)} фактов. «кто такой {e['name']}» — карточка."
+    return f"Модель «{e['name']}» по {p.name}: {__import__('ru_plural').pl(len(facts), 'факт', 'факта', 'фактов')}. «кто такой {e['name']}» — карточка."
 
 
 def overdue() -> list[str]:
@@ -465,7 +467,7 @@ def command(text: str) -> str | None:
     if m:
         p = path(m.group("a"), m.group("b"))
         if p is None:
-            return "Одного из них я не знаю."
+            return None   # 21.12 nb124: «как связаны луна и приливы» — не про людей, пусть отвечает мозг
         return ("Связь: " + " → ".join(p)) if p else "Прямой связи в моей памяти нет."
     if LIST.match(t):
         want = "project" if "проект" in t.lower() else "person"

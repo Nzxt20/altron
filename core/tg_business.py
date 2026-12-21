@@ -142,6 +142,7 @@ def prompt(chat: int, text: str, lg: str) -> list[dict]:
         f"Язык ответа: {LANG_NAME[lg]} (как у клиента).\n"
         "Факты бери ТОЛЬКО из базы и ПРАЙСА ниже. Цены, наличие, рассрочку, trade-in бери ТОЛЬКО из ПРАЙСА; "
         "сроки, скидки, доставку не выдумывай и ничего не обещай сверх базы. "
+        "Часы работы, график, адрес, телефон называй ТОЛЬКО если они есть в базе и не пустые — иначе ответ строкой УТОЧНЮ. "
         "Когда клиенту нужна цена или наличие (и детали уже понятны), или ты не знаешь ответа — "
         f"ответь ОДНОЙ строкой: {UNSURE}: <кратко по-русски для хозяина, что хочет клиент: модель, память, цвет, состояние>\n\n"
         f"БАЗА МАГАЗИНА:\n{yaml.safe_dump(kb, allow_unicode=True, sort_keys=False)[:6000]}\n"
@@ -163,7 +164,7 @@ def brain(messages: list[dict]) -> str:
     t0 = time.time()
     chain = (("https://api.groq.com/openai/v1", "groq.key", "openai/gpt-oss-20b", {"reasoning_effort": "low"}),
              ("https://api.groq.com/openai/v1", "groq.key", "openai/gpt-oss-120b", {"reasoning_effort": "low"}),
-             ("https://api.openai.com/v1", "openai.key", "gpt-5-mini", {"reasoning_effort": "minimal"}))
+             ("https://api.openai.com/v1", "openai.key", "gpt-5.4-mini", {"reasoning_effort": "none"}))   # 21.12 r3: gpt-5-mini снят (404)
     for url, keyf, model, extra in chain:
         left = BUDGET - (time.time() - t0)
         if left < 1:
@@ -433,11 +434,26 @@ def deslop(t: str) -> str:
     return re.sub(r"\s{2,}", " ", t).strip() or t
 
 
+_HOURS = re.compile(r"\b\d{1,2}[:.]\d{2}\s*(?:-|–|—|до|to|gacha)\s*\d{1,2}[:.]\d{2}|\bс\s+\d{1,2}(?::\d{2})?\s+до\s+\d{1,2}|"
+                    r"\b(?:круглосуточно|без выходных|ежедневно)\b", re.I)
+
+
+def _invented_hours(out: str) -> bool:
+    """Часы работы в ответе, а в базе магазина графика нет (пусто) — выдумано."""
+    if not out or not _HOURS.search(out):
+        return False
+    kb = _yaml(KB_FILE) or {}
+    g = " ".join(str(kb.get(k) or "") for k in ("график", "часы", "часы работы", "режим", "hours", "schedule")).strip()
+    return not g
+
+
 def reply(conn: str, chat: int, name: str, text: str, voice: bool = False) -> str:
     lg = lang(text)
     t0 = time.time()
     urgent = bool(ESCALATE.search(text)) or text.startswith("[")
     out = UNSURE if urgent else brain(prompt(chat, text, lg))
+    if not urgent and _invented_hours(out):   # 21.12 r3: «работаем с 10:00 до 19:00» при пустом графике в базе
+        out = UNSURE
     unsure = urgent or out.upper().startswith(UNSURE) or out.upper() == UNSURE
     out = deslop(out) if not unsure else out
     want, issues = "", []
@@ -483,7 +499,12 @@ def reply(conn: str, chat: int, name: str, text: str, voice: bool = False) -> st
         head = (head or "🔔 НУЖНЫ ВЫ\n") + hand + "\n\n"
         unsure = True
     if auto:
-        send_client(conn, chat, out)
+        try:
+            send_client(conn, chat, out)
+        except Exception as e:  # noqa: BLE001 — 21.12 hunt-b: сбой автоответа терялся молча (поток падал) → черновик хозяину
+            auto = False
+            head = f"⚠️ Автоответ клиенту не ушёл: {_tg().hide(str(e))[:120]}\n" + head
+    if auto:
         if voice:
             send_voice_client(conn, chat, out, lg)
         _rec_send(chat, name, out)

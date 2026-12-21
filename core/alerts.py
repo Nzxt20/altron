@@ -31,8 +31,11 @@ P = [(1, re.compile(r"взлом|утечк|пожар|авари|упал\w* с
      (2, re.compile(r"срочно|клиент жд|дедлайн сегодня|оплат\w* не прош|ошибк\w* оплат|urgent|asap|батаре\w* \d%|failed payment", re.I)),
      (4, re.compile(r"новост|отч[её]т|дайджест|сводк|newsletter|report", re.I)),
      (5, re.compile(r"реклам|рассылк|скидк|promo|unsubscribe|акци", re.I))]
-SLEEP_ON = re.compile(r"^(режим сна|я сплю|я спать|не беспокой(те)?|ночной режим)\b", re.I)
-SLEEP_OFF = re.compile(r"^(я проснулся|я встал|режим сна выкл|выключи режим сна|доброе утро)\b", re.I)
+# 21.12 nb123: только команда целиком («я спать не хочу», «режим сна у мака как включить» — не команда)
+SLEEP_ON = re.compile(r"^(альтрон[,\s]+)?(включи\s+)?(режим сна|режим «?не беспокоить»?|я сплю|я (иду |пошёл |пошел |ложусь )?спать|"
+                      r"не беспокой(те)?( меня)?( до утра)?)([,\s]+(альтрон|пожалуйста))?[.!\s]*$", re.I)
+SLEEP_OFF = re.compile(r"^(альтрон[,\s]+)?(я проснулся|я встал|режим сна выкл(ючи)?|выключи режим сна|доброе утро)"
+                       r"([,\s]+(альтрон|пожалуйста))?[.!\s]*$", re.I)
 MISSED = re.compile(r"^(что я пропустил|что случилось пока меня не было|какие алерты|брифинг алертов)\??$", re.I)
 DEFAULT_RULES = """# Правила алертов (правь свободно). priority: 1 — будить, 5 — мусор.
 - name: мало места на диске
@@ -94,8 +97,11 @@ def sleeping() -> bool:
 
 
 def _notify(text: str, title: str = "Альтрон · алерт") -> None:
-    subprocess.run(["osascript", "-e", "on run argv", "-e", f'display notification (item 1 of argv) with title "{title}"',
-                    "-e", "end run", text[:240]], check=False, timeout=10)
+    try:   # 21.12 r3-bugs: таймаут уведомления под нагрузкой обрывал голос и Telegram для срочных тревог
+        subprocess.run(["osascript", "-e", "on run argv", "-e", f'display notification (item 1 of argv) with title "{title}"',
+                        "-e", "end run", text[:240]], check=False, timeout=10)
+    except (subprocess.TimeoutExpired, OSError):
+        pass   # голос и Telegram ниже всё равно сработают
 
 
 def _away() -> bool:
@@ -150,7 +156,7 @@ def briefing(clear: bool = True) -> str:
     if not rows:
         return "Ничего не пропустили."
     rows.sort(key=lambda r: (r["p"], r["ts"]))
-    out = [f"Пока вас не было — {len(rows)} событий:"]
+    out = [f"Пока вас не было — {__import__('ru_plural').pl(len(rows), 'событие', 'события', 'событий')}:"]
     for r in rows[:12]:
         out.append(f"P{r['p']} {r['ts'][11:16]} {r['source']}: {r['text'][:150]}")
     if len(rows) > 12:

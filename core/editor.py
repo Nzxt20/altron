@@ -226,11 +226,28 @@ def pick_music(mood: str = "", need: float = 0) -> Path | None:
     if mood and not good:   # нет трека под настроение — своя музыка (music_gen), а не случайный чужой
         return None
     LAST_MUSIC = random.choice(good or files)
+    global MUSIC_CREDIT   # 21.12 аудит #373: CC BY требует название трека — подпись под выбранный файл
+    MUSIC_CREDIT = music_credit(LAST_MUSIC)
     return LAST_MUSIC
 
 
 LAST_MUSIC: Path | None = None
 MUSIC_CREDIT = "Music: Kevin MacLeod (incompetech.com), licensed under Creative Commons: By Attribution 4.0"
+_MOODS = ("calm", "dark", "epic", "funny", "mystery", "sad", "tense", "triumph")
+
+
+def music_credit(path: Path | None) -> str:
+    """«calm_earth_prelude.mp3» → Music: "Earth Prelude" by Kevin MacLeod (incompetech.com), CC BY 4.0."""
+    if not path:
+        return "Music: Kevin MacLeod (incompetech.com), licensed under Creative Commons: By Attribution 4.0"
+    words = Path(path).stem.split("_")
+    if len(words) > 1 and words[0].lower() in _MOODS:
+        words = words[1:]
+    small = {"of", "the", "in", "a", "an", "and", "on", "to"}
+    title = " ".join(w if w.isupper() else (w.lower() if k and w.lower() in small else w.capitalize())
+                     for k, w in enumerate(w for w in words if w))
+    return (f'Music: "{title}" by Kevin MacLeod (incompetech.com), '
+            "licensed under Creative Commons: By Attribution 4.0 (creativecommons.org/licenses/by/4.0/)")
 
 
 def _music_start(path: Path) -> float:

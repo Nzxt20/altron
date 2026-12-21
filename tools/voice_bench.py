@@ -156,9 +156,9 @@ def main() -> None:
         got: dict = {}
         orig = L._first_sound
 
-        def fs():
+        def fs(*a):          # 21.12 fast: listen._first_sound теперь принимает tid — без *a замер первого звука был None
             got.setdefault("first_sound", round(time.time() - t_end, 2))
-            orig()
+            orig(*a)
         L._first_sound = fs
         L.answer(q, "ru")
         L._first_sound = orig

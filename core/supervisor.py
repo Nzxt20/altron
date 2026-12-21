@@ -61,12 +61,23 @@ def log(*a) -> None:
 
 def hearing_check() -> None:
     """tools/wake_bench.py --quick: 6 записей с «Альтрон» и 6 без. Плохо — одно уведомление."""
-    r = subprocess.run(["nice", "-n", "10", str(PY), "tools/wake_bench.py", "--quick"], cwd=ROOT,
-                       capture_output=True, text=True, timeout=600)
+    f = ROOT / "cache" / "wake_health.json"
+    t0 = time.time()
     try:
-        h = json.loads((ROOT / "cache" / "wake_health.json").read_text())
-    except Exception:  # noqa: BLE001
-        h = {"ok": False, "bad": [r.stderr[-200:]]}
+        r = subprocess.run(["nice", "-n", "10", str(PY), "tools/wake_bench.py", "--quick"], cwd=ROOT,
+                           capture_output=True, text=True, timeout=600)
+        rc, err = r.returncode, (r.stderr or r.stdout or "")
+    except (subprocess.TimeoutExpired, OSError) as e:
+        rc, err = "таймаут/ошибка", str(e)
+    try:   # 21.12 #297: только результат ЭТОГО прогона; стенд упал — это «не проверен», а не «слух хуже»
+        h = json.loads(f.read_text()) if f.stat().st_mtime >= t0 - 1 else None
+    except (OSError, ValueError):
+        h = None
+    if not isinstance(h, dict):
+        tail = " | ".join(err.strip().splitlines()[-3:])[-300:]
+        log(f"слух: проверка не запустилась (код {rc}): {tail}")
+        notify(f"Проверка слуха не запустилась (код {rc}) — слух сегодня не проверен. Подробности: logs/supervisor.log")
+        return
     log(f"слух: услышал {h.get('pos', 0) - h.get('miss', 0)}/{h.get('pos', 0)}, ложных {h.get('false')}/{h.get('neg')}")
     if not h.get("ok"):
         notify(f"Слух хуже обычного: пропусков {h.get('miss')}, ложных {h.get('false')}. Не прошли: "
@@ -80,9 +91,12 @@ def self_improve_run() -> None:
 
 
 def notify(text: str) -> None:
-    subprocess.run(["osascript", "-e", "on run argv", "-e",
-                    'display notification (item 1 of argv) with title "Альтрон" sound name "Glass"',
-                    "-e", "end run", text[:240]], check=False, timeout=10)
+    try:   # 21.12 r3-bugs: под нагрузкой osascript не успевал за 10 с → исключение, Telegram и остальные напоминания терялись
+        subprocess.run(["osascript", "-e", "on run argv", "-e",
+                        'display notification (item 1 of argv) with title "Альтрон" sound name "Glass"',
+                        "-e", "end run", text[:240]], check=False, timeout=10)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        log("уведомление не показалось:", e)
     try:   # то же — в Telegram-бот (если подключён): хозяин может быть не у Мака
         import tg_bot
         tg_bot.push(text)
@@ -102,9 +116,19 @@ def daemons() -> list[dict]:
 
 
 def procs() -> list[tuple[int, str]]:
-    r = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=10)
+    try:
+        r = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=10)
+        lines = r.stdout.splitlines()
+    except subprocess.TimeoutExpired:   # 21.12 r3-bugs: под нагрузкой ps не успевал → весь круг сторожа пропускался
+        import psutil
+        lines = []
+        for pr in psutil.process_iter(["pid", "cmdline"]):
+            try:
+                lines.append(f"{pr.info['pid']} {' '.join(pr.info['cmdline'] or [])}")
+            except Exception:  # noqa: BLE001 — процесс исчез
+                continue
     out = []
-    for line in r.stdout.splitlines():
+    for line in lines:
         pid, _, cmd = line.strip().partition(" ")
         if pid.isdigit() and "python" in cmd and int(pid) != os.getpid():
             out.append((int(pid), cmd))
@@ -119,11 +143,113 @@ def running(d: dict, ps: list[tuple[int, str]] | None = None) -> list[int]:
             and not c.lstrip().startswith(("/bin/sh", "sh ", "zsh", "bash"))]
 
 
+LOG_MAX = 10 * 1024 * 1024
+
+
 def start(d: dict) -> int:
-    logf = open(ROOT / "logs" / f"{d['name']}.log", "a")  # noqa: SIM115 — держит дочерний процесс
-    p = subprocess.Popen(["nice", "-n", "10", str(PY), "-u", d["script"], *d.get("args", [])], cwd=ROOT,
-                         stdout=logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+    lf = ROOT / "logs" / f"{d['name']}.log"
+    try:   # 21.12 #311: журнал демона больше 10 МБ → .1 (демон сейчас не работает, файл свободен)
+        if lf.stat().st_size > LOG_MAX:
+            lf.replace(lf.with_name(lf.name + ".1"))
+    except OSError:
+        pass
+    with open(lf, "a") as logf:   # 21.12 #332: у дочернего процесса своя копия дескриптора, сторож свою закрывает
+        p = subprocess.Popen(["nice", "-n", "10", str(PY), "-u", d["script"], *d.get("args", [])], cwd=ROOT,
+                             stdout=logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
     return p.pid
+
+
+def _exists(p: int) -> bool:
+    try:   # своего завершившегося потомка забираем, иначе зомби выглядит живым
+        os.waitpid(p, os.WNOHANG)
+    except (ChildProcessError, OSError):
+        pass
+    try:
+        import psutil
+        return psutil.Process(p).status() != psutil.STATUS_ZOMBIE
+    except Exception:  # noqa: BLE001 — нет psutil / процесса нет
+        try:
+            os.kill(p, 0)
+            return True
+        except OSError:
+            return False
+
+
+def stop(pids: list[int], wait: float = 20.0) -> list[int]:
+    """21.12 #323: TERM, ждать завершения до wait с, потом KILL. Возвращает тех, кто так и не завершился."""
+    for p in pids:
+        try:
+            os.kill(p, 15)
+        except OSError:
+            pass
+    end = time.time() + wait
+    left = [p for p in pids if _exists(p)]
+    while left and time.time() < end:
+        time.sleep(0.3)
+        left = [p for p in left if _exists(p)]
+    for p in left:
+        try:
+            os.kill(p, 9)
+        except OSError:
+            pass
+    if left:
+        time.sleep(0.5)
+    return [p for p in left if _exists(p)]
+
+
+# 21.12 #305: метка «я жив» — демон раз в минуту трогает cache/alive/<имя>; метка старше STALE → завис, перезапуск.
+# Демоны без меток проверяются, как раньше, только по наличию процесса. <имя>.busy — «занят, код не перезагружать».
+ALIVE_DIR = ROOT / "cache" / "alive"
+STALE = 30 * 60
+RELOAD_SKIP = {"yt_channel"}   # 21.12 #329: загрузчик посреди выкладки не прерываем ради новой версии кода
+
+
+def beat(name: str) -> None:
+    try:
+        ALIVE_DIR.mkdir(parents=True, exist_ok=True)
+        (ALIVE_DIR / name).touch()
+    except OSError:
+        pass
+
+
+def nap(name: str, secs: float) -> None:
+    """21.12 #305: долгий сон демона кусками ≤60 с с меткой «я жив» (сон 30 мин без метки сторож счёл бы зависанием)."""
+    end = time.time() + secs
+    while True:
+        beat(name)
+        left = end - time.time()
+        if left <= 0:
+            return
+        time.sleep(min(60.0, left))
+
+
+def _started(pids: list[int]) -> float | None:
+    try:
+        import psutil
+        return min(psutil.Process(p).create_time() for p in pids)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def hung(name: str, pids: list[int], now: float) -> bool:
+    try:
+        age = now - (ALIVE_DIR / name).stat().st_mtime
+    except OSError:
+        return False
+    st = _started(pids)
+    return age > STALE and st is not None and now - st > STALE
+
+
+def stale_code(d: dict, pids: list[int], now: float) -> bool:
+    """21.12 #329: скрипт демона правили после его запуска (и правка улеглась 5 мин) → перезапустить в спокойный момент."""
+    if d["name"] in RELOAD_SKIP or (ALIVE_DIR / f"{d['name']}.busy").exists():
+        return False
+    try:
+        mt = (ROOT / d["script"]).stat().st_mtime
+    except OSError:
+        return False
+    st = _started(pids)
+    return now - mt > 300 and st is not None and mt > st + 5
 
 
 def load_status() -> dict:
@@ -171,6 +297,14 @@ def night_self_improve() -> bool:
     return bool(_yaml("config.yaml").get("self_improve_night", False))
 
 
+def owner_talking(minutes: int = 10) -> bool:
+    """Хозяин говорил с Альтроном меньше minutes минут назад (диалог дня недавно менялся)."""
+    try:
+        return time.time() - (ROOT / "memory" / "dialogs" / f"{dt.date.today()}.md").stat().st_mtime < minutes * 60
+    except OSError:
+        return False
+
+
 def hearing_bench_ready() -> bool:
     """Стенд слуха: записи хозяина / Piper, у новичка wake_bench --quick сам берёт голоса macOS (say)."""
     return any((ROOT / "voice" / "piper").glob("ru_RU-*-medium.onnx")) or Path("/usr/bin/say").exists()   # без Piper — голоса macOS (--quick сам)
@@ -185,22 +319,32 @@ def check(st: dict) -> list[str]:
     for d in daemons():
         s = ds.setdefault(d["name"], {"restarts": []})
         pids = running(d, ps)
+        reload = False
+        if pids and not is_off(d["name"]) and hung(d["name"], pids, now):   # 21.12 #305
+            log(f"{d['name']}: завис (метка «жив» старше {STALE // 60} мин) — перезапуск")
+            notify(f"Демон {d['name']} завис — перезапускаю. Лог: logs/{d['name']}.log")
+            pids = stop(pids)
+        elif pids and not is_off(d["name"]) and stale_code(d, pids, now):   # 21.12 #329
+            log(f"{d['name']}: код обновлён после запуска — перезапускаю на новую версию")
+            pids = stop(pids)
+            reload = not pids
         s["pids"] = pids
         if pids or is_off(d["name"]):
             s["state"] = "off" if (is_off(d["name"]) and not pids) else "ok"
             continue
-        if now < s.get("paused_until", 0):
+        if now < s.get("paused_until", 0) and not reload:
             s["state"] = "paused"
             continue
         s["restarts"] = [t for t in s.get("restarts", []) if now - t < WINDOW]
-        if len(s["restarts"]) >= MAX_RESTARTS:
+        if len(s["restarts"]) >= MAX_RESTARTS and not reload:
             s["paused_until"] = now + PAUSE
             s["state"] = "paused"
             log(f"{d['name']}: падает {MAX_RESTARTS} раз за 30 мин — пауза на час")
             notify(f"Демон {d['name']} постоянно падает — пауза на час. Лог: logs/{d['name']}.log")
             continue
         pid = start(d)
-        s["restarts"].append(now)
+        if not reload:   # перезапуск ради новой версии кода — не падение, в счётчик пауз не идёт
+            s["restarts"].append(now)
         s["state"] = "started"
         s["last_start"] = now
         started.append(d["name"])
@@ -258,8 +402,7 @@ def brief_due(st: dict) -> bool:
     today = now.strftime("%F")
     if st.get("brief_day") == today or (now.hour, now.minute) < (h, m) or now.hour > h + 3:
         return False
-    st["brief_day"] = today
-    return True
+    return True   # 21.12 #325: день отмечает daemon() после отправки — сбой не теряет сводку за день
 
 
 # ---------- команды ----------
@@ -305,15 +448,19 @@ def command(text: str) -> str | None:
             return self_improve.rollback()
     if ASK.search(low):
         return report()
-    m = re.search(r"(присылай|отправляй|делай|включи)\s+(утреннюю\s+|ежедневную\s+)?сводку\s+(каждый день\s+)?(в|к)\s+(\d{1,2})(?::|\.|\s)?(\d{2})?", low)
+    # 21.12 opt №139: «не присылай сводку в 9» находило «присылай сводку в 9» внутри и ВКЛЮЧАЛО сводку
+    m = None if re.search(r"\bне\s+(присылай|отправляй|делай|включай)", low) else re.search(r"(присылай|отправляй|делай|включи)\s+(утреннюю\s+|ежедневную\s+)?сводку\s+(каждый день\s+)?(в|к)\s+(\d{1,2})(?::|\.|\s)?(\d{2})?(?:\s*(?:час\w*\s*)?(утра|дня|вечера|ночи))?", low)
     if m:
         h, mi = int(m.group(5)), int(m.group(6) or 0)
+        if m.group(7):   # nb #67: «сводку в 9 вечера» → 21:00 (было 09:00)
+            from when import part_hour
+            h = part_hour(h, m.group(7))
         if h > 23 or mi > 59:
             return "Не понял время сводки."
         BRIEF_AT.parent.mkdir(parents=True, exist_ok=True)
         BRIEF_AT.write_text(f"{h:02d}:{mi:02d}")
         return f"Хорошо, каждый день в {h:02d}:{mi:02d} пришлю сводку уведомлением."
-    if re.search(r"(не присылай|выключи|отключи)\s+(утреннюю\s+|ежедневную\s+)?сводку", low):
+    if re.search(r"(не\s+(?:присылай|отправляй|делай|включай)|выключи|отключи)\s+(?:мне\s+)?(утреннюю\s+|ежедневную\s+)?сводку", low):
         BRIEF_AT.unlink(missing_ok=True)
         return "Ежедневную сводку выключил."
     m = re.match(r"^(перезапусти|перезагрузи|подними)\s+(демон\w*\s+)?(.+)", low)
@@ -322,13 +469,12 @@ def command(text: str) -> str | None:
         if not name:
             return "Не нашёл такого демона. Скажите «статус демонов»."
         d = next(x for x in daemons() if x["name"] == name)
-        for p in running(d):
-            try:
-                os.kill(p, 15)
-            except OSError:
-                pass
-        time.sleep(1.5)
+        left = stop(running(d))   # 21.12 #323: ждём завершения старого (до 20 с, потом KILL) — иначе два экземпляра
+        if left:
+            return f"Не смог остановить {name} (pid {', '.join(map(str, left))}) — второй не запускаю."
         (OFF_DIR / name).unlink(missing_ok=True)
+        if running(d):   # сторож успел поднять сам
+            return f"Перезапустил {name}."
         pid = start(d)
         return f"Перезапустил {name} (pid {pid})."
     m = re.match(r"^(выключи|останови|включи)\s+демон\w*\s+(.+)", low)
@@ -351,12 +497,47 @@ def command(text: str) -> str | None:
 
 
 # ---------- запуск ----------
-def alive() -> bool:
+def pid_alive(pidfile: Path, script: str) -> bool:
+    """21.12 #300: процесс из pid-файла жив И это именно наш скрипт (после перезагрузки номер мог достаться чужому)."""
     try:
-        os.kill(int(PID.read_text()), 0)
-        return True
+        pid = int(pidfile.read_text().strip())
     except (OSError, ValueError):
         return False
+    if pid == os.getpid():
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:
+        cmd = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, timeout=5).stdout
+    except Exception:  # noqa: BLE001 — не смогли проверить: считаем живым, как раньше
+        return True
+    return script in cmd
+
+
+def own_pid(pidfile: Path) -> None:
+    """Записать свой pid и убрать файл при выходе (в том числе по SIGTERM)."""
+    import atexit
+    import signal
+    pidfile.parent.mkdir(parents=True, exist_ok=True)
+    pidfile.write_text(str(os.getpid()))
+
+    def _rm() -> None:
+        try:
+            if pidfile.read_text().strip() == str(os.getpid()):
+                pidfile.unlink()
+        except OSError:
+            pass
+    atexit.register(_rm)
+    try:
+        signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+    except ValueError:   # не главный поток
+        pass
+
+
+def alive() -> bool:
+    return pid_alive(PID, "supervisor.py")
 
 
 def ensure() -> bool:
@@ -369,9 +550,9 @@ def ensure() -> bool:
 
 def daemon() -> None:
     if alive():
+        log(f"сторож: уже работает (pid {PID.read_text().strip()}) — второй не запускаю")
         return
-    PID.parent.mkdir(parents=True, exist_ok=True)
-    PID.write_text(str(os.getpid()))
+    own_pid(PID)
     log("сторож: старт")
     while True:
         st = load_status()
@@ -386,12 +567,14 @@ def daemon() -> None:
         try:
             if brief_due(st):
                 notify(brief())
+                st["brief_day"] = dt.datetime.now().strftime("%F")
                 log("сводка отправлена")
         except Exception as e:  # noqa: BLE001
             log("brief error:", e)
         try:   # ночная уборка памяти (дубли/противоречия), в отдельном потоке — проверка демонов не ждёт
             now = dt.datetime.now()
-            if (now.hour, now.minute) >= (4, 40) and now.hour < 7 and st.get("tidy_day") != now.strftime("%F"):
+            # 21.12 #299: без верхней границы (ночью Мак спит) — с 04:40 или как только проснётся, но не во время разговора
+            if (now.hour, now.minute) >= (4, 40) and st.get("tidy_day") != now.strftime("%F") and not owner_talking():
                 st["tidy_day"] = now.strftime("%F")
                 import threading
                 import memory_tidy
@@ -406,6 +589,17 @@ def daemon() -> None:
                 threading.Thread(target=hearing_check, daemon=True).start()
         except Exception as e:  # noqa: BLE001
             log("hearing error:", e)
+        try:   # 21.12 hub: дообучение слуха (tools/asr_train.py night) — раз в сутки с 22:50 (в 23:00 берёт замок GPU раньше own_brain_r2); сам ждёт зарядку ≥90 Вт и свободный GPU
+            now = dt.datetime.now()
+            if _yaml("config.yaml").get("asr_train_night", True) and (now.hour, now.minute) >= (22, 50) \
+                    and st.get("asr_night_day") != now.strftime("%F") and (ROOT / "cache" / "asr_train" / "index.jsonl").exists():
+                st["asr_night_day"] = now.strftime("%F")
+                with (ROOT / "cache" / "asr_train" / "night.out").open("a") as fh:
+                    subprocess.Popen(["nice", "-n", "10", str(PY), "tools/asr_train.py", "night", "07:00"], cwd=ROOT,
+                                     stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+                log("слух: ночное дообучение запущено (ждёт зарядку и GPU)")
+        except Exception as e:  # noqa: BLE001
+            log("asr_train error:", e)
         try:   # ночное самоулучшение (core/self_improve.py): с 03:30 до 09:00, раз в сутки, отдельным процессом
             now = dt.datetime.now()
             if night_self_improve() and (now.hour, now.minute) >= (3, 30) and now.hour < 9 and st.get("si_day") != now.strftime("%F"):

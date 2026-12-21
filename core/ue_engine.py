@@ -32,8 +32,53 @@ def log(m: str) -> None:
     print(time.strftime("%H:%M:%S"), m, flush=True)
 
 
+UPROJECT = {"FileVersion": 3, "EngineAssociation": "", "Category": "",
+            "Description": "Altron: headless vehicle videos (Movie Render Queue)",
+            "Plugins": [{"Name": n, "Enabled": True} for n in (
+                "PythonScriptPlugin", "EditorScriptingUtilities", "SequencerScripting", "MovieRenderPipeline",
+                "Interchange", "InterchangeEditor", "InterchangeAssets")]}
+ENGINE_INI = """[/Script/Engine.RendererSettings]
+r.DynamicGlobalIlluminationMethod=1
+r.ReflectionMethod=1
+r.GenerateMeshDistanceFields=True
+r.Shadow.Virtual.Enable=1
+r.DefaultFeature.AutoExposure.ExtendDefaultLuminanceRange=True
+r.AllowStaticLighting=False
+
+[/Script/MacTargetPlatform.MacTargetSettings]
+MaxShaderLanguageVersion=8
+"""
+INIT_PY = """# Альтрон: при старте редактора с env ALTRON_UE_SCRIPT выполняем этот скрипт (редактор не закрывается сам, как с -ExecutePythonScript).
+# В дочернем процессе рендера (-game, -MoviePipeline...) не запускаем.
+import os
+import unreal
+cl = unreal.SystemLibrary.get_command_line().lower()
+p = os.environ.get("ALTRON_UE_SCRIPT")
+if p and os.path.exists(p) and "-game" not in cl and "moviepipeline" not in cl:
+    exec(compile(open(p, encoding="utf-8").read(), p, "exec"), {"__name__": "__altron__"})
+"""
+
+
+def ensure_project() -> bool:
+    """21.12: папку cache/ue кто-то вычистил 18–20.12 → Unreal «недоступен» → вся техника молча шла в запасной Blender
+    (студия, 2–3 ч рендера, брак). Проект — это 4 маленьких файла; если их нет — создаём заново."""
+    d = PROJ.parent
+    try:
+        files = {PROJ: json.dumps(UPROJECT, indent=1), d / "Config" / "DefaultEngine.ini": ENGINE_INI,
+                 d / "Config" / "DefaultEditor.ini": "[/Script/UnrealEd.EditorLoadingSavingSettings]\nbRestoreOpenAssetTabsOnRestart=False\n",
+                 d / "Content" / "Python" / "init_unreal.py": INIT_PY}
+        for f, txt in files.items():
+            if not f.exists():
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(txt, encoding="utf-8")
+                log(f"Unreal: восстановлен файл проекта {f.name}")
+    except OSError as e:
+        log(f"Unreal: проект не создать ({e})")
+    return PROJ.exists()
+
+
 def available() -> bool:
-    return EDITOR.exists() and PROJ.exists()
+    return EDITOR.exists() and ensure_project()
 
 
 def busy() -> list[str]:
@@ -42,15 +87,60 @@ def busy() -> list[str]:
     return [c[:120] for c in r if ("Blender -b" in c and "tank_prep" not in c) or ("UnrealEditor " in c and "Services" not in c)]
 
 
+LOCK = ROOT / "cache" / "ue" / "render.lock"
+_LK: dict = {"fh": None}
+
+
+def ue_running() -> list[str]:
+    r = subprocess.run(["ps", "-ax", "-o", "pid=,command="], capture_output=True, text=True).stdout.splitlines()
+    return [c.strip()[:120] for c in r if "UnrealEditor " in c and "Services" not in c]
+
+
+def acquire(max_wait: float = 6 * 3600, who: str = "") -> bool:
+    """07.12: общий замок тяжёлого рендера (Blender/Unreal) для всех процессов — flock на cache/ue/render.lock.
+    Держится до release() или выхода процесса. Чужие процессы не трогаем — ждём. Повторный вызов в том же процессе — без ожидания."""
+    import fcntl
+    if _LK["fh"] is not None:
+        return True
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(LOCK, "a+")
+    t0 = time.time(); said = False
+    while True:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            if not said:
+                fh.seek(0); log(f"рендер занят ({fh.read().strip()[:80]}) — жду"); said = True
+            if time.time() - t0 > max_wait:
+                fh.close()
+                return False
+            time.sleep(2)
+    fh.seek(0); fh.truncate(); fh.write(f"{os.getpid()} {who or ' '.join(sys.argv[:3])[-80:]} {time.strftime('%d.%m %H:%M:%S')}\n"); fh.flush()
+    _LK["fh"] = fh
+    while ue_running() and time.time() - t0 < max_wait:   # редактор, запущенный в обход замка (старый код), — ждём
+        time.sleep(2)
+    return True
+
+
+def release() -> None:
+    import fcntl
+    fh = _LK["fh"]
+    if fh is not None:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_UN); fh.close()
+        finally:
+            _LK["fh"] = None
+
+
 def wait_free(max_wait: float = 6 * 3600) -> None:
-    t0 = time.time()
-    while busy() and time.time() - t0 < max_wait:
-        time.sleep(30)
+    """Ждать очереди на тяжёлый рендер и занять её (замок до release()/render_game()/выхода процесса)."""
+    acquire(max_wait)
 
 
 def prep(out_glb: Path, seconds: float = 8, fps: int = 24, speed: float = 1.3, glb: Path = FIREFLY_GLB) -> dict:
     a = {"glb": str(glb), "out": str(out_glb), "seconds": seconds, "fps": fps, "speed": speed, "check": 1, "jetfmt": 1}
-    r = subprocess.run(["nice", "-n", "10", BLENDER, "-b", "--factory-startup", "--python", str(REC / "tank_prep.py")],
+    r = __import__('quiet_run').run(["nice", "-n", "10", BLENDER, "-b", "--factory-startup", "--python", str(REC / "tank_prep.py")],
                        env=dict(os.environ, ALTRON_ARGS=json.dumps(a)), capture_output=True, text=True, timeout=1800)
     info, chk, tj = {}, {}, None
     for ln in r.stdout.splitlines():
@@ -89,6 +179,7 @@ def unreal(glb: Path, frames_dir: Path, frames: int, fps: int = 24, w: int = 720
 
 def run_ue(script: str, args: dict, log: Path, timeout: int = 4 * 3600) -> dict:
     """Редактор UE с нашим скриптом (через Content/Python/init_unreal.py), ждём выхода, строки «UETANK …» из лога."""
+    acquire()
     t0 = time.time()
     with log.open("w") as fh:
         p = subprocess.run([str(EDITOR), str(PROJ), "-unattended", "-nosplash", "-NoSound", "-stdout", "-FullStdOutLogOutput",
@@ -100,12 +191,16 @@ def run_ue(script: str, args: dict, log: Path, timeout: int = 4 * 3600) -> dict:
 
 def render_game(map_: str, seq: str, cfg: str, log: Path, w: int = 720, h: int = 1280, timeout: int = 4 * 3600) -> dict:
     """Рендер Movie Render Queue отдельным процессом -game (в редакторе через PIE на Mac кадры чёрные)."""
+    acquire()
     t0 = time.time()
-    with log.open("w") as fh:
-        p = subprocess.run([str(EDITOR), str(PROJ), map_, "-game", f"-LevelSequence={seq}", f"-MoviePipelineConfig={cfg}",
+    try:
+        with log.open("w") as fh:
+            p = subprocess.run([str(EDITOR), str(PROJ), map_, "-game", f"-LevelSequence={seq}", f"-MoviePipelineConfig={cfg}",
                             "-windowed", f"-ResX={w // 2}", f"-ResY={h // 2}", "-unattended", "-nosplash", "-NoSound",
                             "-NoTextureStreaming", "-stdout", "-FullStdOutLogOutput", "-log"],
-                           stdout=fh, stderr=subprocess.STDOUT, timeout=timeout)
+                               stdout=fh, stderr=subprocess.STDOUT, timeout=timeout)
+    finally:
+        release()   # рендер — последний шаг Unreal: очередь свободна
     return {"code": p.returncode, "secs": round(time.time() - t0)}
 
 
@@ -125,7 +220,7 @@ def jet(only: str = "B1,B2,B3,B4", w: int = 720, h: int = 1280, vdir: Path = JET
         import shutil
         for sfx in (".glb", "_anim.json"):
             shutil.copy2(Path(reuse) / ("jet" + sfx), str(base) + sfx)
-    r = subprocess.CompletedProcess([], 0, stdout="JETREC " + json.dumps({"reused": reuse}), stderr="") if reuse else subprocess.run(["nice", "-n", "10", BLENDER, "-b", "--factory-startup", "--python", str(REC / "jet_record.py"), "--",
+    r = subprocess.CompletedProcess([], 0, stdout="JETREC " + json.dumps({"reused": reuse}), stderr="") if reuse else __import__('quiet_run').run(["nice", "-n", "10", BLENDER, "-b", "--factory-startup", "--python", str(REC / "jet_record.py"), "--",
                         str(vdir), str(base)] + sel, capture_output=True, text=True, timeout=3 * 3600)
     rec = next((json.loads(l[7:]) for l in r.stdout.splitlines() if l.startswith("JETREC ")), None)
     if not rec:

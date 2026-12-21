@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import collections
+import os
 import queue
 import re
 import subprocess
@@ -42,6 +43,18 @@ class Echo:
     def played(self, t: float, rms: float) -> None:
         with self.lock:
             self.levels.append((t, rms))
+            now = time.time()
+            if now - getattr(self, "_hud_t", 0.0) < 0.1 or os.environ.get("ALTRON_SELFTEST"):
+                return
+            self._hud_t = now
+            rows = [f"{a:.3f} {b:.4f}" for a, b in self.levels if a > now - 0.3]
+        try:   # V3: громкость своего голоса по времени звучания — для волны в чёлке (Altron Mini → ui/notch.html)
+            p = "/tmp/altron-hud/out"
+            with open(p + ".tmp", "w") as f:
+                f.write("\n".join(rows[-60:]))
+            os.replace(p + ".tmp", p)
+        except OSError:
+            pass
 
     def said(self, text: str) -> None:
         now = time.time()
@@ -158,28 +171,42 @@ EARCONS = {
 }
 
 
-def fx(a: np.ndarray, kind: str, t0: float = 0.0) -> np.ndarray:
-    """Эффект голоса (DSP): robot — кольцевая модуляция, radio — полоса 300–3400 Гц, deep — ниже на полтона+эхо."""
+def fx(a: np.ndarray, kind: str, t0: float = 0.0, state: dict | None = None) -> np.ndarray:
+    """Эффект голоса (DSP): robot — кольцевая модуляция, radio — полоса 300–3400 Гц, deep — ниже на полтона+эхо.
+    state — общий словарь на всю фразу (audit #187: фильтр и эхо продолжаются между кусками, без щелчков)."""
     if not kind or not len(a):
         return a
+    st = state if state is not None else {}
     if kind == "robot":
         t = t0 + np.arange(len(a)) / SR
         return (a * (0.55 + 0.45 * np.sin(2 * np.pi * 55 * t))).astype(np.float32)
     if kind == "radio":
         from scipy.signal import butter, sosfilt
         sos = butter(4, [300, 3400], "bandpass", fs=SR, output="sos")
-        return np.clip(sosfilt(sos, a) * 1.6, -0.9, 0.9).astype(np.float32)
+        y, st["zi"] = sosfilt(sos, a, zi=st.get("zi", np.zeros((sos.shape[0], 2))))
+        return np.clip(y * 1.6, -0.9, 0.9).astype(np.float32)
     if kind == "deep":
-        d = int(SR * 0.06)
-        out = np.copy(a)
-        out[d:] += 0.25 * a[:-d]
-        return out.astype(np.float32)
+        # ниже на полтона: читаем вход медленнее (шаг 2^(-1/12)), позиция и остаток — в state
+        buf = np.concatenate([st.get("buf", np.zeros(0, np.float32)), a.astype(np.float32)])
+        r, p0 = 2 ** (-1 / 12), st.get("pos", 0.0)
+        pos = np.arange(p0, len(buf) - 1, r)
+        if not len(pos):
+            st["buf"] = buf
+            return np.zeros(0, np.float32)
+        low = np.interp(pos, np.arange(len(buf)), buf).astype(np.float32)
+        nxt = pos[-1] + r
+        st["buf"], st["pos"] = buf[int(nxt):], nxt - int(nxt)
+        d = int(SR * 0.06)                                       # эхо 60 мс с хвостом прошлого куска
+        src = np.concatenate([st.get("tail", np.zeros(d, np.float32)), low])
+        st["tail"] = src[-d:]
+        return (low + 0.25 * src[:len(low)]).astype(np.float32)
     return a
 
 
 PAUSE = threading.Event()        # перебивание как пауза: хозяин заговорил поверх ответа — ждём, не обрываем
 PAUSE_T = [0.0]                  # когда поставили паузу (дольше pause_max — сама снимается)
 ACK_UNTIL = {"t": 0.0}            # до какого времени звучит мгновенный отклик (ответ ждёт его конца)
+SOUND_AT = {"t": 0.0}             # 21.12 audit #157б: когда первый кусок ответа правда зазвучит (с AEC — после очереди)
 
 
 def say_now(text: str, cfg: dict) -> bool:
@@ -217,12 +244,15 @@ def _out(a: np.ndarray) -> None:
 
 
 # ---------- синтез кусками ----------
-def synth_chunks(text: str, cfg: dict, fast: bool, lang: str | None, stopped):
+def synth_chunks(text: str, cfg: dict, fast: bool, lang: str | None, stopped, prev: str | None = None):
     """Фраза → куски float32 @22050.
     Русский: ElevenLabs потоком → Edge TTS (Dmitry, бесплатно) → офлайн (Silero/Piper/say).
     Узбекский: Edge TTS (Sardor; uz_tts: elevenlabs — наоборот) → ElevenLabs. Silero для uz не берём (CC-NC, только ru)."""
     import voice_cloud
-    lang = lang or voice.language(text) or "ru"
+    if not voice.clean(text):          # 21.12: фраза — только код/метка «bash» — не синтезировать, не ждать повторов
+        return
+    _auto = voice.language(text)       # audit #165: латиница без узбекского — en, а не ru
+    lang = (lang if lang and not (lang == "ru" and _auto == "") else "") or _auto or "en"
     if voice.main_voice(cfg)["engine"] == "free":    # нет ключа ElevenLabs: сразу бесплатный голос, без сети
         if lang == "uz" and cfg.get("edge_tts", True) and not voice.offline():
             a = voice_cloud.edge_tts_pcm(text, "uz", cfg.get("edge_voice_uz"), SR)
@@ -243,7 +273,7 @@ def synth_chunks(text: str, cfg: dict, fast: bool, lang: str | None, stopped):
             yield from _wav_chunks(text, cfg)
         return
     if voice.main_voice(cfg)["strict"] and cfg.get("voice_engine") in ("elevenlabs", "openai"):
-        yield from _strict_chunks(text, cfg, fast, lang, stopped)
+        yield from _strict_chunks(text, cfg, fast, lang, stopped, prev)
         return
     edge_first = lang == "uz" and cfg.get("uz_tts", "elevenlabs") == "edge"
     if edge_first and cfg.get("edge_tts", True) and not voice.offline():
@@ -258,7 +288,7 @@ def synth_chunks(text: str, cfg: dict, fast: bool, lang: str | None, stopped):
         return
     got, parts = False, []
     if cfg.get("voice_engine") == "elevenlabs":
-        for b in voice.eleven_stream(text, cfg, fast=fast, lang=lang):
+        for b in voice.eleven_stream(text, cfg, fast=fast, lang=lang, prev=prev):
             if stopped():
                 return
             got = True
@@ -266,8 +296,10 @@ def synth_chunks(text: str, cfg: dict, fast: bool, lang: str | None, stopped):
             parts.append(a)
             yield a
         if got:
-            if len(text) <= voice_cache.MAX_CHARS and fast:   # короткие фразы — в кэш (голос «турбо»)
+            if voice.stream_ok() and len(text) <= voice_cache.MAX_CHARS and fast and not prev:   # короткие — в кэш (audit #172: только целые)
                 voice_cache.put(text, cfg, np.concatenate(parts))
+            elif not voice.stream_ok():
+                voice.note_fallback(f"cut {sum(map(len, parts)) / SR:.1f}s", text)
             return
     if not edge_first and cfg.get("edge_tts", True) and not stopped() and not voice.offline():   # ElevenLabs не ответил / кончились кредиты
         a = voice_cloud.edge_tts_pcm(text, lang if lang == "uz" else "ru",
@@ -275,8 +307,11 @@ def synth_chunks(text: str, cfg: dict, fast: bool, lang: str | None, stopped):
         if a is not None:
             yield a
             return
-    if lang == "uz" or stopped():
+    if stopped():
         return
+    if lang == "uz":                         # audit #175: узбекского запасного голоса нет — честная фраза по-русски
+        voice.note_fallback("uz-offline", text)
+        text = voice.UZ_OFFLINE
     tmp = Path(voice.ROOT) / "cache" / "audio" / f"say-{time.time_ns()}.wav"
     tmp.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -332,7 +367,17 @@ def _wav_chunks(text: str, cfg: dict):
         tmp.unlink(missing_ok=True)
 
 
-def _strict_chunks(text: str, cfg: dict, fast: bool, lang: str, stopped):
+def _rest_of(text: str, secs: float, cfg: dict) -> str:
+    """Какой хвост фразы не успел прозвучать за secs (оценка ~15 знаков/с с учётом tts_speed; берём с запасом)."""
+    words = text.split()
+    total = max(0.5, len(text) / (15.0 * float(cfg.get("tts_speed", 1.0) or 1.0)))
+    frac = secs / total
+    if frac >= 0.9 or len(words) < 2:
+        return ""
+    return " ".join(words[int(len(words) * frac):])
+
+
+def _strict_chunks(text: str, cfg: dict, fast: bool, lang: str, stopped, prev: str | None = None):
     """Один голос (voice.main_voice): кэш → ElevenLabs потоком → повтор тем же голосом (полный запрос) →
     только если облака нет совсем — Silero (ru). Edge/Piper/say не звучат: лучше пауза, чем чужой голос."""
     import voice_cache
@@ -342,7 +387,7 @@ def _strict_chunks(text: str, cfg: dict, fast: bool, lang: str, stopped):
         return
     for attempt in (0, 1):
         got, parts = False, []
-        for b in voice.eleven_stream(text, cfg, fast=fast, lang=lang):
+        for b in voice.eleven_stream(text, cfg, fast=fast, lang=lang, prev=prev):
             if stopped():
                 return
             got = True
@@ -350,9 +395,17 @@ def _strict_chunks(text: str, cfg: dict, fast: bool, lang: str, stopped):
             parts.append(a)
             yield a
         if got:
-            if len(text) <= voice_cache.MAX_CHARS and fast:
-                voice_cache.put(text, cfg, np.concatenate(parts))
-            return
+            if voice.stream_ok():
+                if len(text) <= voice_cache.MAX_CHARS and fast and not prev:   # с подсказкой интонация «продолжения» — не в кэш
+                    voice_cache.put(text, cfg, np.concatenate(parts))
+                return
+            secs = sum(map(len, parts)) / SR     # audit #171: поток оборвался посреди фразы — досказать остаток
+            voice.note_fallback(f"cut {secs:.1f}s", text)
+            rest = _rest_of(text, secs, cfg)
+            if not rest or stopped():
+                return
+            prev, text = text[: len(text) - len(rest)].strip() or prev, rest
+            continue
         if stopped() or voice.offline():
             break
         time.sleep(0.3)                          # сбой потока — тот же голос ещё раз
@@ -386,10 +439,15 @@ class Session:
         self.texts: queue.Queue = queue.Queue()
         self.plays: queue.Queue = queue.Queue()
         self.n = 0
+        self.prev: str | None = None     # прошлая фраза этого ответа — подсказка интонации синтезу
         self.spoken: list[str] = []      # фразы, которые реально начали звучать (в историю — только они)
         self.outcome = ""                # единственный исход реплики: done | stopped | failed
         self.until = 0.0
         self.stream = None
+        self.failed = False              # audit #173: звуковой выход не открылся — исход failed, а не «сказал»
+        if voice.main_voice(cfg)["strict"] and cfg.get("voice_engine", "elevenlabs") == "elevenlabs" \
+                and not os.environ.get("ALTRON_SELFTEST"):
+            voice.silero_warm()          # 21.12: запасной голос тёплым — сбой облака не даёт +3 с к первому звуку
         self.opener = threading.Thread(target=self._open, daemon=True)   # открыть карту, пока думает мозг
         self.opener.start()
         self.fetcher = threading.Thread(target=self._fetch, daemon=True)
@@ -405,8 +463,13 @@ class Session:
             self.stream = sd.OutputStream(samplerate=SR, channels=1, dtype="float32", latency="low",
                                           blocksize=0, device=dev)
             self.stream.start()
-        except Exception:  # noqa: BLE001
-            self.stream = None
+        except Exception as e:  # noqa: BLE001
+            self.stream, self.failed = None, True
+            try:
+                import altron as _A
+                _A.log("voice_out_error", error=str(e)[:200])
+            except Exception:  # noqa: BLE001
+                pass
 
     def say(self, text: str) -> None:
         self.texts.put(text)
@@ -420,24 +483,33 @@ class Session:
                 continue
             q: queue.Queue = queue.Queue()
             q.text = t                   # type: ignore[attr-defined]
+            if self.n == 0:              # 21.12 opt: замер первого звука (журнал tts_first)
+                self.t_say, self.t_synth = time.time(), 0.0
             self.plays.put(q)
-            ECHO.said(t)
             try:
-                pos = 0.0
-                for a in synth_chunks(t, self.cfg, fast=self.n < self.cfg.get("voice_fast_sentences", 1),
-                                      lang=self.lang, stopped=self.stopped):
+                pos, fxs = 0.0, {}
+                # 21.12 «голос рвётся»: первая фраза шла быстрой моделью, остальные обычной — другой тембр и первый
+                # звук на 0,6 с позже (пауза после короткой фразы). Теперь весь ответ одной моделью + подсказка прошлой фразы.
+                for a in synth_chunks(t, self.cfg, fast=self.n < self.cfg.get("voice_fast_sentences", 99),
+                                      lang=self.lang, stopped=self.stopped, prev=self.prev):
+                    if self.n == 0 and not getattr(self, "t_synth", 1.0):
+                        self.t_synth = time.time() - self.t_say   # первый кусок звука готов (кэш или облако)
                     if self.cfg.get("voice_fx"):
-                        a = fx(a, self.cfg["voice_fx"], pos)
+                        a = fx(a, self.cfg["voice_fx"], pos, fxs)
                         pos += len(a) / SR
                     q.put(a)
             finally:
                 q.put(None)
                 self.n += 1
+                self.prev = t
         self.plays.put(None)
 
     def _lead(self) -> float:
         """Сколько секунд звука уже отдано в динамики и ещё не прозвучало."""
-        return (AEC.until if AEC.alive else self.until) - time.time()
+        if AEC.alive:
+            return AEC.until - time.time()
+        lat = float(self.stream.latency) if self.stream is not None else 0.0   # audit #178: буфер карты — тоже запас
+        return self.until + lat - time.time()
 
     def _play(self) -> None:
         """Фразы по очереди в ОДИН открытый поток. Против щелчков и «рывков»:
@@ -451,7 +523,7 @@ class Session:
             while (q := self.plays.get()) is not None:
                 if first:                          # первая фраза — меньше ждём: важна скорость первого звука
                     preroll = min(preroll, int(SR * self.cfg.get("voice_preroll_first", 0.2)))
-                elif preroll < int(SR * 0.35):
+                else:                              # audit #178: запас после недогруза не тянется на весь ответ
                     preroll = int(SR * self.cfg.get("voice_preroll", 0.35))
                 buf, ended, started, fade_in = np.zeros(0, np.float32), False, False, True
                 got = time.time()
@@ -471,6 +543,7 @@ class Session:
                     if not getattr(q, "said", False):
                         q.said = True            # type: ignore[attr-defined]
                         self.spoken.append(getattr(q, "text", ""))
+                        ECHO.said(getattr(q, "text", ""))   # audit #186: в spoken.log — когда начала звучать
                     while PAUSE.is_set() and not self.stopped() and \
                             time.time() - PAUSE_T[0] < self.cfg.get("pause_max", 1.5):
                         time.sleep(0.02)
@@ -483,6 +556,7 @@ class Session:
                             sl = _fade(sl, False, True)
                         self._write(sl, first)
                         first = False
+                        got = time.time()          # 21.12: отсчёт «сеть молчит» — от конца записи, а не от получения куска
                     if ended:
                         if len(buf) and not self.stopped():
                             self._write(_fade(np.pad(buf, (0, SLICE - len(buf))) if len(buf) < SLICE else buf,
@@ -490,18 +564,29 @@ class Session:
                             first = False
                         break
                     # сеть не успевает — мягко замолчать (без AEC поток пишет «впритык», ждём 40 мс тишины от сети)
-                    if len(buf) and self._lead() < 0.05 and (AEC.alive or time.time() - got > 0.04):
+                    # 21.12 «голос рвётся»: без AEC запись в карту блокирует на длину звука, и «40 мс без данных» было
+                    # истинно всегда → ложный обрыв с затуханием каждые ~0,8 с при уже загруженном звуке. Теперь —
+                    # только если очередь синтеза правда пуста.
+                    if len(buf) and q.empty() and self._lead() < 0.05 and (AEC.alive or time.time() - got > 0.04):
                         self._write(_fade(buf, fade_in, True), first)
                         first, buf, fade_in, started = False, np.zeros(0, np.float32), True, False
-                        preroll = int(SR * 0.8)                     # дальше копить больше: без «рывков»
+                        preroll = int(SR * self.cfg.get("voice_preroll_underrun", 0.5))   # audit #178: было 0,8 с — пауза посреди слова
+                        try:                                        # 21.12: «голос рвётся» — теперь это видно в журнале
+                            import altron as _A
+                            _A.log("voice_underrun", text=getattr(q, "text", "")[:60], n=len(self.spoken))
+                        except Exception:  # noqa: BLE001
+                            pass
                 if self.stopped():
                     if not AEC.alive and self.stream is not None and len(buf):   # мягкий стоп без AEC
                         try:
                             self.stream.write(_fade(buf[: int(SR * 0.025)], False, True).reshape(-1, 1))
                         except Exception:  # noqa: BLE001
                             pass
-                    while q.get() is not None:   # дочитать очередь, чтобы синтез не завис
-                        pass
+                    while not ended:             # дочитать очередь (audit #151: None мог быть уже вынут — не ждать вечно)
+                        try:
+                            ended = q.get(timeout=1.0) is None
+                        except queue.Empty:
+                            break
             if self.stream is not None and not self.stopped():
                 time.sleep(max(0.0, float(self.stream.latency)) + 0.05)   # дозвучать буфер
             while AEC.alive and not self.stopped() and AEC.until > time.time():
@@ -519,11 +604,22 @@ class Session:
 
     def _write(self, s: np.ndarray, first: bool) -> None:
         rms = float(np.sqrt(np.mean(s ** 2)))
+        t_w = time.time()
         if first and not AEC.alive:          # мгновенный отклик ещё звучит — дождаться (через AEC очередь общая)
             while ACK_UNTIL["t"] > time.time() and not self.stopped():
                 time.sleep(0.02)
+        if first and hasattr(self, "t_say"):   # 21.12 opt: из чего сложился первый звук ответа
+            try:
+                import altron as _A
+                ack = max(time.time() - t_w, (AEC.until - time.time()) if AEC.alive else 0.0)
+                _A.log("tts_first", synth=round(self.t_synth, 3), ack_wait=round(max(0.0, ack), 3),
+                       total=round(time.time() + max(0.0, ack if AEC.alive else 0.0) - self.t_say, 3),
+                       chars=len(self.spoken[0]) if self.spoken else 0)
+            except Exception:  # noqa: BLE001
+                pass
         if first:
             LIGHTS.start()
+            SOUND_AT["t"] = max(time.time() + 0.02, AEC.until) if AEC.alive else time.time()   # audit #157б
             if self.on_sound:
                 self.on_sound()
         LIGHTS.level = rms
@@ -541,9 +637,10 @@ class Session:
         lat = float(self.stream.latency) if self.stream is not None else 0.0
         ECHO.played(time.time() + lat, rms)
         self.until = max(self.until, time.time()) + len(s) / SR
+        if self.stream is None and not self.failed:
+            self._open()                 # audit #173: AEC умер посреди ответа — обычный выход на лету
         if self.stream is None:
-            time.sleep(len(s) / SR)
-            return
+            return                       # выхода нет: исход failed (wait), не «говорим в тишину»
         try:
             self.stream.write(s.reshape(-1, 1))
         except Exception:  # noqa: BLE001 — сменилось устройство вывода: открыть заново
@@ -553,5 +650,5 @@ class Session:
         while self.player.is_alive() and not self.stopped():
             self.player.join(0.1)
         self.player.join(1.0)
-        self.outcome = "stopped" if self.stopped() else ("done" if self.spoken else "failed")
+        self.outcome = "stopped" if self.stopped() else ("done" if self.spoken and not self.failed else "failed")
         return self.outcome

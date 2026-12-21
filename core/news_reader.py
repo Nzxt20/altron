@@ -232,7 +232,9 @@ def daemon() -> None:
             pass
     PID.write_text(str(os.getpid()))
     out(f"news_reader: старт, каждые {HOURS} ч")
+    import supervisor   # 21.12 audit #305: метка «я жив» для сторожа
     while True:
+        supervisor.beat("news_reader")
         st = load()
         last = dt.datetime.fromisoformat(st["last_run"]) if st.get("last_run") else None
         if not last or dt.datetime.now() - last >= dt.timedelta(hours=HOURS):

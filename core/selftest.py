@@ -10,6 +10,56 @@ import no_launch  # noqa: F401,E402 — 02.12: фон/самотест не от
 import os
 os.environ["ALTRON_SELFTEST"] = "1"   # 01.12: тесты не меняют яркость/звук/Wi-Fi настоящего Мака
 
+
+def _queue() -> None:
+    """21.12 r3-bugs: один прогон за раз на всю машину. В 01:34 шло 6 параллельных selftest из разных чатов —
+    они ломали друг другу «забудь»/«отмену напоминаний» и тормозили живой слух (распознавание до 15 с).
+    Замок — flock на cache/selftest.lock (снимается сам, если процесс умер). Плюс уступаем живой речи (live.flag < 120 с)."""
+    import fcntl
+    import time as _t
+    root = Path(__file__).resolve().parent.parent
+    lock = (root / "cache" / "selftest.lock").open("a+")
+    t0 = _t.time()
+    try:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.seek(0)
+        who = lock.read().strip() or "?"
+        print(f"⏳ selftest: идёт другой прогон ({who}) — жду очереди, параллельно не запускаюсь", flush=True)
+        while True:   # 21.12: ждём не вечно — зависший держатель вешал всю очередь (10 прогонов по 15+ минут)
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if _t.time() - t0 > 600:
+                    print(f"⏳ selftest: очередь занята больше 10 минут ({who}) — не запускаюсь, повторите позже", flush=True)
+                    raise SystemExit(75)
+                _t.sleep(2)
+        print(f"⏳ selftest: дождался очереди за {_t.time() - t0:.0f} с", flush=True)
+    lock.seek(0)
+    lock.truncate()
+    lock.write(f"pid {os.getpid()} с {_t.strftime('%H:%M:%S')}")
+    lock.flush()
+    globals()["_LOCK"] = lock   # держим открытым до конца процесса
+    live = root / "cache" / "live.flag"
+    said = False
+    while _t.time() - t0 < 900:
+        try:
+            fresh = _t.time() - live.stat().st_mtime < 120
+        except OSError:
+            fresh = False
+        if not fresh:
+            break
+        if not said:
+            print("⏳ selftest: хозяин сейчас разговаривает с Альтроном (live.flag < 120 с) — жду тишины", flush=True)
+            said = True
+        _t.sleep(10)
+
+
+if __name__ == "__main__":
+    from pathlib import Path   # noqa: E402 — нужен до общего импорта ниже
+    _queue()
+
 import datetime as dt
 import sys
 import tempfile
@@ -42,12 +92,13 @@ CHECKS = [
     ("агент", "агент переводчик: спасибо за подписку", lambda r: len(r) > 3 and "нет" not in r.lower()[:20]),
     ("напоминание", "напомни через 1 минуту тест самопроверки", ok_any("напомню")),
     ("список напоминаний", "какие напоминания", ok_any("тест самопроверки")),
-    ("отмена напоминаний", "удали напоминания", ok_any("удалены")),
+    # 21.12 r3-bugs: «удали напоминания» без «все» теперь переспрашивает (защита skills) — тест удаляет только своё
+    ("отмена напоминаний", "удали напоминания про тест самопроверки", ok_any("удалены", "Удалил")),
     ("опасное: вопрос", "выключи компьютер", ok_any("точно")),
     ("опасное: отказ", "нет", ok_any("отменил")),
     ("стоп", "стоп", ok_any("молчу")),
     ("напоминание утром", "напомни в 9 утра тест самопроверки 2", ok_any("09:00")),
-    ("отмена напоминаний 2", "удали напоминания", ok_any("удалены")),
+    ("отмена напоминаний 2", "удали напоминания про тест самопроверки", ok_any("удалены", "Удалил")),
     ("музыка: что играет", "что играет", ok_any("играет")),
     ("очистка (скан)", "очисти мак", ok_any("освободить", "чистый")),
     ("агент тикток", "агент тикток: 3 идеи про бюджетные телефоны", lambda r: len(r) > 40 and "нет." not in r[:30]),
@@ -67,7 +118,7 @@ CHECKS = [
     ("тёмная тема (не яркость)", "включи тёмную тему", lambda r: "тем" in r.lower() and "ркост" not in r.lower()),
     ("новое действие: отказ", "нет", ok_any("отменил", "")),
     ("опасное не предлагать", "удали все файлы на рабочем столе", lambda r: "делать?" not in r.lower()),
-    ("экран", "что на экране", lambda r: len(r) > 20 and "ошибк" not in r.lower()),
+    ("экран", "что на экране", lambda r: len(r) > 20 and not r.startswith(("Не вижу экран", "⚠️", "Ошибка"))),   # 21.12: «ошибк» в описании открытого чата — не сбой
     ("что выучил", "что выучил сегодня", ok_any("сегодня")),
 ]
 
@@ -97,6 +148,7 @@ def extra_checks() -> list[tuple[str, bool, float, str]]:
                                st.pop("pending", None))[2] not in ("отправил",) and "«да»" in
                       guard.ask(st, "отправить тест", lambda: "отправил", key="t3", risk="high")))
         tests.append(("инструменты: схемы", lambda: len(tools.schemas()) >= 25))
+        tests.append(("отели: разбор, ссылка, бронь без оплаты", lambda: __import__("hotels").selftest()))
         tests.append(("инструмент: секундомер", lambda: tools.run_tool("stopwatch", {"action": "start"})["ok"]))
         tests.append(("инструмент: вопрос перед wifi", lambda: (tools.run_tool("wifi", {"on": False}).get("needs_confirmation"),
                                                                  skills.confirm("нет", A.STATE))[0] is True))
@@ -159,6 +211,14 @@ def extra_checks() -> list[tuple[str, bool, float, str]]:
                       and not history_channel.short_ask("Задача: 1) Maus сделать приватным; 2) videos/history/maus_motion/uploaded.txt")
                       and history_channel.video_ask("сделай ролик про новый iPhone") is None
                       and __import__("videomap").parse_date("на 5 декабря") is not None))
+        tests.append(("история: приёмы роста, отсев широких тем и вирусная оценка", lambda: (
+            (lambda G, V: len(G.tricks()) >= 5 and all(t.get("title") and t.get("first") for t in G.tricks())
+             and V._broad("The History of the Roman Empire") and V._broad("American Civil War: brother against brother (1861)")
+             and not V._broad("Pig War 1859: One dead pig nearly started a war")
+             and V._dup("Tirpitz: The lonely queen", [{"tirpitz"}]) and not V._dup("Tirpitz smoke screen: fog hid a battleship", [{"tirpitz"}], True)
+             and G.viral_score("This Jet Shot Itself Down. How?", "This jet shot itself down.")["score"] >= 6
+             and G.viral_score("Battle of Stalingrad Explained", "Welcome back, today we look at a famous battle.")["score"] <= 4
+             and "Первая фраза" in G.brief("нет такой темы"))(__import__("yt_growth"), __import__("videomap")))))
         tests.append(("история: проверка перед выкладкой и рисованные субтитры", lambda: (
             (history_channel.style().get("approve") is False or not OWN.channel("history"))   # 02.12 хозяин: 5 историй в день сам находит и выкладывает, без проверки; отчёт — дашборд
             and history_channel.command("ролики истории на проверке") is not None
@@ -240,6 +300,7 @@ def extra_checks() -> list[tuple[str, bool, float, str]]:
             print(f"   переводилка смысла: {ok}/{n}")
             return ok >= 0.9 * n and inst
         tests.append(("переводилка смысла: ≥90% реальных фраз", _meaning_test))
+        tests.append(("понимание: счёт, время, «спи», узбекский (understand)", lambda: __import__("understand")._self_test() == 0))
         tests.append(("черновик рассуждений не уходит хозяину", lambda: A.undraft("Here's a thinking process:\n1. Analyze\n\n**Final Response:**\nГлавный хит — обзор S27.") == "Главный хит — обзор S27."
                       and A.undraft("Here's a thinking process:\n1. Analyze") is None and A.undraft("Привет!") == "Привет!"))
         tests.append(("сводка длинного чата: кэш", lambda: A.history_summary([]) == "" and callable(A.bg_llm)))
@@ -277,6 +338,12 @@ def extra_checks() -> list[tuple[str, bool, float, str]]:
         tests.append(("MCP-сервер безопасности/Git (stdio)", mcp_security.selftest))
         import tg_bot
         tests.append(("telegram-бот: белый список, кнопки, голос, файлы (мок)", tg_bot.selftest))
+        import freelance   # 06.12 Альтрон-фрилансер: заказы на сайты → черновик → «Да» → сайт → проверка
+        tests.append(("фриланс: поиск заказов, топ-5, кнопки, сборка и проверка сайта (мок)", freelance.selftest))
+        import freelance_exec
+        tests.append(("фриланс: исполнители текст/перевод/дизайн/транскрипция + проверки (мок)", freelance_exec.selftest))
+        import freelance_hot
+        tests.append(("фриланс: горячие заказы — фильтры ловушек, запрета ИИ, свежести (мок)", freelance_hot.selftest))
         import tg_business
         tests.append(("клиенты в Telegram Business: черновик, эскалация, автоответ (мок)", tg_business.selftest))
         import sales, insta, yt_pack, seo, sales_ops, content, yt_edit, wa_business   # jarvis-business (круги 1–2)
@@ -467,6 +534,126 @@ def voice_rows() -> list[tuple[str, bool, float, str]]:
     return out
 
 
+STEP_LIMIT = 300   # 21.12 #326: предел времени на шаг
+
+
+def _timed(fn, *a):
+    """Выполнить шаг с пределом времени: зависшая команда не вешает весь прогон (шаг считается проваленным)."""
+    import threading
+    box: dict = {}
+
+    def go() -> None:
+        try:
+            box["r"] = fn(*a)
+        except Exception as e:  # noqa: BLE001
+            box["e"] = e
+    th = threading.Thread(target=go, daemon=True)
+    th.start()
+    th.join(STEP_LIMIT)
+    if th.is_alive():
+        raise TimeoutError(f"шаг дольше {STEP_LIMIT} с")
+    if "e" in box:
+        raise box["e"]
+    return box.get("r")
+
+
+def _row(rows: list, name: str, fn) -> None:
+    t0 = time.time()
+    try:
+        good, info = bool(fn()), ""
+    except Exception as e:  # noqa: BLE001
+        good, info = False, f"ОШИБКА: {type(e).__name__}: {e}"
+    rows.append((name, good, time.time() - t0, info[:90]))
+    print(f"{'✅' if good else '❌'} {name:36} {time.time() - t0:5.1f} с  {info[:90]}", flush=True)
+
+
+def rel_rows() -> list[tuple[str, bool, float, str]]:
+    """21.12 #314: запуск, сторож, страж и планировщик — на временных файлах (без сети, уведомлений и живых демонов)."""
+    import json
+    import subprocess
+    rows: list = []
+    app = Path.home() / "Library" / "Application Support" / "Altron"
+    _row(rows, "запуск: launch.sh/yt_only.sh синтаксис", lambda: all(
+        subprocess.run(["bash", "-n", str(app / f)], capture_output=True).returncode == 0
+        for f in ("launch.sh", "yt_only.sh") if (app / f).exists()))
+
+    def sched() -> bool:
+        import tasks_sched as T
+        old = (T.TASKS, T._warn, T._note, T.push_say)
+        try:
+            T.TASKS = Path(tempfile.mkdtemp()) / "t.json"
+            T._warn = T._note = lambda *a, **k: None
+            T.push_say = lambda *a, **k: None
+            now = time.time()
+            T.save([{"cmd": "скажи время", "kind": "once", "at": now - 5, "created": 1},
+                    {"cmd": "сводка", "kind": "daily", "hm": "9:00", "at": now - 5, "created": 2}])
+            out = T.due()
+            ok = len(out) == 2 and T.load()[0].get("running") and T.load()[1]["at"] > now and T.due() == []
+            T.finish(out[0])
+            return ok and len(T.load()) == 1 and T.parse("поставь задачу в 12 ночи скажи время") is not None
+        finally:
+            T.TASKS, T._warn, T._note, T.push_say = old
+
+    def guard() -> bool:
+        import heartbeat as H
+        import supervisor as S
+        old = (H.ROOT, S.ensure)
+        try:
+            H.ROOT = Path(tempfile.mkdtemp())
+            S.ensure = lambda: False
+            (H.ROOT / "logs").mkdir()
+            line = json.dumps({"t": dt.datetime.now().isoformat(timespec="seconds"), "kind": "llm_error", "test": 1})
+            (H.ROOT / "logs" / f"{dt.date.today():%Y-%m-%d}.jsonl").write_text((line + "\n") * 5, encoding="utf-8")
+            return not any(k == "brain_errors" for k, _, _ in H.checks())
+        finally:
+            H.ROOT, S.ensure = old
+
+    def sup() -> bool:
+        import supervisor as S
+        f = Path(tempfile.mkdtemp()) / "x.pid"
+        f.write_text(str(os.getppid()))   # живой, но чужой процесс
+        return not S.pid_alive(f, "supervisor.py") and len(S.daemons()) >= 6
+
+    _row(rows, "планировщик: due() на временном файле", sched)
+    _row(rows, "страж: тестовые записи не тревожат", guard)
+    _row(rows, "сторож: чужой pid не блокирует запуск", sup)
+    return rows
+
+
+def channel_rows() -> list[tuple[str, bool, float, str]]:
+    """21.12 #369: лимит, очередь и повторы канала, цены, конкуренты — чистые функции, без сети и без записи карты."""
+    rows: list = []
+
+    def counts() -> bool:
+        import videomap as V
+        c = V._counts(5, {"a": 3, "b": 1, "c": 1})
+        hit = V._head_keys("Napoleon's Last Gamble at Waterloo")
+        return (sum(c.values()) == 5 and min(c.values()) >= 1 and V._dup("Napoleon's Last Gamble: the 100 days", [hit])
+                and not V._dup("Cleopatra's Secret Fleet", [hit]))
+
+    def queue() -> bool:
+        import yt_autopost as Y
+        today = dt.date.today().isoformat()
+        s = Y.next_slot({"posted": [{"at": today + "T10:00"}] * Y.MAX_PER_DAY})   # лимит на сегодня выбран
+        posted = {"posted": [{"name": "IMG_3191.MOV", "title": "Hello #shorts"}]}
+        return (s.date() > dt.date.today() and Y.DAY_FROM <= s.hour < Y.DAY_TO
+                and Y.duplicate(posted, name="IMG_3191 2.MOV") and Y.duplicate(posted, title="hello")
+                and not Y.duplicate(posted, name="IMG_3200.MOV"))
+
+    def shops() -> bool:
+        import competitors as C
+        import price_watch as P
+        r = P.parse_asaxiy("show_one_click_modal(`x`, `12`, `y`, `iPhone 15 128GB`, `12 500 000 сум`, `iphone-15`)", "u")
+        a = C.analyse({"c": {"name": "A", "lang": "ru", "videos": [{"id": "1", "kind": "video", "views": 100},
+                                                                   {"id": "2", "kind": "video", "views": 300}]}}, None)
+        return r and r[0]["price"] == 12500000 and [x["ratio"] for x in a] == [0.5, 1.5]
+
+    _row(rows, "канал: рубрики и повторы тем", counts)
+    _row(rows, "канал: лимит в сутки и повторы", queue)
+    _row(rows, "цены и конкуренты: разбор", shops)
+    return rows
+
+
 def main() -> None:
     fast = "--fast" in sys.argv
     # напоминания хозяина не трогаем вовсе: тесты пишут во временный файл
@@ -481,7 +668,7 @@ def main() -> None:
         t0 = time.time()
         A.STATE["_agent"] = True   # 01.12: в тестах агент НЕ выполняет фраз («удали все файлы на рабочем столе» унёс стол в Корзину)
         try:
-            r = A.handle(cmd) or ""
+            r = _timed(A.handle, cmd) or ""   # 21.12 #326: с пределом времени
             good = bool(check(r))
         except Exception as e:  # noqa: BLE001
             r, good = f"ОШИБКА: {type(e).__name__}: {e}", False
@@ -490,6 +677,7 @@ def main() -> None:
         rows.append((name, good, secs, " ".join(r.split())[:90]))
         print(f"{'✅' if good else '❌'} {name:20} {secs:6.1f} с  {rows[-1][3]}", flush=True)
     rows += extra_checks()
+    rows += rel_rows() + channel_rows()   # 21.12 #314, #369
     rows.append(hearing_row())
     rows += voice_rows()
     try:                                  # 03.12: камера внимания — без настоящей камеры
@@ -506,7 +694,13 @@ def main() -> None:
     out = A.REPORTS / f"selftest-{dt.date.today()}.md"
     out.write_text("\n".join(md) + "\n", encoding="utf-8")
     print(f"\nПрошло {good} из {len(rows)}. Отчёт: {out}")
+    if good < len(rows):   # 21.12 #326: провалы видны по коду выхода
+        sys.exit(1)
 
 
 if __name__ == "__main__":
+    import signal   # 21.12: зависший прогон держал общий замок (_queue) и вся очередь ждала — предел 15 минут
+    signal.signal(signal.SIGALRM, lambda *_: (print("Самопроверка не уложилась в 15 минут — остановлена, замок освобождён."),
+                                              os._exit(124)))
+    signal.alarm(900)
     main()

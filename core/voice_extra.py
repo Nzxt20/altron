@@ -174,10 +174,15 @@ EMO_TAGS = {"смеётся": "laughs", "смеется": "laughs", "смех": 
 TAG_RE = re.compile(r"\[(\w[\w\s]{0,20})\](?!\()")
 
 
+def tags_ok(cfg: dict) -> bool:
+    """audit2112 #190: метки эмоций уходят в синтез, только если поддержка подтверждена хозяином:
+    config tts_emotion_tags: true (по умолчанию выкл — eleven_v4/turbo их не обещает, вслух прочёл бы «laughs»)."""
+    return bool(cfg.get("tts_emotion", True)) and cfg.get("tts_emotion_tags", False) is True
+
+
 def emotion_tags(text: str, cfg: dict) -> str:
-    """[смеётся] → [laughs] для моделей с метками (eleven_v3*), иначе метки убрать."""
-    model = str(cfg.get("elevenlabs_model", ""))
-    keep = cfg.get("tts_emotion", True) and "v3" in model
+    """[смеётся] → [laughs], если метки включены (tags_ok), иначе метки убрать."""
+    keep = tags_ok(cfg)
 
     def rep(m: re.Match) -> str:
         w = m.group(1).strip().lower()
@@ -504,7 +509,7 @@ def wake_stats(day: str | None = None) -> dict:
 
 def stats_text(c: dict) -> str:
     top = ", ".join(f"{k} {v}" for k, v in sorted(c["why"].items(), key=lambda x: -x[1])[:3])
-    return (f"Сегодня позвали {c['wake']} раз, спасено нечётких {c['rescued']}, отсеяно {c['ignored']}"
+    return (f"Сегодня позвали {__import__('ru_plural').pl(c['wake'], 'раз', 'раза', 'раз')}, спасено нечётких {c['rescued']}, отсеяно {c['ignored']}"
             f"{' (' + top + ')' if top else ''}. Перебиваний {c['barge_in']}, поддакиваний {c['backchannel']}, "
             f"не расслышал {c['junk']}, по кнопке {c['ptt']}.")
 
@@ -583,7 +588,7 @@ R = {
     "practice": re.compile(r"\b(давай (практиковать|потренируем|поговорим на)|практика) (?P<lang>английск\w*|узбекск\w*|немецк\w*|турецк\w*)", re.I),
     "persona_off": re.compile(r"\b(хватит практики|конец практики|обычный режим)\b", re.I),
     "clone": re.compile(r"\b(клонируй|скопируй|сделай клон\w*) (мой |моего )?голос\w*", re.I),
-    "lang_set": re.compile(r"\b(говори|отвечай|давай|переключись)\s+(по-|на )(?P<lang>[а-яё-]{3,15})", re.I),
+    "lang_set": re.compile(r"\b(говори|отвечай|давай|переключись|перейди|перейти|разговаривай|общайся)\s+(по-|на )(?P<lang>[а-яё-]{3,15})", re.I),
     "visual_on": re.compile(r"\b(отвечай текстом|пиши,? а не говори|текстовый режим|режим текстом|без озвучки)\b", re.I),
     "visual_off": re.compile(r"\b(отвечай голосом|говори вслух|голосовой режим)\b", re.I),
     "always_on": re.compile(r"\b(режим разговора|слушай всё|слушай все|без имени|можно без имени)\b", re.I),
@@ -603,6 +608,8 @@ R = {
     "profile_use": re.compile(r"\b(включи|поставь) (голосовой )?профиль (?P<name>[\w-]{2,20})", re.I),
     "overlay_on": re.compile(r"\b(покажи|включи) (субтитры|оверлей|расшифровку на экране)\b", re.I),
     "overlay_off": re.compile(r"\b(спрячь|убери|выключи) (субтитры|оверлей)\b", re.I),
+    "hud_on": re.compile(r"\b(покажи|включи|верни) (индикатор|капсулу|полоску сверху)\b", re.I),
+    "hud_off": re.compile(r"\b(спрячь|убери|выключи) (индикатор|капсулу|полоску сверху)\b", re.I),
     "morning": re.compile(r"^(доброе утро|good morning|xayrli tong|утро)( альтрон| altron)?[.!]*$", re.I),
     "dub": re.compile(r"\b(сделай дубляж|продублируй|озвучь (видео|файл)) (на )?(?P<lang>английск\w*|узбекск\w*|русск\w*)", re.I),
 }
@@ -644,7 +651,7 @@ def handle(cmd: str, ctx: dict) -> str | None:
             ctx["speak_quiet"]("Встреча расшифрована. " + (summary[:400] if summary else f"Текст в файле {out.name}."))
         bg(work)
         mins = round((time.time() - MEETING.t0) / 60)
-        return f"Запись остановлена, {mins} мин. Расшифровываю, скажу, когда готово."
+        return f"Запись остановлена, {__import__('ru_plural').pl(mins, 'минута', 'минуты', 'минут')}. Расшифровываю, скажу, когда готово."
     if R["transcribe"].search(low) and re.search(r"файл|запис|видео|аудио|голосов|загрузк", low):
         p = newest_media()
         if not p:
@@ -769,6 +776,8 @@ COMMON = {"да", "нет", "привет", "спасибо", "давай", "о�
 
 def lang_code(word: str) -> str:
     w = word.lower().lstrip("-")
+    if w.startswith(("узбет", "узбец", "узбек")):   # 07.12: Whisper слышит «узбетский»
+        return "uz"
     for k, v in WORLD.items():
         if w.startswith(k):
             return v
@@ -892,7 +901,12 @@ def handle3(c: str, low: str, cfg: dict, ctx: dict) -> str | None:
                     return "Для голоса OpenAI нужен ключ config/openai.key."
                 set_pref(cfg, voice_engine="openai")
                 return "Голос теперь через OpenAI."
-            set_pref(cfg, voice_engine="elevenlabs")
+            if eng.startswith(("мак", "локальн")):      # audit #188: «голос через мак» — локальный Silero, без облака
+                set_pref(cfg, voice_engine="silero", edge_tts=False)
+                return "Голос теперь локальный, на Маке."
+            if not eng.startswith(("eleven", "элевен")):   # audit #188: Гугл/Грок голоса нет — честно, ничего не меняем
+                return "Такого голоса у меня нет: есть ElevenLabs, OpenAI и локальный на Маке."
+            set_pref(cfg, voice_engine="elevenlabs", edge_tts=True)
             return "Голос снова ElevenLabs."
         if eng.startswith(("google", "гугл")):
             set_pref(cfg, asr_provider="gemini", asr_cloud="smart")
@@ -934,6 +948,16 @@ def handle3(c: str, low: str, cfg: dict, ctx: dict) -> str | None:
         if prof.get("instruction"):
             st["voice_persona"] = prof["instruction"]
         return f"Профиль «{name}» включён."
+    if R["hud_on"].search(low):          # 20.12: индикатор состояний у верхнего края (core/hud.py)
+        import hud
+        set_pref(cfg, hud=True)
+        hud.start()
+        return "Индикатор включён: сверху видно, слушаю я, думаю, говорю или делаю."
+    if R["hud_off"].search(low):
+        import hud
+        set_pref(cfg, hud=False)
+        hud.stop()
+        return "Индикатор убрал."
     if R["overlay_on"].search(low):
         import voice_overlay
         set_pref(cfg, overlay=True)

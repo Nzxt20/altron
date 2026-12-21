@@ -41,8 +41,18 @@ def watch(on_change, every: float = 0.5) -> None:
     threading.Thread(target=loop, daemon=True).start()
 
 
-def become(script: str) -> None:
-    """Заменить текущий процесс на core/<script> (тот же PID — запускатель ничего не заметит)."""
+def become(script: str, wait: float = 120.0) -> None:
+    """Заменить текущий процесс на core/<script> (тот же PID — запускатель ничего не заметит).
+    audit #24: Альтрон занят делом (STATE busy) — сначала дождаться его конца (не дольше wait с), как при SIGTERM."""
+    A = sys.modules.get("altron")
+    if A is not None and getattr(A, "STATE", {}).get("busy"):
+        try:
+            A.log("mic_wait_busy", script=script)
+        except Exception:  # noqa: BLE001
+            pass
+        t0 = time.time()
+        while A.STATE.get("busy") and time.time() - t0 < wait:
+            time.sleep(0.2)
     sys.stdout.flush()
     sys.stderr.flush()
     os.chdir(ROOT)

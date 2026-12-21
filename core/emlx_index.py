@@ -127,7 +127,7 @@ def index(root: Path | None = None, budget: float = BUDGET_S) -> str:
                     new += 1
                 if new >= MAX_PER_RUN or time.time() - t0 > budget:
                     _save(db)
-                    return f"Проиндексировал {new} писем за раз, всего {len(db)}. Скажите «проиндексируй почту на маке» ещё раз — продолжу."
+                    return f"Проиндексировал {__import__('ru_plural').pl(new, 'письмо', 'письма', 'писем')} за раз, всего {len(db)}. Скажите «проиндексируй почту на маке» ещё раз — продолжу."
     except PermissionError:
         _save(db)
         return NEED_FDA
@@ -148,7 +148,7 @@ def search(q: str, n: int = 5) -> str:
     hits = [r for r in db.values() if all(w in f"{r['subj']} {r['from']} {r['snip']}".lower() for w in words)]
     hits.sort(key=lambda r: -r["t"])
     if not hits:
-        return f"В локальной почте «{q}» не нашёл ({len(db)} писем в индексе)."
+        return f"В локальной почте «{q}» не нашёл ({__import__('ru_plural').pl(len(db), 'письмо', 'письма', 'писем')} в индексе)."
     out = "\n".join(f"{time.strftime('%d.%m.%Y', time.localtime(r['t']))}: {r['subj'][:60]} — от {r['from'][:40]}" for r in hits[:n])
     try:
         import security
@@ -164,7 +164,7 @@ def status() -> str:
         return "Индекс почты пуст."
     ts = [r["t"] for r in db.values()]
     f = lambda x: time.strftime("%d.%m.%Y", time.localtime(x))  # noqa: E731
-    return f"В индексе {len(db)} писем, с {f(min(ts))} по {f(max(ts))}."
+    return f"В индексе {__import__('ru_plural').pl(len(db), 'письмо', 'письма', 'писем')}, с {f(min(ts))} по {f(max(ts))}."
 
 
 def _bg() -> None:

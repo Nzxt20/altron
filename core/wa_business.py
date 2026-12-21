@@ -165,6 +165,8 @@ def book(frm: str, name: str, text: str) -> str | None:
     """«записаться завтра в 15:00» → визит в sales_ops (без календаря Мака) + черновик подтверждения клиенту."""
     if not BOOK.search(text):
         return None
+    if re.search(r"\bне\s+(?:приду|прид\w*|смогу|получится|запис\w*)|отмен\w*|перенес\w*|bekor|kelolmayman|kelmayman", text, re.I):
+        return None   # hunt-e HE8: «не приду», «отмените запись» — не запись; отвечает обычный продавец
     if not WHEN.search(text):
         return "Конечно, запишу! На какой день и во сколько вам удобно подойти?"
     import sales_ops
@@ -222,17 +224,18 @@ SEND_NOW = re.compile(r"отправ\w*\s+(голосов\w*\s+(?:сообщен
                       r"(?:на\s+)?(\+?[\d][\d\s\-()]{7,18}\d)\s*[:,—-]\s*(.+)$", re.I | re.S)
 
 
-def send_drafts() -> str:
-    q = _q("drafts.json")
-    n = 0
+def send_drafts(snap: list | None = None) -> str:
+    """hunt-e HE6: шлём только показанные хозяину (snap); неотправленные и пришедшие после показа остаются в очереди."""
+    q = _q("drafts.json") if snap is None else snap
+    n, bad = 0, []
     for r in q:
         try:
             send(r["to"], r["answer"])
             n += 1
         except Exception:  # noqa: BLE001
-            pass
-    _qs("drafts.json", [])
-    return f"Отправил в WhatsApp: {n} из {len(q)}."
+            bad.append(r)
+    _qs("drafts.json", bad + [x for x in _q("drafts.json") if x not in q])
+    return f"Отправил в WhatsApp: {n} из {len(q)}." + (f" Не ушло {len(bad)} — остались в черновиках." if bad else "")
 
 
 def _limit() -> tuple[bool, str]:
@@ -249,6 +252,8 @@ HINT = re.compile(r"ватсап|вотсап|whats\s*app|watsap|vatsap", re.I)
 def handle(text: str, low: str, state: dict) -> str | None:
     if not HINT.search(low):
         return None
+    if re.match(r"^\s*(открой|запусти|зайди\s+в|покажи)\s+(приложение\s+|сайт\s+)?(ватсап|вотсап|whats\s*app|watsap|vatsap)\w*\s*[.!?]*$", low):
+        return None   # 20.12: «открой ватсап» — это открыть WhatsApp, а не настройка рассылок
     if m := SEND_NOW.search(text.strip()):
         num, body, voice = re.sub(r"\D", "", m.group(3)), m.group(4).strip()[:900], bool(m.group(1) or m.group(2))
         if not 9 <= len(num) <= 15:
@@ -263,15 +268,15 @@ def handle(text: str, low: str, state: dict) -> str | None:
         state["pending"] = (f"отправить {'голосовое ' if voice else ''}в WhatsApp +{num}", fn, time.time(), "send:wa", "high")
         return f"Отправить {'голосовое' if voice else 'сообщение'} в WhatsApp +{num}: «{body[:200]}»? Скажите «да». " \
                "(WhatsApp доставит только внутри 24 часов после сообщения клиента.)"
-    if re.search(r"ответ\w*\s+в\s+(ватсап|вотсап|whats)", low):
+    if re.match(r"^(?:отправь\s+)?ответы\s+в\s+(ватсап|вотсап|whats\s*app)\w*$", low.strip(" .!?")):   # hunt-e HE6: не «ответь в ватсап Акмалю…»
         q = _q("drafts.json")
         if not q:
             return "Черновиков для WhatsApp нет."
         if not ready():
             return NEED_KEY
-        state["pending"] = (f"отправить {len(q)} ответов в WhatsApp", send_drafts, time.time(), "send:wa", "high")
+        state["pending"] = (f"отправить {len(q)} ответов в WhatsApp", lambda q=q: send_drafts(q), time.time(), "send:wa", "high")
         return "\n".join(f"{r['name']}: {r['answer'][:100]}" for r in q[:8]) + f"\n\nОтправить {len(q)}? Скажите «да»."
-    if m := re.search(r"(выключ|включ|черновик)", low):
+    if (m := re.search(r"(выключ|включ|черновик)", low)) and re.search(r"автоответ|режим|черновик", low):   # hunt-e HE7
         md = "off" if "выключ" in m.group(1) else "draft" if "черновик" in low else "auto"
         MEM.mkdir(parents=True, exist_ok=True)
         (MEM / "mode.txt").write_text(md)

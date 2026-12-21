@@ -39,6 +39,7 @@ STATE = CACHE / "tg_bot_state.json"
 PAIR = CACHE / "tg_bot_pair.json"
 OUTBOX = CACHE / "tg_outbox"
 SERVER = "http://127.0.0.1:7777"
+OUTBOX_TRIES = 6
 MAX_UPLOAD = 49 * 1024 * 1024          # Bot API: до 50 МБ
 CONFIRM = re.compile(r"«да»|делать\?|точно\?|отправить\?|удалить\?|подтверди|скажи .?да|\(да/нет\)", re.I)
 PATH_RE = re.compile(r"(~?/[^\s«»\"'`<>|]+?\.(?:mp4|mov|m4v|webm|jpg|jpeg|png|gif|webp|pdf|md|txt|csv|json|"
@@ -47,6 +48,7 @@ VIDEO = {".mp4", ".mov", ".m4v", ".webm"}
 PHOTO = {".jpg", ".jpeg", ".png", ".webp"}
 AUDIO = {".mp3", ".m4a", ".wav", ".ogg"}
 SECRET_PARTS = {"api", "private", "config", ".ssh", "keychains", "secrets"}
+RESULT_DIRS = {"reports", "videos", "shorts", "exams", "inbox"}   # #262: из папки Альтрона — только результаты
 SECRET_NAME = re.compile(r"token|secret|password|passwd|api_key|\.key$|\.env|cookie|session", re.I)
 
 _token: dict = {"v": None}
@@ -110,6 +112,13 @@ def check_pair(code: str) -> bool:
     ok = secrets.compare_digest(p.get("h", ""), hashlib.sha256(code.strip().encode()).hexdigest())
     if ok:
         PAIR.unlink(missing_ok=True)
+    else:                                   # #287: 5 неверных попыток — код сгорает
+        p["fails"] = int(p.get("fails", 0)) + 1
+        if p["fails"] >= 5:
+            PAIR.unlink(missing_ok=True)
+            log("tg_pair_burned")
+        else:
+            PAIR.write_text(json.dumps(p))
     return ok
 
 
@@ -123,7 +132,7 @@ def load_state() -> dict:
 
 def save_state(st: dict) -> None:
     CACHE.mkdir(parents=True, exist_ok=True)
-    tmp = STATE.with_suffix(".tmp")
+    tmp = STATE.with_name(f"{STATE.stem}.{os.getpid()}.{threading.get_ident()}.tmp")   # #288: свой .tmp у потока
     tmp.write_text(json.dumps(st, ensure_ascii=False))
     tmp.replace(STATE)
 
@@ -229,6 +238,15 @@ def safe_file(p: str) -> Path | None:
         return None
     if {x.lower() for x in f.parts} & SECRET_PARTS or SECRET_NAME.search(f.name):
         return None
+    # #262: скрытые папки (~/.claude.json, ~/.docker, ~/.config), ~/Library и служебное Альтрона — не отправляем
+    if any(x.startswith(".") for x in f.parts) or "library" in {x.lower() for x in f.parts}:
+        return None
+    try:
+        rel = f.relative_to(ROOT.resolve())
+        if rel.parts[0] not in RESULT_DIRS:
+            return None
+    except ValueError:
+        pass
     return f
 
 
@@ -260,6 +278,10 @@ def send_file(chat: int, f: Path) -> None:
 
 def deliver(chat: int, reply: str, thread=None, reply_to=None) -> None:
     send_text(chat, reply, buttons=bool(CONFIRM.search(reply or "")), thread=thread, reply_to=reply_to)
+    if int(chat) < 0:          # #262: в группы файлы сами не уходят
+        if files_in(reply):
+            send_text(chat, "Файлы в группу сам не отправляю — попросите в личке.", thread=thread)
+        return
     for f in files_in(reply):
         try:
             send_file(chat, f)
@@ -287,23 +309,48 @@ def flush_outbox() -> None:
         except (OSError, ValueError):
             f.unlink(missing_ok=True)
             continue
+        done = set(m.get("done") or [])          # #278: кому уже дошло — повторно не шлём
         try:
             for chat in allowed():
+                if chat in done:
+                    continue
                 deliver(chat, (m.get("text") or "") + "".join(f"\n{p}" for p in m.get("files") or []))
+                done.add(chat)
             f.unlink(missing_ok=True)
         except Exception as e:  # noqa: BLE001 — нет сети: попробуем позже
             log("tg_outbox_error", error=str(e)[:200])
-            return
+            m["done"], m["tries"] = sorted(done), int(m.get("tries", 0)) + 1
+            if m["tries"] >= OUTBOX_TRIES:          # #278: застрявшее — в failed, очередь идёт дальше
+                (OUTBOX / "failed").mkdir(exist_ok=True)
+                f.replace(OUTBOX / "failed" / f.name)
+                log("tg_outbox_failed", file=f.name)
+                continue
+            f.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
+            if re.search(r"Connect|Timeout|Network|nodename", str(e)):
+                return                              # нет сети — остальные тоже не уйдут
+
+
+def _local_headers() -> dict:
+    """#259: ключ локального доступа к серверу (security_ops.local_token)."""
+    try:
+        import security_ops
+        return security_ops.local_headers()
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 # ---------- мозг и голос ----------
-def ask(text: str, cid: str, on_status=None, on_delta=None) -> str:
-    """Та же цепочка, что и чат: POST /api/send (SSE). Ответ целиком."""
+def ask(text: str, cid: str, on_status=None, on_delta=None, public: bool = False) -> str:
+    """Та же цепочка, что и чат: POST /api/send (SSE). Ответ целиком. public — группа: без личной памяти."""
     import httpx
     out, status = "", ""
     try:
-        with httpx.stream("POST", f"{SERVER}/api/send", json={"text": text, "chat_id": cid, "speak": False},
+        with httpx.stream("POST", f"{SERVER}/api/send", json={"text": text, "chat_id": cid, "speak": False, "public": public},
+                          headers=_local_headers(),
                           timeout=httpx.Timeout(1800, connect=5)) as r:
+            if r.status_code != 200:   # nb #58: 401/500 — честно об ошибке, не «До связи.»
+                return (f"Альтрон ответил ошибкой {r.status_code}"
+                        + (" — нет доступа (ключ локального доступа)." if r.status_code in (401, 403) else ". Попробуй ещё раз."))
             for line in r.iter_lines():
                 if not line.startswith("data: "):
                     continue
@@ -322,7 +369,7 @@ def ask(text: str, cid: str, on_status=None, on_delta=None) -> str:
         return "Альтрон на Маке сейчас не отвечает (чат 127.0.0.1:7777 не запущен). Сторож поднимет его — попробуй через минуту."
     except Exception as e:  # noqa: BLE001
         return f"Ошибка связи с Альтроном: {type(e).__name__}"
-    return out.strip() or "До связи."
+    return out.strip() or "Не понял, повторите."   # nb #58: пустой ответ — не прощание
 
 
 def to_audio(path: Path):
@@ -352,7 +399,8 @@ def transcribe(path: Path) -> tuple[str, str]:
     import httpx   # офлайн / лимит Groq: локальный Whisper в процессе чата (модели там уже в памяти)
     try:
         with path.open("rb") as fh:
-            j = httpx.post(f"{SERVER}/api/transcribe", files={"file": (path.name, fh)}, timeout=180).json()
+            j = httpx.post(f"{SERVER}/api/transcribe", files={"file": (path.name, fh)}, timeout=180,
+                           headers=_local_headers()).json()
         return (j.get("text") or "").strip(), j.get("lang") or "ru"
     except Exception:  # noqa: BLE001
         return "", "ru"
@@ -436,8 +484,19 @@ def run_job(chat: int, text: str) -> None:
                 send_text(chat, f"⏳ {s}")
             except Exception:  # noqa: BLE001
                 pass
+    group = chat < 0   # 21.12 r3 приватность: в группе ответ видят все — свой чат, без личной памяти, без живого черновика
     try:
-        reply = ask(text, chat_cid(st), on_status, live_draft(chat))
+        if group:
+            reply = ask(text, f"tgg-{-chat}-{time.strftime('%Y%m%d')}", on_status, None, public=True)
+            try:
+                import brain
+                if brain.private_hits(reply):
+                    reply = "Это личное — напишу тебе в личку."
+            except Exception as e:  # noqa: BLE001
+                log("private_hits_error", error=str(e)[:200])
+                reply = "Это личное — напишу тебе в личку."   # не смогли проверить — не рискуем
+        else:
+            reply = ask(text, chat_cid(st), on_status, live_draft(chat))
     finally:
         stop.set()
     try:
@@ -528,6 +587,10 @@ def handle_update(u: dict, run=None) -> str | None:
             import tg_business
             tg_business.on_button(cb)
             return None
+        if (cb.get("data") or "").startswith("fl:"):     # Альтрон-фрилансер: взять заказ / отправить клиенту
+            import freelance
+            freelance.on_button(cb)
+            return None
         text = "да" if cb.get("data") == "yes" else "нет"
         try:
             api("answerCallbackQuery", {"callback_query_id": cb["id"], "text": text})
@@ -559,7 +622,7 @@ def handle_update(u: dict, run=None) -> str | None:
         import tg_business
         if tg_business.boss_start(m):
             return None
-        mm = re.fullmatch(r"/start\s+(\d{6})", text)
+        mm = re.fullmatch(r"/start\s+(\S+)", text)       # #287: любая попытка считается
         if mm and check_pair(mm.group(1)):
             allow(chat)
             send_text(chat, "Привязал. Теперь пиши или говори мне задачи — передам Альтрону на Маке.")
@@ -625,12 +688,23 @@ def handle_update(u: dict, run=None) -> str | None:
 def daemon() -> None:
     CACHE.mkdir(parents=True, exist_ok=True)
     said = False
+    import supervisor   # 21.12 audit #305: метка «я жив» для сторожа
     while not token():
+        supervisor.beat("tg_bot")
         if not said:
             log("tg_wait_token", hint=str(TOKEN_FILE))
             said = True
         time.sleep(60)
-    me = api("getMe")
+    wait = 10
+    while True:   # 21.12 r3-bugs: без сети getMe падал → процесс умирал (traceback), сторож мог поставить бота на паузу
+        try:
+            me = api("getMe")
+            break
+        except Exception as e:  # noqa: BLE001
+            log("tg_start_wait", error=str(e)[:160], retry_in=wait)
+            supervisor.beat("tg_bot")
+            time.sleep(wait)
+            wait = min(wait * 2, 300)
     BOT_NAME["v"] = me.get("username") or ""
     log("tg_bot_up", bot=me.get("username"), allowed=len(allowed()))
     threading.Thread(target=worker, daemon=True).start()
@@ -645,6 +719,7 @@ def daemon() -> None:
     st = load_state()
     offset = st.get("offset", 0)
     while True:
+        supervisor.beat("tg_bot")   # 21.12 audit #305
         try:
             import sales
             sales.tick()                 # вечерняя сводка лидов, аналитика постов, комменты Instagram, тренды

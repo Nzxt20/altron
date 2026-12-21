@@ -77,6 +77,13 @@ def brief() -> str:
             parts.append(prices)
     except Exception:  # noqa: BLE001 — сводка не должна падать из-за цен
         pass
+    try:   # 21.12 аудит #368: модули цен/конкурентов/заказов простаивали сутками — никто не знал
+        import bg_health
+        idle = bg_health.line()
+        if idle:
+            parts.append(idle)
+    except Exception:  # noqa: BLE001
+        pass
     try:
         import social
         subs = social.morning_line()

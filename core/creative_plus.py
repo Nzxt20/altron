@@ -86,7 +86,9 @@ def _jparse(text: str):
 # =====================================================================================
 # Vision (облако: Claude → Gemini → OpenRouter, как в screen._cloud, но с большим max_tokens)
 # =====================================================================================
-def _vision(img: Path, prompt: str, max_tokens: int = 900) -> str:
+def _vision(img: Path, prompt: str, max_tokens: int = 900, usage: dict | None = None) -> str:
+    """usage (необязательно, 21.12 аудит #350): словарь заполняется {"model","prompt_tokens","completion_tokens"} из ответа API
+    (без usage в ответе — только "model"). Возврат по-прежнему только текст."""
     if DRY:
         return ""
     import httpx
@@ -114,8 +116,14 @@ def _vision(img: Path, prompt: str, max_tokens: int = 900) -> str:
         try:
             r = httpx.post(f"{url}/chat/completions", timeout=to, headers={"Authorization": f"Bearer {key}"}, json=body)
             if r.status_code == 200:
-                out = (r.json()["choices"][0]["message"].get("content") or "").strip()
+                j = r.json()
+                out = (j["choices"][0]["message"].get("content") or "").strip()
                 if out:
+                    if usage is not None:
+                        usage.clear()
+                        usage["model"] = model
+                        u = j.get("usage") if isinstance(j.get("usage"), dict) else {}
+                        usage.update({k: int(u[k]) for k in ("prompt_tokens", "completion_tokens") if u.get(k)})
                     return out
             last = f"{model}: {r.status_code}"
         except Exception as e:  # noqa: BLE001
@@ -341,7 +349,7 @@ def sketch_to_diagram(name: str) -> str:
     f = save_diagram_set(code, p.stem)
     _open(f.get("png") or f["svg"])
     n = len(parse_mermaid(code)[0])
-    return f"Перерисовал эскиз ({n} блоков, {via}). Файлы: SVG, drawio, PNG, HTML в {f['svg'].parent}."
+    return f"Перерисовал эскиз ({__import__('ru_plural').pl(n, 'блок', 'блока', 'блоков')}, {via}). Файлы: SVG, drawio, PNG, HTML в {f['svg'].parent}."
 
 
 def export_last_diagram(fmt: str = "drawio", code: str = "") -> str:
@@ -505,6 +513,8 @@ def photo_ai(name: str, op: str, zone: str = "", prompt: str = "", amount: int =
         if not prompt:
             return "Скажите, что нарисовать в этой области."
     dest = _out(f"{p.stem}_ии_{op}.png")
+    was = dest.stat().st_mtime_ns if dest.exists() else None   # hunt-d HD9: файл прошлой правки — не успех этой
+    fresh = lambda: dest.exists() and dest.stat().st_mtime_ns != was  # noqa: E731
     errs = []
     if ok:
         try:
@@ -531,7 +541,7 @@ def photo_ai(name: str, op: str, zone: str = "", prompt: str = "", amount: int =
                 errs.append(f"openai {r.status_code} {r.text[:80]}")
         except Exception as e:  # noqa: BLE001
             errs.append("openai " + str(e)[:70])
-    if not dest.exists() and sk:
+    if not fresh() and sk:
         try:
             a = io.BytesIO()
             im.convert("RGB").save(a, "PNG")
@@ -552,7 +562,7 @@ def photo_ai(name: str, op: str, zone: str = "", prompt: str = "", amount: int =
                 errs.append(f"stability {r.status_code}")
         except Exception as e:  # noqa: BLE001
             errs.append("stability " + str(e)[:70])
-    if dest.exists() and dest.stat().st_size > 1000:
+    if fresh() and dest.stat().st_size > 1000:
         _open(dest)
         return f"Готово (ИИ-правка). Файл: {dest}"
     return "Не получилось: " + "; ".join(errs)
@@ -757,24 +767,46 @@ def _kv(s: str, *keys: str, default: float) -> float:
     return default
 
 
+_N = r"(\d+(?:[.,]\d+)?)"
+
+
+def _dims(s: str) -> list[float]:
+    """nb101 21.12: размеры — только из «A на B на C» / «AxBxC», а не три первых числа фразы."""
+    m = re.search(rf"{_N}\s*(?:мм\s*)?(?:на|x|х|×|\*)\s*{_N}\s*(?:мм\s*)?(?:на|x|х|×|\*)\s*{_N}", s)
+    return [float(x.replace(",", ".")) for x in m.groups()] if m else []
+
+
+def _hole_d(s: str, default: float) -> float:
+    """Диаметр отверстия: «отверстие 5», «диаметр 5 мм», «отверстия 5 мм», «5 мм отверстия» — но не «4 отверстиями»."""
+    m = (re.search(rf"(?:отверсти\w*|диаметр\w*)\s*(?:=|:|d|д)?\s*(?:диаметр\w*\s*)?{_N}(?!\s*(?:на|x|х|×)\s*\d)", s)
+         or re.search(rf"{_N}\s*мм\s*(?:отверст|диаметр)", s))
+    return float(m.group(1).replace(",", ".")) if m else default
+
+
+def _hole_n(s: str, default: int) -> int:
+    """Количество отверстий: «4 отверстия», «с 4 отверстиями» (без «мм» между)."""
+    m = re.search(r"(\d+)\s*отверсти", s)
+    return max(1, min(8, int(m.group(1)))) if m else default
+
+
 def model_pro(kind: str, spec: str = "") -> str:
     """kind: gear|bracket|box|shelf. spec — слова с числами: «20 зубьев, модуль 2, толщина 6, отверстие 5» / «60 на 40 на 25». Выход: STL, OBJ (с частями), SCAD."""
     k = kind.lower()
     k = ("gear" if re.match(r"шестер|gear", k) else "bracket" if re.match(r"кроншт|угол|bracket", k) else "box" if re.match(r"корпус|короб|box", k)
          else "shelf" if re.match(r"полк|shelf", k) else k)
     s = spec.lower()
-    n3 = _nums(s)
+    n3 = _dims(s)
     try:
         if k == "gear":
             parts, scad = build_gear(int(_kv(s, "зуб", default=16)), _kv(s, "модул", default=2), _kv(s, "толщ", "высот", default=6), _kv(s, "отверст", "вал", default=5))
         elif k == "bracket":
-            w, d, h = (n3[:3] + [40, 30, 30][len(n3):])[:3] if len(n3) >= 3 and "на" in s else (_kv(s, "ширин", default=40), _kv(s, "глубин", default=30), _kv(s, "высот", default=30))
-            parts, scad = build_bracket(w, d, h, _kv(s, "толщ", default=4), _kv(s, "отверст", default=5), int(_kv(s, "отверсти", default=2)) if False else 2)
+            w, d, h = (n3[:3] + [40, 30, 30][len(n3):])[:3] if len(n3) >= 3 else (_kv(s, "ширин", default=40), _kv(s, "глубин", default=30), _kv(s, "высот", default=30))
+            parts, scad = build_bracket(w, d, h, _kv(s, "толщ", default=4), _hole_d(s, 5), _hole_n(s, 2))
         elif k == "box":
-            w, d, h = (n3[:3] if len(n3) >= 3 and "на" in s else (_kv(s, "ширин", default=60), _kv(s, "глубин", default=40), _kv(s, "высот", default=25)))
-            parts, scad = build_box(w, d, h, _kv(s, "стенк", "толщ", default=2), 4, _kv(s, "отверст", default=3.2), int(_kv(s, "вентиляц", "прорез", default=5)))
+            w, d, h = (n3[:3] if len(n3) >= 3 else (_kv(s, "ширин", default=60), _kv(s, "глубин", default=40), _kv(s, "высот", default=25)))
+            parts, scad = build_box(w, d, h, _kv(s, "стенк", "толщ", default=2), 4, _hole_d(s, 3.2), int(_kv(s, "вентиляц", "прорез", default=5)))
         elif k == "shelf":
-            w, d, h = (n3[:3] if len(n3) >= 3 and "на" in s else (_kv(s, "ширин", default=80), _kv(s, "глубин", default=25), _kv(s, "высот", default=100)))
+            w, d, h = (n3[:3] if len(n3) >= 3 else (_kv(s, "ширин", default=80), _kv(s, "глубин", default=25), _kv(s, "высот", default=100)))
             parts, scad = build_shelf(w, d, h, _kv(s, "толщ", default=2), int(_kv(s, "полок", "доск", "полк", default=3)))
         else:
             return "Умею: шестерню, кронштейн, корпус с отверстиями, полку."
@@ -939,7 +971,9 @@ def blender_run(script: Path, timeout: int = 180) -> str:
     if not (Path(_blender()).exists() or shutil.which("blender")):
         return "Blender не найден."
     try:
-        r = subprocess.run([_blender(), "-b", "--factory-startup", "-P", str(script)], capture_output=True, text=True, timeout=timeout, cwd=str(script.parent))
+        # hunt-d HD8: без --python-exit-code Blender отдаёт 0 даже при ошибке в скрипте → ложное «отработал»
+        r = subprocess.run([_blender(), "-b", "--factory-startup", "--python-exit-code", "1", "-P", str(script)],
+                           capture_output=True, text=True, timeout=timeout, cwd=str(script.parent))
     except subprocess.TimeoutExpired:
         return "Blender не уложился в время."
     tail = (r.stdout + r.stderr).strip().splitlines()[-3:]
@@ -955,8 +989,11 @@ def blender_cube_test() -> str:
         "bpy.ops.object.camera_add(location=(4,-4,3), rotation=(1.0,0,0.8))\nbpy.context.scene.camera=bpy.context.object\n"
         "bpy.ops.object.light_add(type='SUN', location=(3,-3,5))\ns=bpy.context.scene\ns.render.engine='BLENDER_WORKBENCH'\n"
         f"s.render.resolution_x=320\ns.render.resolution_y=240\ns.render.filepath=r'{png}'\nbpy.ops.render.render(write_still=True)\n", encoding="utf-8")
+    was = png.stat().st_mtime_ns if png.exists() else None
     r = blender_run(sc, 90)
-    return r + (f" Картинка: {png}" if png.exists() else "")
+    if png.exists() and png.stat().st_mtime_ns != was:   # HD8: не старая картинка
+        return r + f" Картинка: {png}"
+    return ("Blender запустился, но картинку куба не сохранил. " + r) if r.startswith("Blender отработал") else r
 
 
 _POSES = {  # (боковое, вперёд) градусов от «вниз» для сегментов: плечо, предплечье, бедро, голень
@@ -1038,11 +1075,12 @@ def mannequin_render(pose: str = "стоит") -> str:
     if DRY:
         return "[dry] mannequin"
     sc.write_text(mannequin_script(pose, png), encoding="utf-8")
+    was = png.stat().st_mtime_ns if png.exists() else None
     r = blender_run(sc, 120)
-    if png.exists():
+    if png.exists() and png.stat().st_mtime_ns != was:   # hunt-d HD8: картинка прошлого раза — не успех
         _open(png)
         return f"Манекен в позе «{pose}»: {png} (и .blend для правки позы в Blender). Это упрощённый манекен из примитивов, не риг."
-    return r
+    return "Картинку манекена Blender не сохранил — не получилось. " + r if r.startswith("Blender отработал") else r
 
 
 def blender_script_from_text(desc: str) -> str:
@@ -1199,7 +1237,8 @@ def parse_points(text: str) -> list[dict]:
     """«Чорсу 41.327,69.236; Минор 41.31,69.28» или строки CSV name,lat,lon."""
     pts = []
     for part in re.split(r"[;\n]+", text):
-        m = re.search(r"(?P<n>[^\d\-+]*?)\s*(?P<a>-?\d{1,3}(?:[.,]\d+)?)\s*[,\s]\s*(?P<b>-?\d{1,3}(?:[.,]\d+)?)\s*$", part.strip())
+        # 21.12 bug-hunt: цифры в названии («Amir Temur 2 41.31 69.28») стирали имя → «точка 1»
+        m = re.match(r"(?P<n>.*?)\s*(?<![\d.,])(?P<a>-?\d{1,3}(?:[.,]\d+)?)\s*[,\s]\s*(?P<b>-?\d{1,3}(?:[.,]\d+)?)\s*$", part.strip())
         if m:
             a, b = float(m.group("a").replace(",", ".")), float(m.group("b").replace(",", "."))
             if abs(a) <= 90 and abs(b) <= 180:
@@ -1264,7 +1303,7 @@ def geo_map(text: str, name: str = "карта") -> str:
     dist = sum(haversine_km(a, b) for a, b in zip(pts, pts[1:]))
     qgis = " QGIS установлен: «открой карту в кью-джис»." if _qgis() else " QGIS не установлен — смотрите SVG; GeoJSON открывается в любом ГИС."
     ext = f" Длина маршрута по порядку точек {dist:.1f} км." if len(pts) > 1 else ""
-    return f"Карта на {len(pts)} точек.{ext}{qgis} Файлы: {base.with_suffix('.svg')}, {base.with_suffix('.geojson')}."
+    return f"Карта на {__import__('ru_plural').pl(len(pts), 'точку', 'точки', 'точек')}.{ext}{qgis} Файлы: {base.with_suffix('.svg')}, {base.with_suffix('.geojson')}."
 
 
 def _qgis() -> str | None:
@@ -1516,8 +1555,22 @@ def _match(text: str):
     return None, None
 
 
+def _not_3d(t: str, s: str) -> bool:
+    """hunt-d HD7: «создай корпус текстов…», «сделай полку в заметках…» — не 3D-деталь (нет чисел/размеров/«для…»)."""
+    s = (s or "").lower().strip(" ,:—-")
+    return bool(s) and not re.search(r"\d|3d|3д|stl|печат|\bмм\b|\bсм\b|зуб|отверст|модул|толщ|стенк|шир|выс|глуб|полок|деталь", s) \
+        and not re.match(r"(?:для|под)\s", s) and not re.search(r"3d|3д", t, re.I)
+
+
 def is_command(text: str) -> bool:
-    return _match(text)[0] is not None
+    k, m = _match(text)
+    return k is not None and not (k == "m3d" and _not_3d(text, m.group("s"))) and not (k == "plan" and _not_plan(text, m.group("q")))
+
+
+def _not_plan(t: str, q: str) -> bool:
+    """hunt-d HD10: «спланируй день на завтра с 9 до 18 / встречу на 15:00 / поездку на 3 дня» — не планировка комнат."""
+    return not parse_rooms(q or "") and not re.match(
+        r"^\s*(?:(?:сделай|нарисуй)\s+планировку|спланируй\s+(?:квартир\w*|комнат\w*|этаж\w*))", t, re.I)
 
 
 def handle(t: str, low: str, state: dict) -> str | None:
@@ -1540,6 +1593,8 @@ def handle(t: str, low: str, state: dict) -> str | None:
         z = g["z"].lower()
         return photo_local(n, "extend", "все" if "все" in z else z, int(g.get("k") or 0))
     if k == "m3d":
+        if _not_3d(t, g.get("s", "")):
+            return None
         return model_pro(g["k"], g.get("s", ""))
     if k == "explode":
         return explode_model(n)
@@ -1568,7 +1623,7 @@ def handle(t: str, low: str, state: dict) -> str | None:
     if k == "qgis":
         return open_in_qgis(n or "карта")
     if k == "plan":
-        return floor_plan(g["q"])
+        return None if _not_plan(t, g["q"]) else floor_plan(g["q"])
     if k == "hw":
         return hardware_advice(g.get("q") or g.get("q2") or "")
     return None

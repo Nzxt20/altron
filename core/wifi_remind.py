@@ -71,9 +71,12 @@ def tick() -> list[str]:
             tg_bot.push("🔔 " + msg)
         except Exception:  # noqa: BLE001
             pass
-        subprocess.run(["osascript", "-e", "on run argv", "-e",
-                        'display notification (item 1 of argv) with title "Альтрон"', "-e", "end run", msg[:230]],
-                       check=False, timeout=10)
+        try:   # 21.12 r3-bugs: таймаут уведомления не должен терять напоминание (Telegram уже ушёл)
+            subprocess.run(["osascript", "-e", "on run argv", "-e",
+                            'display notification (item 1 of argv) with title "Альтрон"', "-e", "end run", msg[:230]],
+                           check=False, timeout=10)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
         fired.append(msg)
     if fired:
         FILE.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")

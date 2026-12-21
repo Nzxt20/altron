@@ -127,9 +127,21 @@ def focus(app: str) -> None:
 def page_info(app: str) -> str:
     tab = "active tab" if app == "Google Chrome" else "current tab"
     title_prop = "title" if app == "Google Chrome" else "name"
-    r = subprocess.run(["osascript", "-e", f'tell application "{app}" to return ({title_prop} of {tab} of front window) '
-                        f'& linefeed & (URL of {tab} of front window)'], capture_output=True, text=True, timeout=10)
+    try:   # 21.12 mac-bench: Safari не ответил за 10 с → была ошибка 500 у всего чата
+        r = subprocess.run(["osascript", "-e", f'tell application "{app}" to return ({title_prop} of {tab} of front window) '
+                            f'& linefeed & (URL of {tab} of front window)'], capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        r = subprocess.CompletedProcess([], 1, "", "")
     if r.returncode != 0:
+        try:   # запасной путь без «Автоматизации»: заголовок окна через Accessibility
+            import mac_ax
+            pid, name = mac_ax.front()
+            w = mac_ax.window(pid) if app.lower() in (name or "").lower() else None
+            ttl = str(mac_ax._get(w, "AXTitle") or "") if w is not None else ""
+            if ttl:
+                return f"Открыто: {ttl}."
+        except Exception:  # noqa: BLE001
+            pass
         return f"Не смог прочитать страницу: разрешите Альтрону управлять {app} (Настройки → Конфиденциальность → Автоматизация)."
     title, _, url = r.stdout.strip().partition("\n")
     host = re.sub(r"^https?://(www\.)?", "", url).split("/")[0]
@@ -278,8 +290,8 @@ def files(low: str, state: dict) -> str | None:
         p = last_download()
         if not p:
             return "Загрузок нет."
-        subprocess.run(["open", str(p)], check=False)
-        return f"Открываю {p.name}."
+        import mac_control   # 21.12 (чат аудита): установщик/программу не запускать — показать в Finder
+        return mac_control._open_say(p)
     if re.search(r"(открой|покажи) последн\w* (скриншот|снимок экрана)", low):
         p = last_screenshot()
         if not p:

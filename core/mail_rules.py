@@ -190,7 +190,10 @@ def _do(p: dict) -> bool:
         elif p["action"] == "move":
             _osa(MOVE, mid, p["folder"])
         elif p["action"] == "task":
-            to_task(p["msg"])
+            r = to_task(p["msg"])   # nb #51: не считать задачу сделанной, если она не создалась
+            if not str(r).startswith(("Добавил в Google", "Задача в Напоминаниях")):
+                A.log("mail_rules_error", error=str(r)[:150])
+                return False
         return True
     except RuntimeError as e:
         A.log("mail_rules_error", error=str(e)[:150])
@@ -229,7 +232,7 @@ def sort_inbox(state: dict, n: int = 30, dry_run: bool = False) -> str:
         A.log("mail_sorted", count=k)
         return f"Разложил писем: {k} ({_describe(ask)}). Ничего не удалено."
     import guard
-    return head + guard.ask(state, f"переложить {len(ask)} писем: {_describe(ask)} (без удаления)", go,
+    return head + guard.ask(state, f"переложить {__import__('ru_plural').pl(len(ask), 'письмо', 'письма', 'писем')}: {_describe(ask)} (без удаления)", go,
                             key="mail_sort_batch", risk="medium")
 
 
@@ -249,6 +252,14 @@ def _save_later(x: list[dict]) -> None:
 def parse_when(low: str, now: dt.datetime | None = None) -> dt.datetime | None:
     import apple_pim
     now = now or dt.datetime.now()
+    if re.search(r"\bчерез\b", low):   # 21.12 bug-hunt: «через 2 недели» было +2 часа, «через полчаса/месяц» — None
+        try:
+            import when
+            w = when.parse(low, now)
+            if w:
+                return dt.datetime.fromtimestamp(w[0])
+        except Exception:  # noqa: BLE001
+            pass
     m = re.search(r"через\s+(\d+|час|пару часов)\s*(час\w*|дн\w*|день|мин\w*)?", low)
     if m:
         v = 1 if m.group(1) == "час" else 2 if m.group(1) == "пару часов" else int(m.group(1))
@@ -318,24 +329,32 @@ AMOUNT = re.compile(r"(\d[\d\s .,]{0,12}\d|\d)\s*(сум|сўм|uzs|руб|₽|
 AMOUNT2 = re.compile(r"(\$|€)\s*(\d[\d.,]*)")
 
 
+def _amt(raw: str) -> float | None:
+    """«1 250,50» → 1250.5; «1.250.000» → 1250000; «9,99» → 9.99; «1,250.00» → 1250 (21.12 bug-hunt: «€9,99» было 999)."""
+    raw = re.sub(r"[\s\u00a0\u202f]", "", raw)
+    if raw.count(".") > 1 and "," not in raw:
+        raw = raw.replace(".", "")
+    elif raw.count(",") > 1 and "." not in raw:
+        raw = raw.replace(",", "")
+    elif "," in raw and "." in raw:
+        raw = raw.replace(",", "") if raw.rfind(".") > raw.rfind(",") else raw.replace(".", "").replace(",", ".")
+    elif raw.count(",") == 1:
+        raw = raw.replace(",", ".") if len(raw.split(",")[1]) <= 2 else raw.replace(",", "")
+    try:
+        return float(raw)
+    except ValueError:
+        return None
+
+
 def parse_amount(text: str) -> tuple[float, str] | None:
     m = AMOUNT.search(text or "")
     if m:
-        raw = re.sub(r"[\s ]", "", m.group(1))
-        if raw.count(",") == 1 and raw.count(".") == 0 and len(raw.split(",")[1]) <= 2:
-            raw = raw.replace(",", ".")
-        else:
-            raw = raw.replace(",", "")
-        try:
-            return float(raw), m.group(2).lower()
-        except ValueError:
-            return None
-    m = AMOUNT2.search(text or "")
+        v = _amt(m.group(1))
+        return (v, m.group(2).lower()) if v is not None else None
+    m = AMOUNT2.search(text or "") or re.search(r"\b(USD|EUR|UZS|RUB)\s*(\d[\d\s.,]*\d|\d)", text or "")
     if m:
-        try:
-            return float(m.group(2).replace(",", "")), m.group(1)
-        except ValueError:
-            return None
+        v = _amt(m.group(2))
+        return (v, m.group(1).lower() if m.group(1).isalpha() else m.group(1)) if v is not None else None
     return None
 
 
@@ -403,7 +422,8 @@ def to_task(m: dict) -> str:
         pass
     import mac_recipes
     r = mac_recipes.run("reminders_add", [text])
-    return f"Задача в Напоминаниях: {text}." if "Нет рецепта" not in r else r
+    bad = r.startswith(("Нет рецепта", "Не хватает")) or "не вышло:" in r   # nb #51
+    return r if bad else f"Задача в Напоминаниях: {text}."
 
 
 def mail_task_last() -> str:
@@ -495,13 +515,20 @@ def flight_checkin(state: dict) -> str:
         return "Письма авиакомпании со ссылкой на регистрацию не нашёл."
     subj, url = found[0]
     host = re.sub(r"^https://([^/]+).*", r"\1", url)
+    try:   # nb #52: ссылка из чужого письма — та же проверка, что у отписки; «всегда да» — только для этого сайта
+        import security
+        ok, why = security.safe_url(url)
+    except Exception as e:  # noqa: BLE001
+        ok, why = False, str(e)[:80]
+    if not ok:
+        return f"Ссылку регистрации из письма «{subj[:40]}» не открываю: {why}."
 
     def go() -> str:
         import subprocess
         subprocess.run(["open", url], check=False)
         return "Открыл страницу регистрации. Заполнить и подтвердить нужно вам."
     import guard
-    return guard.ask(state, f"открыть ссылку регистрации на рейс из письма «{subj[:40]}» (сайт {host})", go, key="mail_checkin", risk="medium")
+    return guard.ask(state, f"открыть ссылку регистрации на рейс из письма «{subj[:40]}» (сайт {host})", go, key=f"mail_checkin:{host.lower()}", risk="medium")
 
 
 # ---------- голос ----------

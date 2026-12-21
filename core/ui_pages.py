@@ -19,6 +19,11 @@ LAN_TOKEN = ""
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
 
 
+def _core_path() -> None:
+    if str(ROOT / "core") not in sys.path:
+        sys.path.insert(0, str(ROOT / "core"))
+
+
 def _json(path: Path, default):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -200,7 +205,7 @@ def calendar(q=None) -> dict:
     import datetime as dt
     if DRY:
         return {"days": [], "dry": True}
-    sys.path.insert(0, str(ROOT / "core"))
+    _core_path()   # 21.12 #246: без повторных вставок в sys.path
     try:
         import apple_pim
     except Exception as e:  # noqa: BLE001
@@ -228,7 +233,7 @@ def portfolio(q=None) -> dict:
     for k, qty in pf.items():
         price = None
         if not DRY:
-            sys.path.insert(0, str(ROOT / "core"))
+            _core_path()   # 21.12 #246: без повторных вставок в sys.path
             try:
                 import web_plus
                 if k.lower() in web_plus.CRYPTO or k.lower() in web_plus.CRYPTO.values():
@@ -254,7 +259,7 @@ def toolsinfo(q=None) -> dict:
         return _TL["v"]
     if DRY:
         return {"tools": [], "dry": True}
-    sys.path.insert(0, str(ROOT / "core"))
+    _core_path()   # 21.12 #246: без повторных вставок в sys.path
     try:
         import tools
         v = {"tools": [{"name": s.name, "desc": s.description[:200], "cat": s.category, "risk": s.risk, "confirm": s.requires_confirmation} for s in tools.SPECS]}
@@ -267,7 +272,7 @@ def toolsinfo(q=None) -> dict:
 def agentdefs(q=None) -> dict:
     if DRY:
         return {"agents": [], "dry": True}
-    sys.path.insert(0, str(ROOT / "core"))
+    _core_path()   # 21.12 #246: без повторных вставок в sys.path
     try:
         import agents as ag
         return {"agents": [{"id": a["id"], "name": a["name"], "keywords": a["keywords"][:8]} for a in ag.load().values()]}
@@ -353,6 +358,77 @@ def ws_serve(h) -> None:
 
 ROUTES = {"/p/tasks": tasks, "/p/agents": agents, "/p/facts": facts, "/p/logs": logs}
 
+# ---------- 21.12 #280: вход нового устройства по одноразовому коду (код — на Маке: /pair, вводится на устройстве: /login)
+PAIR = {"code": "", "exp": 0.0, "tries": 0}
+PAIR_TTL, PAIR_TRIES, SESS_DAYS = 120, 5, 30
+SESS_F = ROOT / "cache" / "ui_lan_sessions.json"   # sha256 от cookie устройства → срок; самих cookie на диске нет
+_PLOCK = threading.Lock()
+
+
+def _sha(v: str) -> str:
+    return hashlib.sha256(v.encode()).hexdigest()
+
+
+def _sessions() -> dict:
+    now = time.time()
+    return {k: v for k, v in _json(SESS_F, {}).items() if isinstance(v, (int, float)) and v > now}
+
+
+def pair_new() -> dict:
+    """Новый код из 6 цифр: 2 минуты, один раз, 5 попыток. Только для самого Мака."""
+    with _PLOCK:
+        PAIR.update(code=f"{secrets.randbelow(10 ** 6):06d}", exp=time.time() + PAIR_TTL, tries=0)
+        return {"code": PAIR["code"], "ttl": PAIR_TTL}
+
+
+def pair_check(code: str) -> str:
+    """Верный код → новая cookie устройства (на 30 дней), иначе ''. Код сгорает после входа или 5 неверных попыток."""
+    code = "".join(ch for ch in str(code or "") if ch.isdigit())
+    with _PLOCK:
+        if not PAIR["code"] or time.time() > PAIR["exp"]:
+            PAIR["code"] = ""
+            return ""
+        PAIR["tries"] += 1
+        if not secrets.compare_digest(code, PAIR["code"]):
+            if PAIR["tries"] >= PAIR_TRIES:
+                PAIR["code"] = ""
+            return ""
+        PAIR["code"] = ""
+        sid = secrets.token_urlsafe(24)
+        ss = _sessions()
+        ss[_sha(sid)] = time.time() + SESS_DAYS * 86400
+        try:
+            SESS_F.parent.mkdir(parents=True, exist_ok=True)
+            tmp = SESS_F.with_name(SESS_F.name + f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(ss), encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, SESS_F)
+        except OSError:
+            return ""
+        return sid
+
+
+def session_ok(sid: str) -> bool:
+    return bool(sid) and _sha(sid) in _sessions()
+
+
+def _page(body: str) -> bytes:
+    """Простая страница в стиле Apple: один системный шрифт, чёрный фон."""
+    return ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+            "<title>Альтрон</title><style>body{font:17px -apple-system,system-ui,sans-serif;background:#000;color:#f5f5f7;"
+            "display:grid;place-items:center;min-height:90vh;margin:0}main{text-align:center;max-width:320px;padding:20px}"
+            "h1{font-size:22px;font-weight:600}p{color:#86868b}b{display:block;font-size:44px;letter-spacing:.2em;font-weight:600}"
+            "input{font:inherit;font-size:28px;letter-spacing:.3em;text-align:center;width:8ch;padding:10px;border-radius:12px;"
+            "border:1px solid #333;background:#111;color:inherit}button{font:inherit;display:block;margin:14px auto 0;"
+            "padding:10px 26px;border:0;border-radius:980px;background:#f5f5f7;color:#000}</style>"
+            f"<main>{body}</main>").encode()
+
+
+def _login_page(err: str = "") -> bytes:
+    return _page("<h1>Альтрон</h1><p>Введите код с Мака.<br>На Маке откройте 127.0.0.1:7778/pair</p>"
+                 "<form method=post action=/login><input name=code inputmode=numeric autocomplete=one-time-code "
+                 "maxlength=7 autofocus><button>Войти</button></form>" + (f"<p>{err}</p>" if err else ""))
+
 
 class H(BaseHTTPRequestHandler):
     def _send(self, code, body: bytes, ctype="application/json; charset=utf-8"):
@@ -360,26 +436,47 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-cache")
-        if LAN_TOKEN and "t=" in self.path:   # вход по ссылке с кодом — дальше страницы ходят с cookie
-            self.send_header("Set-Cookie", f"altron_token={LAN_TOKEN}; Path=/; HttpOnly; SameSite=Strict")
+        if LAN_TOKEN and getattr(self, "_url_tok_ok", False):   # 21.12 #197: cookie только если код из адреса СОВПАЛ
+            self.send_header("Set-Cookie", self._cookie("altron_token", LAN_TOKEN))
         self.end_headers()
         self.wfile.write(body)
+
+    def _https(self) -> bool:
+        """Запрос пришёл по https (свой TLS или прокси вроде Tailscale serve) — cookie с Secure."""
+        import ssl
+        return (self.headers.get("X-Forwarded-Proto") or "").lower() == "https" or isinstance(getattr(self, "connection", None), ssl.SSLSocket)
+
+    def _cookie(self, name: str, val: str, age: int = 0) -> str:
+        """21.12 #280: HttpOnly + SameSite=Strict всегда, Secure — когда канал https."""
+        return f"{name}={val}; Path=/; HttpOnly; SameSite=Strict" + (f"; Max-Age={age}" if age else "") + ("; Secure" if self._https() else "")
+
+    def _is_local(self) -> bool:
+        """Запрос с самого Мака напрямую (не через прокси) — код не нужен, как без --lan."""
+        ip = (getattr(self, "client_address", None) or ("",))[0]
+        fwd = any(self.headers.get(k) for k in ("X-Forwarded-For", "Forwarded", "Tailscale-User-Login", "X-Real-IP"))
+        return ip in ("127.0.0.1", "::1") and not fwd
 
     def _allowed(self) -> bool:
         """03.12 fresh: тот же сторож, что у основного окна — чужие сайты (CSRF) и DNS-rebinding не проходят;
         в режиме --lan — только с кодом ALTRON_LAN_TOKEN (заголовок x-altron-token, cookie или ?t=)."""
         import security_ops
         if LAN_TOKEN:
+            if self._is_local():   # 21.12 #280: с самого Мака вход не усложняем — тот же сторож, что без --lan
+                return security_ops.origin_ok(self.headers.get("Origin"), self.headers.get("Host"), self.headers.get("Sec-Fetch-Site"))
             tok = self.headers.get("x-altron-token") or ""
             for part in (self.headers.get("Cookie") or "").split(";"):
                 k, _, v = part.strip().partition("=")
                 if k == "altron_token":
                     tok = tok or v
-            tok = tok or (parse_qs(urlparse(self.path).query).get("t") or [""])[0]
+                elif k == "altron_dev" and session_ok(v):   # 21.12 #280: устройство вошло по одноразовому коду
+                    return True
+            url_tok = (parse_qs(urlparse(self.path).query).get("t") or [""])[0]
+            self._url_tok_ok = bool(url_tok) and secrets.compare_digest(url_tok, LAN_TOKEN)
+            tok = tok or url_tok
             if not secrets.compare_digest(tok, LAN_TOKEN):
                 return False
             return True
-        return security_ops.origin_ok(self.headers.get("Origin"), self.headers.get("Host"))
+        return security_ops.origin_ok(self.headers.get("Origin"), self.headers.get("Host"), self.headers.get("Sec-Fetch-Site"))   # #281 (передача от sec)
 
     def _proxy(self, method):
         data = None
@@ -388,8 +485,10 @@ class H(BaseHTTPRequestHandler):
         req = urllib.request.Request(MAIN + self.path, data=data, method=method,
                                      headers={"Content-Type": self.headers.get("Content-Type", "application/json"),
                                               "Origin": MAIN})   # проверено в _allowed()
+        started = False
         try:
             with urllib.request.urlopen(req, timeout=300) as r:
+                started = True
                 self.send_response(r.status)
                 self.send_header("Content-Type", r.headers.get("Content-Type", "application/octet-stream"))
                 self.send_header("Cache-Control", "no-cache")
@@ -397,16 +496,37 @@ class H(BaseHTTPRequestHandler):
                 while chunk := r.read(1024):          # стрим /api/send идёт кусками
                     self.wfile.write(chunk)
                     self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            return   # 21.12 r3-bugs: вкладку закрыли посреди ответа — второй ответ слать некому (был двойной traceback)
         except urllib.error.HTTPError as e:
             self._send(e.code, e.read())
         except Exception:  # noqa: BLE001
+            if started:   # заголовки уже ушли — 502 поверх начатого ответа только ломает его
+                return
             self._send(502, json.dumps({"error": "основной Альтрон (7777) не отвечает"}, ensure_ascii=False).encode())
 
     def do_GET(self):
-        if not self._allowed():
-            return self._send(403, b'{"error":"forbidden"}')
         path = self.path.split("?")[0]
-        if path == "/ws":
+        if LAN_TOKEN and path == "/login":            # 21.12 #280: форма кода для нового устройства
+            return self._send(200, _login_page(), TYPES[".html"])
+        if not self._allowed():
+            if LAN_TOKEN and not path.startswith(("/api/", "/p/", "/audio/")) and path != "/ws":
+                return self._send(403, _login_page(), TYPES[".html"])
+            return self._send(403, b'{"error":"forbidden"}')
+        if path == "/pair" and (self._is_local() or not LAN_TOKEN):   # 21.12 #280: код показывается только на самом Маке
+            body = (f"<h1>Код для нового устройства</h1><b>{pair_new()['code']}</b><p>Введите его на телефоне. "
+                    f"Действует 2 минуты, один раз.</p>") if LAN_TOKEN else \
+                "<h1>Вход с других устройств выключен</h1><p>Страницы запущены без --lan.</p>"
+            return self._send(200, _page(body), TYPES[".html"])
+        if getattr(self, "_url_tok_ok", False) and not path.startswith(("/api/", "/p/", "/audio/")) and path != "/ws":
+            # 21.12 #280: код из адреса меняем на cookie и уводим на адрес без ?t= (код не остаётся в истории браузера)
+            self.send_response(302)
+            self.send_header("Location", path or "/")
+            self.send_header("Set-Cookie", self._cookie("altron_token", LAN_TOKEN))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if path == "/ws":                             # 21.12 r3-ui: строка потерялась при прошлой правке — живая перезагрузка
             return ws_serve(self)
         if path in QROUTES:
             return self._send(200, json.dumps(QROUTES[path](parse_qs(urlparse(self.path).query)), ensure_ascii=False).encode())
@@ -416,19 +536,38 @@ class H(BaseHTTPRequestHandler):
             return self._proxy("GET")
         name = "hub.html" if path in ("/", "") else Path(path).name
         p = UI / name
+        if re.search(r"\.(old|bak)|\.pre-|\.bak-|~$", name):   # 21.12 #231: старые копии окна не отдаём
+            return self._send(404, b"{}")
         if p.suffix in TYPES and p.is_file():
             return self._send(200, p.read_bytes(), TYPES[p.suffix])
         self._send(404, b'{"error":"\xd0\xbd\xd0\xb5\xd1\x82"}')
 
     def do_POST(self):
+        if LAN_TOKEN and self.path.split("?")[0] == "/login":   # 21.12 #280: одноразовый код → cookie устройства
+            n = min(int(self.headers.get("Content-Length") or 0), 2000)
+            raw = self.rfile.read(n).decode("utf-8", "replace")
+            try:
+                code = json.loads(raw).get("code", "") if raw.lstrip().startswith("{") else (parse_qs(raw).get("code") or [""])[0]
+            except (ValueError, AttributeError):
+                code = ""
+            sid = pair_check(code)
+            if not sid:
+                return self._send(403, _login_page("Код не подошёл или устарел. Возьмите новый на Маке."), TYPES[".html"])
+            self.send_response(302)
+            self.send_header("Location", "/")
+            self.send_header("Set-Cookie", self._cookie("altron_dev", sid, SESS_DAYS * 86400))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if not self._allowed():
             return self._send(403, b'{"error":"forbidden"}')
-        if self.path in POSTS:
+        ppath = self.path.split("?")[0]   # 21.12 #245: ?t=<код> в адресе не мешает найти маршрут
+        if ppath in POSTS:
             try:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
             except ValueError:
                 body = {}
-            return self._send(200, json.dumps(POSTS[self.path](body), ensure_ascii=False).encode())
+            return self._send(200, json.dumps(POSTS[ppath](body), ensure_ascii=False).encode())
         if self.path.startswith("/api/"):
             return self._proxy("POST")
         self._send(404, b"{}")
@@ -443,7 +582,8 @@ def main():
     if "--lan" in sys.argv:      # 03.12 fresh: в сеть — только с кодом, иначе любой в Wi-Fi управляет Маком
         LAN_TOKEN = os.environ.get("ALTRON_LAN_TOKEN") or secrets.token_urlsafe(16)
         host = "0.0.0.0"
-        print(f"Вход с другого устройства: http://<IP этого Mac>:{PORT}/hub.html?t={LAN_TOKEN}", flush=True)
+        # 21.12 #280: постоянный код в адрес больше не печатаем — новое устройство входит по одноразовому коду
+        print(f"Вход с другого устройства: http://<IP этого Mac>:{PORT}/login, код — на Маке: http://127.0.0.1:{PORT}/pair", flush=True)
     print(f"Альтрон-страницы: http://{host}:{PORT}/hub.html", flush=True)
     ThreadingHTTPServer((host, PORT), H).serve_forever()
 

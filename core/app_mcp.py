@@ -60,7 +60,7 @@ def blender_run(code: str, blend: str = "", timeout: int = 1800, args: dict | No
     env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "USER", "LANG", "TMPDIR")}
     env["ALTRON_ARGS"] = json.dumps(args or {}, ensure_ascii=False)
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        p = __import__('quiet_run').run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
         out, rc = (p.stdout or "") + (p.stderr or ""), p.returncode
     except subprocess.TimeoutExpired:
         out, rc = f"таймаут {timeout} с", -9

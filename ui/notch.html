@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<!-- Альтрон V3 — живая чёлка MacBook. Окно рисует Altron Mini (mini/main.swift, NotchCtl), состояние шлёт ~30 раз/с через N.set().
+     Нейрон — оригинальный AM.neural (ui/altron-motion.js) с раскрытием в голосовую волну. Размеры — ТЗ V3 §10. -->
+<link rel="stylesheet" href="altron-tokens.css">
+<style>
+html,body{margin:0;height:100%;background:transparent;overflow:hidden;-webkit-user-select:none;user-select:none;cursor:default}
+body{font-family:var(--a-font);-webkit-font-smoothing:antialiased;color:var(--a-white)}
+#bg{position:absolute;inset:0;width:100%;height:100%}
+#nv{position:absolute;left:0;top:0;width:330px;height:84px;transform-origin:0 0;will-change:transform;filter:brightness(1.75) saturate(1.3) drop-shadow(0 0 2.5px rgba(255,117,76,.6))}
+#nv.dim{filter:grayscale(.6) brightness(.9)}
+#st{position:absolute;left:0;top:0;font:500 13px/16px var(--a-font);letter-spacing:.01em;color:rgba(248,250,255,.92);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+#st.two{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;
+}
+#st{text-align:center;transition:opacity var(--a-state) var(--a-out)}
+#st .ok{color:var(--a-success);font-weight:700;margin-right:6px}
+#st .er{display:inline-block;width:6px;height:6px;border-radius:50%;background:#FF453A;margin:0 7px 1px 0;vertical-align:middle}
+#st .t{font-variant-numeric:tabular-nums;color:var(--a-text2);margin-left:6px}
+#stop{position:absolute;width:40px;height:40px;border-radius:50%;border:0;padding:0;display:grid;place-items:center;background:rgba(255,255,255,.12);box-shadow:inset 0 1px 0 rgba(255,255,255,.16),inset 0 0 0 .5px rgba(255,255,255,.14);transition:opacity var(--a-state) var(--a-out),transform var(--a-press) ease-out,background-color var(--a-hover)}
+#stop i{width:12px;height:12px;border-radius:2.5px;background:var(--a-white)}
+#stop.on:active,#stop.press{transform:scale(.94);background:rgba(255,255,255,.2)}
+#key{position:absolute;font:600 10.5px/1 var(--a-font);color:var(--a-text2);letter-spacing:.02em;transition:opacity var(--a-hover)}
+#key b{display:inline-block;padding:3px 5px;border-radius:5px;background:rgba(255,255,255,.12);color:var(--a-white);font-weight:600;margin-right:3px}
+#mut{position:absolute;width:16px;height:16px;transition:opacity var(--a-state)}
+</style></head>
+<body>
+<canvas id="bg"></canvas>
+<canvas id="nv" width="660" height="168" aria-hidden="true"></canvas>
+<div id="st" role="status" aria-live="polite"></div>
+<div id="key" aria-hidden="true"><b>⌥</b><b>Space</b></div>
+<svg id="mut" viewBox="0 0 24 24" fill="none" stroke="#858B98" stroke-width="2" stroke-linecap="round" aria-label="Микрофон выключен"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 11.6 5.3M12 18v3M4 3l16 18"/></svg>
+<button id="stop" type="button" aria-label="Остановить" title="Остановить (Esc)"><i></i></button>
+<script src="altron-motion.js"></script>
+<script>
+(() => {
+const $ = s => document.querySelector(s), bg = $('#bg'), g = bg.getContext('2d'), nv = $('#nv'), stEl = $('#st'), stop = $('#stop'), key = $('#key'), mut = $('#mut');
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const say = m => { try { webkit.messageHandlers.notch.postMessage(m); } catch (e) {} };
+// V3: подписи на языке системы (RU / UZ / EN)
+const LANG = (navigator.language || 'ru').slice(0, 2);
+const LABELS = {
+  ru: {listen: 'Слушаю…', think: 'Думаю…', speak: 'Говорю…', act: 'Делаю…', done: 'Готово', error: 'Не получилось', stop: 'Остановить', mute: 'Слух выключен'},
+  uz: {listen: 'Tinglayapman…', think: 'O‘ylayapman…', speak: 'Gapiryapman…', act: 'Bajaryapman…', done: 'Tayyor', error: 'Bo‘lmadi', stop: 'To‘xtatish', mute: 'Eshitish o‘chiq'},
+  en: {listen: 'Listening…', think: 'Thinking…', speak: 'Speaking…', act: 'Working…', done: 'Done', error: 'Something went wrong', stop: 'Stop', mute: 'Listening off'}};
+const LABEL = LABELS[LANG] || LABELS.ru;
+document.documentElement.lang = LABELS[LANG] ? LANG : 'ru';
+stop.setAttribute('aria-label', LABEL.stop); stop.title = LABEL.stop + ' (Esc)'; mut.setAttribute('aria-label', LABEL.mute);
+// состояние от Altron Mini: st idle|listen|think|speak|act, speech — слух ловит речь сейчас, lv — микрофон 0..1, out — голос Альтрона 0..1
+const S = {st: 'idle', speech: false, voice: false, text: '', lv: 0, out: -1, mic: true, hover: false, nw: 185, nh: 32, t0: 0};
+// V3: «готово» после действия (1,6 с) и «ошибка» (4 с) — короткие состояния поверх покоя
+let doneT = 0, errT = 0, errText = '';
+window.N = {set(d){ const was = S.st;
+  if (d.st && d.st !== was){ if (d.st === 'error'){ errT = Date.now(); errText = d.text || ''; } else if (['think', 'speak', 'act'].includes(d.st)) errT = 0; else if (was === 'act' && (d.st === 'idle' || d.st === 'listen')) doneT = Date.now(); }
+  Object.assign(S, d);
+  if (nap){ clearTimeout(nap); nap = 0; requestAnimationFrame(frame); } }};   // V3: новое состояние будит чёлку из «сна» покоя сразу
+// режим вида: collapsed / hover / listen / think / speak / act / muted
+const view = () => {
+  if (S.st === 'error' || Date.now() - errT < 4000 && !['think', 'speak', 'act'].includes(S.st) && !(S.speech && S.mic)) return 'error';
+  if (Date.now() - doneT < 1600 && !['think', 'speak', 'act'].includes(S.st) && !(S.speech && S.mic)) return 'done';
+  if (S.st === 'think') return 'think';
+  if (S.st === 'speak') return 'speak';
+  if (S.st === 'act') return 'act';
+  if (S.speech && S.mic) return 'listen';
+  if (S.hover) return 'hover';
+  return S.mic ? 'collapsed' : 'muted';
+};
+// цели: ширина, высота, центр сферы (x от центра окна, y), масштаб сферы, раскрытие волны
+// V3 аудит: длинный текст — чёлка шире (до предела), дальше вторая строка вместо «…»
+const mctx = document.createElement('canvas').getContext('2d'); let mKey = '', mW = 0;
+const textW = v => { const t = v === 'listen' || v === 'speak' || v === 'act' ? S.text : v === 'error' ? (errText || LABEL.error) : '';
+  if (!t) return 0; if (t !== mKey){ mKey = t; mctx.font = getComputedStyle(stEl).font || '500 13px -apple-system'; mW = mctx.measureText(t).width*1.04 + 10; } return mW + (v === 'act' && S.t0 ? 44 : 0); };   // запас: межбуквенный интервал, таймер «12 с»
+const target = v => {
+  const nw = S.nw, nh = S.nh, wing = 30, row = nh + 26, tx = textW(v);
+  switch (v){
+    case 'listen': case 'speak': { const w = Math.min(500, Math.max(390, nw + 200, tx + 70)), two = tx > w - 70;
+      return {w, h: nh + 78 + (two ? 16 : 0), sx: -w/2 + 52, sy: row, s: 1, wave: 1, two}; }
+    case 'think': return {w: Math.max(320, nw + 130), h: nh + 58, sx: -(Math.max(320, nw + 130)/2) + 50, sy: row, s: .82, wave: 0};
+    case 'done': return {w: Math.max(280, nw + 100), h: nh + 50, sx: -(Math.max(280, nw + 100)/2) + 46, sy: nh + 22, s: .7, wave: 0};
+    case 'error': { const tx = textW('error'), w = Math.min(480, Math.max(300, nw + 110, tx + 120)), two = tx > w - 112;
+      return {w, h: nh + 50 + (two ? 16 : 0), sx: -w/2 + 46, sy: nh + (two ? 30 : 22), s: .7, wave: 0, two}; }
+    case 'act': { const w = Math.min(480, Math.max(360, nw + 170, tx + 100 + 70)), two = tx > w - 170;
+      return {w, h: nh + 58, sx: -w/2 + 50, sy: row, s: .82, wave: 0, two}; }
+    case 'hover': return {w: Math.max(260, nw + 2*Math.max(44, (key.offsetWidth || 66) + 26)), h: Math.max(54, nh + 22), sx: -nw/2 - 22, sy: nh/2 + 6, s: .5, wave: 0};
+    default: return {w: nw + 2*wing, h: nh, sx: -nw/2 - wing/2, sy: nh/2, s: .3, wave: 0};
+  }
+};
+// пружина (критическое затухание): прерываемая, скорость сохраняется
+const K = {w: 0, h: 0, sx: 0, sy: 0, s: .34}, V = {w: 0, h: 0, sx: 0, sy: 0, s: 0};
+let inited = false, cur = 'collapsed', since = 0, lastHit = '';
+const lvl = () => S.st === 'speak' ? (S.out >= 0 ? Math.min(1, S.out) : .22) : S.st === 'listen' || S.speech ? Math.min(1, S.lv) : 0;
+const draw = AM.neural(nv, () => {
+  const v = cur;
+  return {mode: v === 'listen' ? 'listen' : v === 'speak' ? 'speak' : v === 'think' || v === 'act' ? 'think' : 'idle',
+          level: v === 'listen' || v === 'speak' ? lvl() : v === 'think' ? .25 : .04 + (S.voice ? Math.min(1, S.lv)*.3 : 0),   // речь в комнате без имени — нейрон лишь оживает
+          wave: v === 'listen' || v === 'speak' ? 1 : 0, dim: v === 'muted' ? 1 : 0};
+}, {n: 220, r: .36, cx: 46/330, cy: .5, wave: {x0: .2, x1: .965, amp: .2, band: .24, frac: .3}});
+function shape(w, h, cx){
+  const L = cx - w/2, R = cx + w/2, rs = Math.min(10, Math.max(5, (h - S.nh)*.3 + 5)), rb = Math.min(h*.42, h > S.nh + 8 ? 30 : 10);
+  g.beginPath(); g.moveTo(L - rs, 0); g.quadraticCurveTo(L, 0, L, rs); g.lineTo(L, h - rb); g.arcTo(L, h, L + rb, h, rb);
+  g.lineTo(R - rb, h); g.arcTo(R, h, R, h - rb, rb); g.lineTo(R, rs); g.quadraticCurveTo(R, 0, R + rs, 0); g.closePath();
+  return [L - rs, R + rs];
+}
+let last = 0, lastDraw = 0, settled = false, lastBg = '', nap = 0;
+function frame(n){
+  const v = view();
+  const calm = settled && v === cur && (v === 'collapsed' || v === 'muted');          // покой: ~20 кадров/с, работа: ≤60
+  if (calm && n - lastDraw < 160){ nap = setTimeout(() => { nap = 0; requestAnimationFrame(frame); }, 160 - (n - lastDraw)); return; }   // V3 аудит: в покое ~6 кадров/с и без пустых кадров
+  if (n - lastDraw < 15.5){ requestAnimationFrame(frame); return; }
+  lastDraw = n;
+  const t = n/1000, dt = Math.min(.05, last ? t - last : .016); last = t;
+  if (v !== cur){ cur = v; since = t; }
+  const T = target(v);
+  if (!inited){ Object.assign(K, T); inited = true; }
+  for (const k of ['w', 'h', 'sx', 'sy', 's']){
+    if (reduce){ K[k] = T[k]; V[k] = 0; continue; }
+    const st = k === 's' ? 260 : 340, dp = 2*Math.sqrt(st)*.92;           // ≈330 мс раскрытие, без отскока
+    const m = Math.ceil(dt/.008), h = dt/m;                               // подшаги ≤8 мс: при редких кадрах пружина не разбегается
+    for (let i = 0; i < m; i++){ V[k] += ((T[k] - K[k])*st - V[k]*dp)*h; K[k] += V[k]*h; }
+  }
+  settled = ['w', 'h', 'sx', 'sy'].every(k => Math.abs(T[k] - K[k]) < .3 && Math.abs(V[k]) < .5);
+  const dpr = devicePixelRatio || 1, W = innerWidth, H = innerHeight;
+  if (bg.width !== W*dpr){ bg.width = W*dpr; bg.height = H*dpr; }
+  const cx = W/2, w = Math.max(S.nw, K.w), h = Math.max(S.nh, K.h);
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const bk = [W, H, dpr, w.toFixed(1), h.toFixed(1)].join();
+  const redraw = bk !== lastBg; lastBg = bk;                                  // V3 аудит: форма не менялась — не перерисовываем
+  if (redraw) g.clearRect(0, 0, W, H);
+  const [hl, hr] = shape(w, h, cx);
+  if (redraw){
+    const gr = g.createLinearGradient(0, S.nh, 0, Math.max(h, S.nh + 1)); gr.addColorStop(0, '#000'); gr.addColorStop(1, '#0B0C0F');   // высота ≥1: иначе заливка пустая
+    g.fillStyle = gr; g.fill();
+    if (h > S.nh + 6){ g.strokeStyle = 'rgba(255,255,255,.07)'; g.lineWidth = 1; g.stroke(); }   // тонкая кромка только у раскрытой
+  }
+  // сфера: тот же холст, двигается и масштабируется вместе с формой
+  const s = K.s, sx = cx + K.sx, sy = K.sy;
+  nv.style.transform = `translate(${sx - 46*s}px,${sy - 42*s}px) scale(${s})`;
+  nv.classList.toggle('dim', v === 'muted');
+  draw(t);
+  // подписи и кнопки
+  const open = h - S.nh;
+  const txt = v === 'listen' ? (S.text || LABEL.listen) : v === 'speak' ? (S.text || LABEL.speak) : v === 'think' ? LABEL.think : v === 'act' ? (S.text || LABEL.act)
+    : v === 'done' ? LABEL.done : v === 'error' ? (errText || LABEL.error) : '';
+  const secs = (v === 'think' || v === 'act') && S.t0 ? Math.floor(Date.now()/1000 - S.t0) : 0;
+  const html = txt ? (v === 'done' ? '<span class="ok" aria-hidden="true">✓</span>' : v === 'error' ? '<span class="er" aria-hidden="true"></span>' : '') + esc(txt) + (secs >= 3 ? `<span class="t">${secs < 60 ? secs + ' с' : (secs/60|0) + ':' + String(secs%60).padStart(2, '0')}</span>` : '') : '';
+  if (stEl._h !== html){ stEl._h = html; stEl.innerHTML = html; }
+  const row = v === 'think' || v === 'act' || v === 'done' || v === 'error';
+  const fw = T.w || w, tw = row ? (v === 'done' || v === 'error' ? fw - 112 : fw - 100 - (v === 'act' ? 70 : 28)) : fw - 70;      // аудит п.2: ширина по целевой форме, не по анимации; act: не под стоп
+  stEl.classList.toggle('two', !!T.two);
+  Object.assign(stEl.style, {width: tw + 'px', left: (row ? cx - w/2 + (v === 'done' || v === 'error' ? 80 : 100) : cx - tw/2) + 'px', top: (row ? S.nh + (T.two ? 10 : 18) : h - (T.two ? 40 : 24)) + 'px',
+    textAlign: row ? 'left' : 'center', opacity: txt && open > 30 && Math.abs(fw - w) < 14 ? 1 : 0});   // текст — когда форма почти раскрылась
+  if (txt && !T.two && stEl.scrollWidth > stEl.clientWidth + 1 && mKey === S.text) mW += stEl.scrollWidth - stEl.clientWidth + 6;   // запасной перенос: не влезло — следующий кадр даст 2 строки
+  const showStop = (v === 'listen' || v === 'speak' || v === 'act') && open > 30;
+  stop.classList.toggle('on', showStop);
+  Object.assign(stop.style, {left: (cx + w/2 - 54) + 'px', top: (S.nh + 6) + 'px', opacity: showStop ? 1 : 0, pointerEvents: showStop ? 'auto' : 'none'});
+  const kw = key.offsetWidth, kh = key.offsetHeight, kx = cx + S.nw/2 + 12, ky = Math.round(sy - kh/2);
+  const kfit = v === 'hover' && kx + kw <= cx + w/2 - 10 && ky + kh <= h - 6;          // 21.12: ничего за контуром чёлки
+  key.style.transition = kfit ? '' : 'none';
+  Object.assign(key.style, {left: kx + 'px', top: ky + 'px', opacity: kfit ? 1 : 0});
+  Object.assign(mut.style, {left: (cx + S.nw/2 + 7) + 'px', top: (S.nh/2 - 8) + 'px', opacity: v === 'muted' ? 1 : 0});
+  // область кликов для окна (остальное — насквозь) и кнопка стоп
+  const hit = [Math.round(hl), 0, Math.round(hr - hl), Math.round(h), showStop ? 1 : 0, Math.round(cx + w/2 - 54), S.nh + 6, 40, 40].join(',');
+  if (hit !== lastHit){ lastHit = hit; say('hit:' + hit); }
+  requestAnimationFrame(frame);
+}
+const esc = s => String(s).replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));
+stop.onclick = () => { stop.classList.add('press'); setTimeout(() => stop.classList.remove('press'), 120); say('stop'); };
+requestAnimationFrame(frame);
+})();
+</script>
+</body></html>

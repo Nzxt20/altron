@@ -189,9 +189,28 @@ def add_pending_events() -> str:
     except (OSError, ValueError):
         return "Нет событий на добавление."
     import apple_pim
-    res = [apple_pim.add_event(f"{e['when']} {e['title']}") for e in evs]
-    PEND.unlink(missing_ok=True)
-    return f"Добавил {len(res)} событий в Календарь."
+    # nb #50: успех — только по ответу календаря; неудачные остаются в списке, о них говорим честно
+    ok, bad = 0, []
+    for e in evs:
+        try:
+            r = str(apple_pim.add_event(f"{e['when']} {e['title']}") or "")
+        except Exception as ex:
+            r = f"ошибка {ex}"
+        if r.startswith(("Добавил в календарь", "Это уже есть")):
+            ok += 1
+        else:
+            bad.append((e, r))
+    if not bad:
+        PEND.unlink(missing_ok=True)
+    else:
+        PEND.write_text(json.dumps([e for e, _ in bad], ensure_ascii=False), encoding="utf-8")
+    pl = __import__('ru_plural').pl
+    if not bad:
+        return f"Добавил {pl(ok, 'событие', 'события', 'событий')} в Календарь."
+    head = f"Добавил {pl(ok, 'событие', 'события', 'событий')}, " if ok else ""
+    e, r = bad[0]
+    return (f"{head}{'не' if ok else 'Не'} добавил {pl(len(bad), 'событие', 'события', 'событий')}: "
+            f"«{e.get('title', '')}» — {r[:120]}").strip()
 
 
 def command(text: str, llm) -> str | None:

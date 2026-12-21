@@ -212,12 +212,14 @@ function row(c, all, pid, depth){
   const kids = all.filter(k => k.parent === c.id), d = h('div');
   const it = h('div', 'citem' + (c.id === chatId ? ' on' : '')); it.tabIndex = 0; it.dataset.id = c.id; it.title = (c.updated || '').replace('T', ' ');
   it.innerHTML = (kids.length ? `<span class="tw${CM.shutKids.has(c.id) ? '' : ' open'}" title="Дочерние">›</span>` : '<span class="tw"></span>')
-    + `${c.pinned ? '<span class="pin">●</span>' : ''}<span class="tt"></span>${c.mode === 'code' ? '<span class="bd">&lt;/&gt;</span>' : ''}${kids.length ? `<span class="bd" title="Дочерние чаты">↳${kids.length}</span>` : ''}<span class="dots" title="Ещё">⋯</span>`;
+    + `${c.pinned ? '<span class="pin">●</span>' : ''}<span class="tt"></span>${c.mode === 'code' ? '<span class="bd">&lt;/&gt;</span>' : ''}${kids.length ? `<span class="bd" title="Дочерние чаты">↳${kids.length}</span>` : ''}<span class="dots" title="Ещё" role="button" tabindex="0" aria-label="Ещё: закрепить, переименовать, удалить">⋯</span>`;
   it.querySelector('.tt').textContent = c.title;
   it.onclick = e => { if (e.target.classList.contains('dots')) return chatMenu(e.target, c);
     if (e.target.classList.contains('tw') && kids.length){ CM.shutKids.has(c.id) ? CM.shutKids.delete(c.id) : CM.shutKids.add(c.id); saveSets(); return renderProjects(); }
     if (pid && curProj !== pid) setProj(pid); openChat(c.id); };
-  it.onkeydown = e => { if (e.key === 'Enter') it.click(); if (e.key === 'F2') renameInline(c); };
+  it.onkeydown = e => { const dt = e.target.classList && e.target.classList.contains('dots');   // 21.12 #236: меню чата с клавиатуры
+    if (dt && (e.key === 'Enter' || e.key === ' ') || e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')){ e.preventDefault(); e.stopPropagation(); return chatMenu(it.querySelector('.dots'), c); }
+    if (e.key === 'Enter') it.click(); if (e.key === 'F2') renameInline(c); };
   if (!c.archived) drag(it, 'chat', c.id);
   d.append(it);
   if (kids.length){ const box = h('div', 'kids' + (CM.shutKids.has(c.id) ? ' shut' : '')); kids.forEach(k => box.append(row(k, all, pid, depth + 1))); d.append(box); }

@@ -32,7 +32,21 @@ AUDIO.mkdir(parents=True, exist_ok=True)
 KBD = Path(__file__).parent / "kbd" / "kbd"
 STEP = 0.03  # шаг огибающей голоса, секунд
 
-app = FastAPI(title="Альтрон")
+app = FastAPI(title="Альтрон", docs_url=None, redoc_url=None, openapi_url=None)   # 21.12 audit #284: служебная документация закрыта
+
+
+from fastapi.exceptions import RequestValidationError  # noqa: E402
+
+
+@app.exception_handler(RequestValidationError)
+async def _bad_request(request, exc):   # 21.12 hunt-g HG6: 422 без эха ввода — битый символ во вводе давал 500
+    return JSONResponse({"error": "неверный запрос", "detail": [{k: e.get(k) for k in ("type", "loc", "msg")}
+                                                                for e in exc.errors()]}, 422)
+
+
+@app.exception_handler(UnicodeEncodeError)
+async def _bad_text(request, exc):   # 21.12 hunt-g HG6: одиночный суррогат (обрезанный эмодзи) в тексте — 400, а не 500
+    return JSONResponse({"error": "в тексте битый символ — уберите его и повторите"}, 400)
 
 
 try:   # 03.12 jarvis-security: проверка при старте (права, ключи, claude CLI, журнал аудита) — в фоне
@@ -48,15 +62,42 @@ async def _origin_guard(request, call_next):   # 02.12 jarvis-security: чужи
         import security_ops
         import security_plus   # 03.12: телефон через Tailscale — только с кодом сопряжения
         tok = request.headers.get("x-altron-token") or request.cookies.get("altron_token")
-        if not security_ops.origin_ok(request.headers.get("origin"), request.headers.get("host")) and \
+        # 21.12 audit #281: GET к /api/ с чужой страницы без Origin (Sec-Fetch-Site cross/same-site) — отказ;
+        # страницы («/», /mini) не трогаем: ссылка «Чат» со страниц 7778 — same-site переход
+        fs = request.headers.get("sec-fetch-site") if str(request.url.path).startswith("/api/") else None
+        if not security_ops.origin_ok(request.headers.get("origin"), request.headers.get("host"), fs) and \
                 not security_plus.remote_ok(request.headers.get("host") or "", tok):
             from fastapi.responses import JSONResponse
             security_ops.audit("origin_block", origin=request.headers.get("origin"), host=request.headers.get("host"),
                                path=str(request.url.path))
             return JSONResponse({"error": "forbidden origin"}, status_code=403)
+        # 21.12 r3 #259: программа на этом Маке (нет ни Origin, ни Sec-Fetch-Site — значит не браузер/окно/мини-чат)
+        # ходит в /api/* только с ключом X-Altron-Local (security_ops.local_headers). Страницы и статика не трогаются;
+        # /api/ping (сторож, ярлык запуска) — без ключа, но с записью в журнал. Выключить: local_key_required: false.
+        path = str(request.url.path)
+        if path.startswith("/api/") and not request.headers.get("origin") and not request.headers.get("sec-fetch-site") \
+                and not security_ops.local_token_ok(request.headers.get(security_ops.LOCAL_HEADER)) \
+                and not security_plus.remote_ok(request.headers.get("host") or "", tok):
+            if path in KEY_FREE or not A.CFG.get("local_key_required", True):
+                _keyless_note(path)
+            else:
+                from fastapi.responses import JSONResponse
+                security_ops.audit("local_key_block", path=path, client=getattr(request.client, "host", ""))
+                return JSONResponse({"error": "нужен ключ локального доступа"}, status_code=401)
     except ImportError:
         pass
     return await call_next(request)
+
+
+KEY_FREE = {"/api/ping"}   # 21.12 r3 #259: без ключа (только «жив ли сервер»)
+_KEYLESS: dict = {}
+
+
+def _keyless_note(path: str) -> None:
+    """21.12 r3 #259: запрос без ключа на исключённый путь — пропускаем, в журнал не чаще раза в час на путь."""
+    if time.time() - _KEYLESS.get(path, 0) > 3600:
+        _KEYLESS[path] = time.time()
+        A.log("local_key_missing", path=path)
 EXAMS: dict[str, dict] = {}
 
 
@@ -84,6 +125,8 @@ SETTINGS = {"keyboard": True}
 import workspace  # noqa: E402  — проекты-папки, терминал во вкладке, кнопка слуха
 import owner as OWN  # noqa: E402  — хозяин, город, магазин, пути из config.yaml
 app.include_router(workspace.router)
+import run_feed  # noqa: E402  — 21.12: вкладка «Запуски» в панели терминала (вывод агента и запусков)
+app.include_router(run_feed.router)
 
 
 # ---------- голос: say → wav → огибающая громкости ----------
@@ -175,11 +218,13 @@ def audio(name: str):
 @app.post("/api/chat")
 def chat(m: Msg):
     text = m.text.strip()
+    if not text:   # 21.12 hunt-g HG8: пустое — не в мозг
+        return {"reply": "Пустое сообщение — напишите вопрос.", "smart": A.STATE["smart"]}
     low = re.sub(r"^(привет,?\s*)?(альтрон|altron)[,!\s]*", "", text.lower()).strip()
     if low.startswith("экзамен") or "сдай экзамен" in low:
         return respond(text, start_exam(re.sub(r".*экзамен", "", low).strip()))
     reply = A.handle(text)
-    return respond(text, reply or "До связи.")
+    return respond(text, reply or "Не понял, повторите.")   # 21.12 audit #148: было «До связи.»
 
 
 # ---------- чаты, как в ChatGPT/Claude ----------
@@ -196,17 +241,113 @@ class Send(BaseModel):
     project: str | None = None   # папка-проект нового чата (workspace.py)
     mode: str | None = None      # 04.12 code-mode: chat | code
     folder: str | None = None    # 04.12: папка в боковой панели для нового чата
+    rid: str | None = None       # №144: id запроса из окна — «Повторить» шлёт тот же id
+    public: bool = False         # 21.12 r3: ответ видят посторонние (группа Telegram) — без личной памяти
+
+
+_RIDS: dict = {}   # №144: id запроса → {"cid", "t", "job", "answer"}: повтор не выполняет команду второй раз
+
+
+def _rid_fresh(ent: dict) -> bool:
+    """№144: можно ли выполнить повтор заново — запрос не дошёл до команды или это был разговор без итога."""
+    if ent.get("answer") is not None:
+        return False
+    job = ent.get("job")
+    if job is None:
+        return True
+    if not job.done() or job.cancelled():
+        return False
+    try:
+        return job.result() == CHAT_MARK
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _rid_replay(ent: dict):
+    """№144: «Повторить» с тем же id — команда уже принята сервером: ждём/отдаём её итог, а не запускаем снова."""
+    def ev(obj: dict) -> str:
+        return "data: " + json.dumps(obj, ensure_ascii=False) + "\n\n"
+    yield ev({"chat_id": ent["cid"]})
+    ans, job, t0 = ent.get("answer"), ent.get("job"), time.time()
+    if ans is None and job is not None:
+        while True:
+            try:
+                ans = job.result(timeout=1.0)
+                break
+            except FutureTimeout:
+                yield ev({"status": "Команда уже выполняется…", "secs": int(time.time() - t0)})
+            except BaseException:  # noqa: BLE001 — отменена «Стопом» или упала
+                ans = "Остановлено." if job.cancelled() else "Не получилось выполнить — подробности записал в журнал."
+                break
+        if ent.get("answer") is not None:   # первый поток успел дописать сам
+            ans = ent["answer"]
+        elif ans == CHAT_MARK:
+            ans = None
+        elif ans:
+            ent["answer"] = ans
+            try:   # итог команды — и в историю чата (первый поток оборвался, не записав его)
+                c2 = load_chat(ent["cid"])
+                b2 = len(c2["messages"])
+                c2["messages"].append({"role": "assistant", "content": ans, "t": time.time(), "model": "command"})
+                save_chat_merged(c2, b2)
+            except Exception:  # noqa: BLE001
+                pass
+    ans = ans or "Связь прервалась до ответа — спросите ещё раз."
+    yield ev({"delta": ans})
+    yield ev({"done": True, "chat_id": ent["cid"]})
+
+
+def _cid(cid) -> str:
+    """21.12 audit #257: номер чата — только буквы, цифры, «_» и «-» (иначе «../» писал файл куда угодно)."""
+    return re.sub(r"[^\w-]", "", str(cid or ""))[:80] or f"{int(time.time() * 1000)}"
+
+
+_CHAT_LOCK = threading.RLock()   # 21.12 audit #138: чтение-слияние-запись файла чата под одним замком
 
 
 def load_chat(cid: str) -> dict:
-    p = CHATS / f"{Path(cid).name}.json"
+    cid = _cid(cid)
+    p = CHATS / f"{cid}.json"
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {"id": cid, "title": "", "messages": []}
 
 
 def save_chat(c: dict, touch: bool = True) -> None:
     if touch or not c.get("updated"):
         c["updated"] = dt.datetime.now().isoformat(timespec="seconds")
-    (CHATS / f"{c['id']}.json").write_text(json.dumps(c, ensure_ascii=False, indent=1), encoding="utf-8")
+    c["id"] = _cid(c.get("id"))
+    p = CHATS / f"{c['id']}.json"
+    with _CHAT_LOCK:   # 21.12 audit #138: атомарно — сбой посреди записи не оставит битый JSON
+        tmp = p.with_name(f".{p.name}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(c, ensure_ascii=False, indent=1), encoding="utf-8")
+        __import__("os").replace(tmp, p)
+
+
+def save_chat_merged(c: dict, base: int, touch: bool = True) -> None:
+    """21.12 audit #138: два сообщения подряд в один чат — второе сохранение не затирает первое:
+    берём свежий файл и дописываем только свои новые сообщения (после base)."""
+    # 21.12 nb #16: основа — свежий файл (переименование/закреп/архив/перенос во время ответа не откатываются);
+    # из c — только новые сообщения и поля, которые поменял сам send (сравнение со снимком c["_orig"]);
+    # чат удалили во время ответа — не воскрешаем.
+    with _CHAT_LOCK:
+        p = CHATS / f"{_cid(c.get('id'))}.json"
+        if not p.exists() and (c.get("_saved") or base):
+            return
+        try:
+            fresh = load_chat(c["id"]) if p.exists() else {}
+        except (OSError, ValueError):
+            fresh = {}
+        out = {k: v for k, v in c.items() if k not in ("_orig", "_saved")}
+        if fresh:
+            orig = c.get("_orig")
+            have = fresh.get("messages") or []
+            fresh["messages"] = have + [x for x in c["messages"][base:] if x not in have]
+            for k, v in out.items():
+                if k != "messages" and (orig is None or k in orig and v != orig[k]) \
+                        and not (orig is not None and k in ("title", "folder") and fresh.get(k)):
+                    fresh[k] = v
+            out = fresh
+        save_chat(out, touch)
+        c["_saved"] = True
 
 
 @app.get("/api/chats")
@@ -225,18 +366,31 @@ def chats():
 
 @app.get("/api/chats/{cid}")
 def chat_get(cid: str):
-    return load_chat(cid)
+    try:
+        return load_chat(cid)
+    except (OSError, ValueError):   # 21.12 hunt-g HG3: битый файл чата — понятный ответ, а не 500
+        return JSONResponse({"error": "файл чата повреждён"}, 409)
 
 
 @app.delete("/api/chats/{cid}")
 def chat_delete(cid: str):
-    p = CHATS / f"{Path(cid).name}.json"
-    if p.exists():   # 04.12: дочерний чат убираем из списка детей родителя
-        par_id = load_chat(cid).get("parent")
+    p = CHATS / f"{_cid(cid)}.json"
+    try:   # 21.12 hunt-g HG3: битый файл чата всё равно можно удалить (копия ниже), без 500
+        par_id = load_chat(cid).get("parent") if p.exists() else None
+    except (OSError, ValueError):
+        par_id = None
+    if par_id:   # 04.12: дочерний чат убираем из списка детей родителя
         if par_id and (CHATS / f"{Path(par_id).name}.json").exists():
             par = load_chat(par_id)
             par["children"] = [k for k in par.get("children", []) if k.get("id") != cid]
             save_chat(par, touch=False)
+    if p.exists():   # 21.12 audit #286: копия в cache/bak-auto + журнал отмены, а не удаление насовсем
+        try:
+            import security
+            security.backup_file(p, "удаление чата")
+        except Exception as e:  # noqa: BLE001
+            A.log("chat_delete_backup_error", error=str(e)[:200])
+            return JSONResponse({"error": "не смог сохранить копию чата — не удаляю"}, 500)
     p.unlink(missing_ok=True)
     return {"ok": True}
 
@@ -342,7 +496,10 @@ def folders_load() -> dict:
 
 
 def folders_save(d: dict) -> None:
-    FOLDERS.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    # 21.12 hunt-g HG1: битый символ (одиночный суррогат) в имени обнулял файл папок — запись через временный файл
+    tmp = FOLDERS.with_name(f".{FOLDERS.name}.{threading.get_ident()}.tmp")
+    tmp.write_bytes(json.dumps(d, ensure_ascii=False, indent=1).encode("utf-8", "replace"))
+    __import__("os").replace(tmp, FOLDERS)
 
 
 @app.get("/api/folders")
@@ -475,7 +632,7 @@ OPENROUTER_MODELS = ["baidu/ernie-5.5-flash-preview:free", "nvidia/nemotron-3-ul
                      "nvidia/nemotron-3.5-lightning:free", "google/gemma-4-31b-it:free"]
 OPENAI_URL = "https://api.openai.com/v1"
 OPENAI_KEY = A.ROOT / "config" / "openai.key"
-OPENAI_MODELS = ["gpt-6-luna", "gpt-5-mini"]   # платные, с баланса OpenAI
+OPENAI_MODELS = ["gpt-6-luna", "gpt-5.4-mini"]   # 21.12: gpt-5-mini снят (404) — записка r3-bugs   # платные, с баланса OpenAI
 ANTHROPIC_URL = "https://api.anthropic.com/v1"   # 01.12: Claude (OpenAI-совместимый вход), платно
 ANTHROPIC_KEY = A.ROOT / "config" / "anthropic.key"
 
@@ -534,9 +691,12 @@ def models():
     return {"groups": groups, "default": "auto"}
 
 
-HARD = re.compile(r"объясни|подробн|почему|сравни|проанализ|разбер|напиши (код|скрипт|программ|статью|сценарий|пост)|код|"
-                  r"функци|ошибк|алгоритм|докажи|план|стратег|посчитай|реши|задач|истори|перевед|переведи|составь|"
-                  r"придумай|идеи|отзыв|обзор", re.I)
+# 21.12 audit #134: границы слов — «планету», «штрихкод», «историю про кота» больше не «трудные» (лишний Sonnet)
+HARD = re.compile(r"\bобъясни|\bподробн|\bпочему\b|\bсравни|\bпроанализ|\bразбер|\bнапиши (код|скрипт|программ|статью|сценарий|пост)|"
+                  r"\bкод(?:а|е|у|ом|ы|ов)?\b|\bфункци|\bошибк|\bалгоритм|\bдокажи|\bплан(?:а|е|у|ом|ы|ов)?\b|\bстратег|\bпосчитай|"
+                  r"\bреши\b|\bзадач|\bперевед|\bпереведи|\bсоставь|\bпридумай|\bидеи\b|\bотзыв|\bобзор", re.I)
+ARITH = re.compile(r"^\W*(?:альтрон\W*)?(?:сколько будет|посчитай|чему равно)?\s*[\w\s,.]{0,40}?\b(?:плюс|минус|умножить|"
+                   r"разделить|делить)\b[\w\s,.]{0,30}\??$|^[\d\s+\-*/().,=?]+$", re.I)
 
 
 GROQ_BUSY: dict[str, float] = {}   # модель Groq → до какого времени пропускать (после «429»)
@@ -545,6 +705,31 @@ GROQ_BUSY: dict[str, float] = {}   # модель Groq → до какого в�
 def is_simple(text: str) -> bool:
     """Простой вопрос (короткий, без анализа/кода) — отвечает быстрая модель и бережёт лимит большой."""
     return len(text.split()) <= 12 and not HARD.search(text) and "\n" not in text.strip()
+
+
+THINK_Q = re.compile(r"сколько|если\b|во сколько|докажи|реши|задач|загадк|упорядоч|сравни|почему|что тяжелее|что больше|кто из|"
+                     r"как зовут|логик|вероятност|процент|уравнен|алгоритм|ошибк\w* в|найди ошибку|шаг за шагом|проанализ|"
+                     r"nechta|qancha|agar\b|nima uchun|how many|\bif\b|why\b|prove|solve", re.I)
+
+
+def needs_think(msgs: list[dict]) -> bool:
+    """Вопрос, где нужно подумать до ответа (задача, счёт словами, логика, сравнение). Приветствия и простые факты — нет."""
+    q = next((m.get("content") or "" for m in reversed(msgs) if m.get("role") == "user"), "").replace(" /no_think", "")
+    if len(q.split()) < 5 or not THINK_Q.search(q):
+        return False
+    return bool(re.search(r"\d|\b(один|одн|два|две|три|четыр|пят|шест|сем|восем|девят|десят|сто|тысяч|миллион|половин|вдвое|втрое)", q, re.I)
+                or re.search(r"докажи|почему|сравни|проанализ|найди ошибку|шаг за шагом|как зовут|что тяжелее|логик|сколько (букв|слог|слов|раз)", q, re.I))
+
+
+def is_hard(text: str) -> bool:
+    """Трудный вопрос: задача/рассуждение или длинная просьба с анализом, кодом, сравнением. Простое — быстрой модели."""
+    if ARITH.search(text.strip()):   # 21.12 audit #134: «сколько будет два плюс два» — не трудный (считает код/быстрая модель)
+        return False
+    if needs_think([{"role": "user", "content": text}]):
+        return True
+    if len(text.split()) >= 9 and len(re.findall(r"\d+", text)) >= 2 and "?" in text:   # задача с числами («улитка на столбе»)
+        return True
+    return len(text.split()) >= 5 and bool(HARD.search(text)) and not re.search(r"^\s*(переведи|перевед)", text, re.I)
 
 
 def model_chain(choice: str, text: str = "") -> list[tuple[str, str]]:
@@ -559,6 +744,8 @@ def model_chain(choice: str, text: str = "") -> list[tuple[str, str]]:
     if A.STATE["smart"] and _anth():
         # 03.12 (хозяин: «сразу на Anthropic»): Claude Haiku первым — родной API, первое слово ~1,2 с стабильно,
         # без минутного лимита Groq (Groq бесплатный часто 429 → +1–3 с). Groq — запасной.
+        if text and is_hard(text):   # 21.12 (хозяин: «Да, Sonnet»): трудные вопросы — сильной модели, Haiku запасной
+            auto.append(("anthropic", ANTHROPIC_MODELS[1]))
         auto.append(("anthropic", ANTHROPIC_MODELS[0]))
     if A.STATE["smart"] and gq and _has(A.ROOT / gq.get("key_file", "config/groq.key")):
         fast, big = ("groq", "openai/gpt-oss-20b"), ("groq", gq["model"])
@@ -574,22 +761,42 @@ def model_chain(choice: str, text: str = "") -> list[tuple[str, str]]:
     import offline_gate
     if offline_gate.allowed():
         auto.append(("local", A.CFG["brain"]["model"]))
+    import own_brain_route   # 21.12 (хозяин: «подключить уже сейчас»): о себе и простое — свой мозг первым, облако запасное
+    own = own_brain_route.first(text) if text and not is_hard(text) or own_brain_route.is_self(text) else ""
+    if own:
+        auto = [("own", own)] + [x for x in auto if x != ("local", own)]
     if not choice or choice == "auto" or ":" not in choice:
         return auto
     kind, model = choice.split(":", 1)
     if kind not in ("groq", "free", "local", "gemini", "openrouter", "openai", "anthropic"):
         return auto
+    if kind == "local":   # 21.12 audit #109: выбрал «без интернета» — облачных запасных нет (вопрос не уходит в облако)
+        return [(kind, model)]
     return [(kind, model)] + [x for x in auto if x != (kind, model)]
 
 
+@__import__("cloud_guard").guard("chat")
 def _stream_raw(kind: str, model: str, msgs: list[dict], budget: int = 1200):
     """Поток кусочков текста от выбранной модели."""
     import httpx
-    if kind == "local":
-        import offline_gate; offline_gate.check()  # днём при интернете qwen3:8b не грузим
+    try:   # 21.12: узбекский вопрос — мозг иногда отвечал по-русски («Amir Temur kim»)
+        _last = next((m for m in reversed(msgs) if m.get("role") == "user" and isinstance(m.get("content"), str)), None)
+        if _last and A.is_uz(_last["content"]) and "o'zbek tilida" not in _last["content"]:
+            msgs = [dict(m) for m in msgs]
+            for m in reversed(msgs):
+                if m.get("role") == "user" and isinstance(m.get("content"), str):
+                    m["content"] += "\n\n(Javobni o'zbek tilida, lotin yozuvida ber.)"
+                    break
+    except Exception:  # noqa: BLE001
+        pass
+    if kind in ("local", "own"):   # own — свой мозг altron-…: и днём, без сторожа offline_gate
+        if kind == "local":
+            import offline_gate; offline_gate.check()  # днём при интернете qwen3:8b не грузим
         url = A.CFG["brain"]["url"].replace("/v1", "") + "/api/chat"
         with httpx.stream("POST", url, timeout=600, json={"model": model, "messages": msgs, "stream": True, "think": False,
-                                                         "keep_alive": "10m", "options": {"num_predict": budget, "temperature": 0.4}}) as r:
+                                                         "keep_alive": "60m" if kind == "own" else "10m",
+                                                         "options": {"num_predict": budget, "temperature": 0.4,
+                                                                     **({"num_ctx": 8192} if kind == "own" else {})}}) as r:
             r.raise_for_status()
             for line in r.iter_lines():
                 if line.strip():
@@ -616,14 +823,14 @@ def _stream_raw(kind: str, model: str, msgs: list[dict], budget: int = 1200):
     elif kind == "anthropic":   # 03.12: родной API (/v1/messages) — первое слово ~1,2 с против 1,2–3,6 с у совместимого входа
         import claude_fast
         try:
-            yield from claude_fast.stream(msgs, model, budget + 300)
+            if needs_think(msgs) or model == ANTHROPIC_MODELS[1]:   # 21.12: задачи и рассуждения — со скрытым обдумыванием (иначе «две… нет, стоп, три» вслух)
+                yield from claude_fast.stream(msgs, model, budget + 2300, think=True)
+            else:
+                yield from claude_fast.stream(msgs, model, budget + 300)
         except claude_fast.Busy as e:
             GROQ_BUSY[model] = time.time() + (60 if e.status in (429, 529) else 1800)
             raise
-        return
-        url, key = ANTHROPIC_URL, ANTHROPIC_KEY.read_text().strip()
-        body = {"model": model, "messages": msgs, "stream": True, "max_tokens": budget + 300}   # без temperature (400)
-        timeout = 60
+        return   # 21.12 audit #149: здесь были три недостижимые строки старого пути Anthropic
     elif kind == "gemini":
         url, key = GEMINI_URL, GEMINI_KEY.read_text().strip()
         body = {"model": model, "messages": __import__("claude_fast").gemini_fold(msgs), "stream": True, "max_tokens": budget, "temperature": 0.4}
@@ -680,6 +887,7 @@ def stream_from(kind: str, model: str, msgs: list[dict], budget: int = 1200):
     yield from gen
 
 
+CHAT_DEADLINE = 12.0   # 21.12 r3-bugs (Тирпиц): нет первого слова за 12 с — честный ответ «модели заняты»
 DUP_AFTER = 5.0     # 03.12 brain: повтор того же Claude — только после 5 с без первого слова
 HEDGE_AFTER = 0.8   # 04.12 night: Claude молчит дольше — параллельно запасная (Gemini ~1–1,4 с) → первое слово ≤ ~2,2 с
 
@@ -714,7 +922,7 @@ def chat_stream(choice: str, text: str, msgs: list[dict], budget: int, info: dic
     info = info if info is not None else {}
     now = time.time()
     chain = [(k, md) for k, md in model_chain(choice, text) if GROQ_BUSY.get(md, 0) <= now]
-    hedge = [x for x in chain if x[0] not in ("local", "free")]   # по таймеру — только быстрые облачные
+    hedge = [x for x in chain if x[0] not in ("local", "free", "own")]   # по таймеру — только быстрые облачные
     # первый запасной — Gemini (стабильно ~1 с; бесплатный Groq ночью почти всегда 429 и занимал место запасного)
     hedge = hedge[:1] + sorted(hedge[1:], key=lambda x: x[0] != "gemini")
     chain = hedge + [x for x in chain if x not in hedge]
@@ -724,19 +932,39 @@ def chat_stream(choice: str, text: str, msgs: list[dict], budget: int, info: dic
         # только при настоящем зависании (DUP_AFTER с без слова) и с отменой первого — вход не оплачивается дважды зря.
         chain.insert(1, hedge[0])
         hedge = [hedge[0], hedge[0]]
+    # 21.12 opt: вопрос о себе — свой мозг (уже в памяти) первым: слово за ~0,2 с; молчит HEDGE_AFTER — облако
+    own = [x for x in chain if x[0] == "own"]
+    chain = own + [x for x in chain if x[0] != "own"]
 
     def race(mm: list[dict]):
         makers = [(f"{k}:{md}", (lambda k=k, md=md: _guard(k, md, mm, budget))) for k, md in chain]
         if dup:
-            makers[1] = (*makers[1], {"after": DUP_AFTER, "cancel_prev": True})
-        return claude_fast.race(makers, hedge_after=HEDGE_AFTER, hedge_max=len(hedge), info=info)
+            makers[1 + len(own)] = (*makers[1 + len(own)], {"after": DUP_AFTER, "cancel_prev": True})
+        # 21.12: Sonnet на трудном вопросе думает дольше — не даём запасной Haiku обогнать его через пару секунд
+        slow_ok = bool(chain) and chain[0][1] == ANTHROPIC_MODELS[1]
+        return claude_fast.race(makers, hedge_after=max(HEDGE_AFTER, 9) if slow_ok else HEDGE_AFTER, hedge_max=len(hedge) + len(own),
+                                info=info, deadline=25 if slow_ok else CHAT_DEADLINE)
     return live_tools.searching(race, msgs)
 
 
 def learn_sample(user: str, answer: str, model: str) -> None:
     """Каждый обмен в чате — пример для дообучения своей модели (только ответы открытых моделей)."""
+    if model != "command" and not OPEN_MODELS.search(model) and not answer.startswith(A.BRAIN_ERRORS):
+        try:   # 21.12 own-brain r2: ответ облака — не в веса, а в память для поиска (core/cloud_know.py)
+            import cloud_know
+            cloud_know.keep(user, answer, model.split(":")[0] or "cloud", model)
+        except Exception:  # noqa: BLE001
+            pass
     if model == "command" or not OPEN_MODELS.search(model) or answer.startswith(A.BRAIN_ERRORS) \
             or "недоступен" in answer or len(answer) < 2:
+        return
+    try:   # 21.12 audit #140: секреты и личное — не в обучающие файлы
+        import brain
+        import security
+        if brain.secret_kind(user) == "secret" or brain.secret_kind(answer) == "secret" or brain.learning_off(user):
+            return
+        user, answer = security.redact(user), security.redact(answer)
+    except Exception:  # noqa: BLE001
         return
     TRAIN_DIR.mkdir(parents=True, exist_ok=True)
     row = {"messages": [{"role": "user", "content": user}, {"role": "assistant", "content": answer}],
@@ -745,13 +973,71 @@ def learn_sample(user: str, answer: str, model: str) -> None:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+def _public_wrap(fn, public: bool):
+    """21.12 r3 приватность: флаг «ответ видят посторонние» на время команды в потоке пула."""
+    if not public:
+        return fn
+
+    def w(*a, **k):
+        A._TLS.public = True
+        try:
+            return fn(*a, **k)
+        finally:
+            A._TLS.public = False
+    return w
+
+
+def _public_stream(events):
+    """Собрать ответ целиком (deltas), проверить A.public_safe, отдать одним куском; служебные события — как есть.
+    Проверка упала — личное не рискуем: «Это личное — напишу тебе в личку.»"""
+    text, rest = "", []
+    for e in events:
+        if not e.startswith("data: "):
+            continue
+        try:
+            d = json.loads(e[6:])
+        except ValueError:
+            continue
+        if d.get("delta"):
+            text += d["delta"]
+        elif d.get("done"):
+            rest.append(d)
+        else:
+            yield e   # статусы «Думаю…», chat_id
+    try:
+        safe = A.public_safe(text)
+    except Exception:  # noqa: BLE001
+        safe = "Это личное — напишу тебе в личку."
+    yield "data: " + json.dumps({"delta": safe}, ensure_ascii=False) + "\n\n"
+    for d in rest or [{"done": True}]:
+        d.pop("voice", None)
+        yield "data: " + json.dumps(d, ensure_ascii=False) + "\n\n"
+
+
 @app.post("/api/send")
 def send(m: Send):
     """Сообщение в чат. Команды выполняются сразу, обычный разговор — потоком по словам (SSE)."""
     from fastapi.responses import StreamingResponse
     import httpx
-    cid = m.chat_id or f"{int(time.time() * 1000)}"
+    if not m.text.strip():   # 21.12 hunt-g HG8: пустое сообщение не идёт в мозг/облако и не пишет пустой вопрос в чат
+        return StreamingResponse(iter(["data: " + json.dumps({"delta": "Пустое сообщение — напишите вопрос."}, ensure_ascii=False)
+                                       + "\n\n", "data: " + json.dumps({"done": True, "chat_id": m.chat_id or ""}) + "\n\n"]),
+                                 media_type="text/event-stream")
+    cid = _cid(m.chat_id) if m.chat_id else f"{int(time.time() * 1000)}"   # 21.12 audit #257
+    rid = re.sub(r"[^\w-]", "", m.rid or "")[:64]   # №144: повтор того же запроса — не выполнять второй раз
+    rid_ent = _RIDS.get(rid) if rid else None
+    if rid_ent is not None and not _rid_fresh(rid_ent):
+        return StreamingResponse(_rid_replay(rid_ent), media_type="text/event-stream")
+    if rid:
+        if len(_RIDS) > 300:
+            for k in [k for k, v in list(_RIDS.items()) if time.time() - v["t"] > 6 * 3600]:
+                _RIDS.pop(k, None)
+        _RIDS[rid] = rid_ent = {"cid": rid_ent["cid"] if rid_ent else cid, "t": time.time(), "job": None, "answer": None}
+        cid = rid_ent["cid"]
     c = load_chat(cid)
+    c["_orig"] = {k: c.get(k) for k in ("title", "project", "folder", "mode")}   # 21.12 nb #16: что поменяет сам send
+    if chat_exists(cid):
+        c["_saved"] = True   # был до ответа: удалят во время ответа — не воскрешать
     if m.project and not c.get("project"):
         c["project"] = m.project
     if m.folder and not c.get("folder") and not c["messages"]:
@@ -760,19 +1046,29 @@ def send(m: Send):
         c["mode"] = m.mode
     text = m.text.strip()
     history = [{"role": x["role"], "content": x["content"]} for x in c["messages"]]
+    base = len(c["messages"])   # 21.12 audit #138: с какого места наши новые сообщения (для слияния при записи)
     c["messages"].append({"role": "user", "content": text, "t": time.time()})
     if not c["title"]:
         c["title"] = text[:48]
     def ev(obj: dict) -> str:
         return "data: " + json.dumps(obj, ensure_ascii=False) + "\n\n"
 
+    skey = f"chat:{cid}"   # 21.12 r3 #137: сеанс этого чата
+    cancel_ev = threading.Event()   # 21.12 r3 #139: «Стоп» (/api/stop) поднимает флаг — команда прерывается
+
     def finish(answer: str, model: str = "command"):
+        with A.session(skey):   # 21.12 r3 #137: свой контекст и своя «последняя реплика»
+            return _finish(answer, model)
+
+    def _finish(answer: str, model: str = "command"):
+        if rid_ent is not None:
+            rid_ent["answer"] = answer   # №144: повтор с тем же id получит этот итог
         c["messages"].append({"role": "assistant", "content": answer, "t": time.time(), "model": model})
         ctx = A.STATE.get("chat_ctx") or {}
         moved = ctx.get("project") if ctx.get("id") == cid and ctx.get("project") != c.get("project") else None
         if moved:   # repo_cmd: «работай в этой папке» / клон — чат переезжает в проект
             c["project"] = moved
-        save_chat(c)
+        save_chat_merged(c, base)
         if c.get("parent") and chat_exists(c["parent"]):   # 04.12: родитель видит свежий итог дочернего чата
             try:
                 par = load_chat(c["parent"])
@@ -785,6 +1081,8 @@ def send(m: Send):
         A.record(A.CFG["owner"], text)
         A.record(A.CFG["name"], answer)
         learn_sample(text, answer, model)
+        if ":" in model:   # 21.12 audit #146: «на какой ты модели» — модель последнего ответа хозяину
+            A.STATE["last_won"] = (model, time.time())
         out = {"done": True, "chat_id": cid, "title": c["title"]}
         if moved:
             out["project"] = moved
@@ -799,18 +1097,38 @@ def send(m: Send):
         return ev(out)
 
     def stream():
+        A._JOBS[("s", id(cancel_ev))] = cancel_ev   # 21.12 r3 #139: «Стоп» видит и ответ модели в потоке
         yield ev({"chat_id": cid, "title": c["title"]})
         # Долгие команды (найди, исследуй, очистка…) — сразу статус с таймером, чтобы не казалось, что всё зависло.
         label = status_label(text)
         import installer
-        A.STATE["chat_ctx"] = {"id": cid, "title": c["title"], "history": history[-12:],
-                             "cwd": workspace.project_path(c.get("project")),
-                             "parent_summary": c.get("parent_summary", "")}   # установщик привязывает инструменты к агенту чата
+        ctx_now = {"id": cid, "title": c["title"], "history": history[-12:],
+                   "cwd": workspace.project_path(c.get("project")),
+                   "parent_summary": c.get("parent_summary", ""), "model": m.model}   # установщик привязывает инструменты к агенту чата
+        with A.session(skey):   # 21.12 r3 #137: контекст — свой у этого чата (общий остаётся запасным)
+            A.STATE["chat_ctx"] = ctx_now
         installer.drain()
-        job = POOL.submit(A.handle, text, lambda t: CHAT_MARK)
+        job = None
+        if c.get("mode") == "code":   # 20.12 code: задача по коду в режиме «Код» — код-агент (читает, правит, запускает, проверяет)
+            try:
+                import code_agent
+                if code_agent.takes(text):
+                    job = POOL.submit(A.run_job, cancel_ev, skey, code_agent.chat, text, workspace.project_path(c.get("project")), history[-6:])
+                    label = label or "Работаю с кодом…"
+            except Exception as e:  # noqa: BLE001
+                A.log("code_agent_error", error=str(e)[:200])
+                job = None
+        if job is None:
+            job = POOL.submit(A.run_job, cancel_ev, skey, _public_wrap(A.handle, m.public), text, lambda t: CHAT_MARK)   # 21.12 r3 #139: с флагом отмены
+        if rid_ent is not None:
+            rid_ent["job"] = job   # №144: команда принята — «Повторить» дождётся её, а не запустит вторую
         t0 = time.time()
         shown = ""
         while True:
+            if cancel_ev.is_set():   # 21.12 r3 #139: «Стоп» — не ждём команду; она сама прервётся на ближайшем шаге
+                job.cancel()
+                reply = "Остановлено."
+                break
             try:
                 reply = job.result(timeout=1.0 if label else 0.3)
                 break
@@ -823,19 +1141,25 @@ def send(m: Send):
                 elif not shown and (label or secs >= 2):
                     yield ev({"status": label or "Думаю…", "secs": secs})
             except Exception as e:  # noqa: BLE001
-                reply = f"Ошибка: {e}"
+                reply = "Не получилось выполнить — что-то сломалось внутри, подробности записал в журнал."   # 21.12 audit #148
                 A.log("send_error", error=str(e)[:300])
                 break
+        if cancel_ev.is_set():   # 21.12 r3 #139: команда прервалась по «Стоп» — её полуготовый итог не выдаём за ответ
+            reply = "Остановлено."
         if reply != CHAT_MARK:
             tail = installer.drain()
-            yield ev({"delta": tail + (reply or "До связи.")})
-            yield finish(shown + tail + (reply or "До связи."))
+            yield ev({"delta": tail + (reply or "Не понял, повторите.")})
+            yield finish(shown + tail + (reply or "Не понял, повторите."))
             return
         import live_tools
         if live_tools.needs(text):
             yield ev({"status": "Ищу свежие данные в интернете…", "secs": 0})
-        msgs = A.build_messages(text, history, agent=installer.chat_agent(c["title"]), light=is_simple(text))
-        msgs = [{**x, "content": x["content"].replace(" /no_think", "")} for x in msgs]
+        A._TLS.public = bool(m.public)   # 21.12 r3: группа — промпт без личной памяти
+        try:
+            msgs = A.build_messages(text, history, agent=installer.chat_agent(c["title"]), light=is_simple(text))
+        finally:
+            A._TLS.public = False
+        msgs = [{**x, "content": A._nothink(x["content"])} for x in msgs]   # 21.12 audit #120: и «\n/no_think» тоже
         if c.get("project") and c["project"] != "general":   # чат в папке-проекте: модель знает, где работает
             msgs.insert(1, {"role": "system", "content": f"Этот чат открыт в папке проекта {workspace.project_path(c['project'])}. "
                             "Терминал и терминал-агент работают в ней."})
@@ -845,7 +1169,9 @@ def send(m: Send):
         if c.get("mode") == "code":
             msgs.insert(1, {"role": "system", "content": "Режим «Код». Отвечай как инженер-агент: если задача из нескольких шагов — "
                             "начни с плана чек-листом (`- [ ] шаг`, сделанное `- [x] шаг`); команды — в блоках ```terminal; "
-                            "в конце одна строка `Итог: …`. Коротко, по-русски."})
+                            "в конце одна строка `Итог: …`. Коротко, по-русски. "
+                            "В этом ответе у тебя нет инструментов: не пиши «создал», «запустил», «проверил» — ты только предлагаешь. "
+                            "Код давай целиком в блоке ```язык (не через cat <<EOF)."})
         simple = is_simple(text)
         import netwatch
         if simple or netwatch.is_offline():   # лёгкий запрос или офлайн (локальная модель считает каждый токен сама): память короче, запас на ответ меньше — у Groq лимит 8000 ток/мин считает и их
@@ -853,25 +1179,67 @@ def send(m: Send):
                      if x["role"] == "system" and x["content"].startswith("Из твоей памяти") and len(x["content"]) > 700 else x)
                     for x in msgs]
         budget = 400 if simple else 1200
+        if c.get("mode") == "code" and not simple:   # 20.12 code: длинный код обрывался на 1200 (стенд: 3 оборванных ответа)
+            budget = 3500
         buf = ""
         info: dict = {}
+        import task_agent as _ta
+        sg = _ta.SelfGuard()   # 21.12 r3 #133: «я — ChatGPT» правится ДО показа; держим только недописанное слово-название
         try:
-            for d in chat_stream(m.model, text, msgs, budget, info):
+            for d in __import__("guard").redact_stream(chat_stream(m.model, text, msgs, budget, info)):   # 21.12 r3-honest: ключи не в ответ
+                if cancel_ev.is_set():   # 21.12 r3 #139: «Стоп» — обрываем и сам ответ модели
+                    break
+                head = sg.feed(d)
+                if not head:
+                    continue
                 if not buf:
                     yield ev({"model": info.get("won", "")})
-                buf += d
-                yield ev({"delta": d})
+                buf += head
+                yield ev({"delta": head})
         except Exception as e:  # noqa: BLE001 — все модели упали
             A.log("model_chain_fail", reason=str(e)[:200])
+            if not buf and isinstance(e, TimeoutError):   # 21.12 r3-bugs: не «мозг недоступен», а честно и коротко
+                busy = "Модели сейчас заняты и не ответили за 12 секунд. Повторите вопрос через минуту."
+                yield ev({"delta": busy})
+                yield finish(busy)
+                return
+        pend = "" if cancel_ev.is_set() else sg.flush()   # придержанный хвост
+        if pend:
+            if not buf:
+                yield ev({"model": info.get("won", "")})
+            buf += pend
+            yield ev({"delta": pend})
         if buf.strip():
             try:   # 01.12: чат-мозг заявил «открыл/запустил», а инструментов у него нет — честная пометка
                 import task_agent
-                if task_agent.lie(buf):
+                if task_agent.lie(buf, text):   # 21.12 r3-honest: с фразой хозяина — меньше ложных тревог
                     A.log("chat_lie", phrase=text[:120], answer=buf[:200], model=info.get("won", ""))
                     buf += task_agent.HONEST
                     yield ev({"delta": task_agent.HONEST})
+                fix = task_agent.self_fix(buf)   # 21.12 r3-honest: «я сборка OpenAI» — поправка
+                if fix:
+                    buf += "\n\n" + fix
+                    yield ev({"delta": "\n\n" + fix})
             except Exception:  # noqa: BLE001
                 pass
+            try:   # 21.12 r3 #110: вопрос про свежие данные, а в ответе цифры, которых нет ни в вопросе, ни в данных — оговорка
+                if live_tools.needs(text):
+                    note = live_tools.honest_note(buf, text, "\n".join(str(x.get("content", "")) for x in msgs
+                                                                       if x.get("role") == "system") + "\n" + live_tools.seen(msgs))
+                    if note:
+                        A.log("unsupported_numbers", phrase=text[:120], answer=buf[:200])
+                        buf += "\n\n" + note
+                        yield ev({"delta": "\n\n" + note})
+            except Exception:  # noqa: BLE001
+                pass
+            try:   # 21.12: в текстовом чате «запомнил» тоже держим — факт пишется в память или честная поправка
+                import voice_brain
+                fix = voice_brain.keep_promise(text, buf)
+                if fix:
+                    buf += "\n\n" + fix
+                    yield ev({"delta": "\n\n" + fix})
+            except Exception as e:  # noqa: BLE001
+                A.log("remember_kept", ok=False, why=str(e)[:120])
             yield finish(buf.strip(), info.get("won") or "auto")
             return
         err = A.brain_down_text()
@@ -882,7 +1250,7 @@ def send(m: Send):
         """03.12 fresh: «Стоп» или закрытая вкладка обрывают поток — вопрос и начатый ответ всё равно сохраняются в чате."""
         part, done = "", False
         try:
-            save_chat(c)      # вопрос — в чат сразу: обрыв (Стоп, закрытая вкладка, перезапуск) его не потеряет
+            save_chat_merged(c, base)      # вопрос — в чат сразу: обрыв (Стоп, закрытая вкладка, перезапуск) его не потеряет
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -896,13 +1264,19 @@ def send(m: Send):
                         pass
                 yield chunk
         finally:
+            A._JOBS.pop(("s", id(cancel_ev)), None)
             if not done:
                 try:
+                    # 21.12 audit #139 / r3: «Стоп» прерывает и команду; закрытая вкладка — только вывод (команда доделается)
                     c["messages"].append({"role": "assistant", "content": (part.strip() + "\n\n" if part.strip() else "")
-                                          + "_(остановлено)_", "t": time.time(), "model": "stopped"})
-                    save_chat(c)
+                                          + ("_(остановлено)_" if cancel_ev.is_set() else
+                                             "_(ответ остановлен; если это была команда — она может ещё выполняться)_"),
+                                          "t": time.time(), "model": "stopped"})
+                    save_chat_merged(c, base)
                 except Exception:  # noqa: BLE001
                     pass
+    if m.public:   # 21.12 r3 приватность: общий чат — ответ целиком, через A.public_safe (личное/чужой номер не уходит)
+        return StreamingResponse(_public_stream(kept()), media_type="text/event-stream")
     return StreamingResponse(kept(), media_type="text/event-stream")
 
 
@@ -922,7 +1296,10 @@ def cleanup_scan():
 @app.post("/api/cleanup/delete")
 def cleanup_delete(r: CleanReq):
     import cleanup
-    return cleanup.delete(r.ids, r.confirm_runtime)
+    try:
+        return cleanup.delete(r.ids, r.confirm_runtime)
+    except (OSError, ValueError, KeyError, TypeError):   # 21.12 hunt-g HG4: нет/битый файл скана — 500 и «нет связи» в окне
+        return {"ok": False, "error": "Список устарел — просканируйте заново."}
 
 
 @app.post("/api/stop")
@@ -930,8 +1307,9 @@ def stop():
     """Кнопка ■ и «стоп»: оборвать любую речь Альтрона (окно, слух, приветствие)."""
     (A.ROOT / "cache" / "stop.flag").write_text(str(time.time()))
     subprocess.run(["pkill", "-x", "afplay"], check=False)
-    A.log("stop", source="ui")
-    return {"ok": True}
+    n = A.cancel_all("ui")   # 21.12 r3 #139: и идущие команды чата — флаг отмены (агент/терминал прерываются)
+    A.log("stop", source="ui", jobs=n)
+    return {"ok": True, "cancelled": n}
 
 
 @app.post("/api/speak")
@@ -951,6 +1329,22 @@ def pulse(p: Pulse):
 @app.get("/api/ping")
 async def ping():   # async: отвечает из цикла событий, даже если все потоки заняты ответами мозга (для сторожа)
     return {"ok": True}
+
+
+@app.get("/api/version")
+def api_version():
+    import version as _ver
+    return {"version": _ver.full(), "short": _ver.short(), "name": f"Altron {_ver.short()}"}
+
+
+@app.get("/api/hud")
+def hud_view():
+    """V4: состояние голоса для мини-чата и окна — то же, что видит чёлка (/tmp/altron-hud/view.json)."""
+    try:
+        d = json.loads(Path("/tmp/altron-hud/view.json").read_text(encoding="utf-8"))
+        return {"st": d.get("st", "idle"), "text": str(d.get("text", ""))[:200], "speech": bool(d.get("speech"))}
+    except (OSError, ValueError):
+        return {"st": "idle", "text": "", "speech": False}
 
 
 @app.get("/api/status")
@@ -982,7 +1376,8 @@ def _mem_stats() -> dict:
         try:
             import brain
             st = brain.stats()
-            _MEM["v"] = {"memory": sum(v["chunks"] for v in st.values()), "facts": st.get("fact", {}).get("chunks", 0)}
+            _MEM["v"] = {"memory": sum(v["chunks"] for v in st.values()),
+                         "facts": len(brain.facts())}   # 21.12 audit #150: действующие факты (facts.jsonl), а не куски базы
         except Exception:  # noqa: BLE001
             pass
         _MEM["t"] = time.time()
@@ -1002,16 +1397,34 @@ def settings(t: Toggle):
 def memory():
     p = A.OWNER / "owner.md"
     facts = [l[2:].strip() for l in p.read_text(encoding="utf-8").splitlines() if l.startswith("- ")] if p.exists() else []
-    return {"facts": facts}
+    # 21.12 nb#8: «запомни» пишет в facts.jsonl/brain.db — панель показывает их (новые сверху) + строки owner.md
+    try:
+        import brain
+        mem = [f["text"] for f in reversed(brain.facts()) if f.get("text")]
+    except Exception as e:  # noqa: BLE001
+        A.log("memory_list_error", error=str(e)[:200])
+        mem = []
+    return {"facts": facts, "all": list(dict.fromkeys(mem + facts))}
 
 
 @app.post("/api/memory/delete")
 def memory_delete(m: Msg):
     p = A.OWNER / "owner.md"
     if p.exists():
-        keep = [l for l in p.read_text(encoding="utf-8").splitlines() if l[2:].strip() != m.text.strip()]
+        # 21.12 audit #286: перед записью — копия и журнал отмены
+        try:
+            import security
+            security.backup_file(p, "удаление факта")
+        except Exception as e:  # noqa: BLE001
+            A.log("memory_delete_backup_error", error=str(e)[:200])
+            return memory()
+    # 21.12 nb#8: «Забыть» — из всей памяти (facts.jsonl, brain.db, owner.md) с корзиной и «верни забытое», а не только строку owner.md
+    if m.text.strip():
+        A.forget(m.text.strip(), _sure=True)
+    if p.exists():   # 21.12 audit #286: и точная строка-пункт «- …» owner.md (если forget её не узнал)
+        keep = [l for l in p.read_text(encoding="utf-8").splitlines()
+                if not (l.lstrip().startswith(("- ", "* ")) and l.lstrip()[2:].strip() == m.text.strip())]
         p.write_text("\n".join(keep) + ("\n" if keep else ""), encoding="utf-8")
-        A.log("forget", fact=m.text)
     return memory()
 
 
@@ -1029,14 +1442,31 @@ def notes():
 
 @app.post("/api/study")
 def study(m: Msg):
+    if not m.text.strip():   # 21.12 hunt-g HG7: пустое — было «Не смог прочитать «»: Is a directory: /Volumes/…/inbox»
+        return {"reply": "Что изучить? Дайте ссылку или путь к файлу.", "smart": A.STATE["smart"]}
     return respond(f"изучи {m.text}", A.study(m.text), speak=False)
 
 
 @app.post("/api/upload")
 def upload(file: UploadFile = File(...)):   # def, не async: изучение файла идёт в потоке, окно не замирает
-    dest = A.INBOX / Path(file.filename or "file.txt").name
+    # 21.12 audit #285: безопасное имя, без перезаписи, предел 200 МБ
+    name = re.sub(r"[^\w.\- ()]", "_", Path(file.filename or "file.txt").name).strip(". ") or "file.txt"
+    dest = A.INBOX / name
+    if dest.exists() or (A.INBOX / "done" / name).exists():
+        dest = A.INBOX / f"{Path(name).stem}-{int(time.time())}{Path(name).suffix}"
+    size, cap = 0, 200 * 1024 * 1024
     with dest.open("wb") as f:
-        shutil.copyfileobj(file.file, f)
+        while True:
+            b = file.file.read(1 << 20)
+            if not b:
+                break
+            size += len(b)
+            if size > cap:
+                break
+            f.write(b)
+    if size > cap:
+        dest.unlink(missing_ok=True)
+        return JSONResponse({"error": "Файл больше 200 МБ — не принимаю."}, 413)
     reply = A.study(str(dest))
     if dest.exists():
         dest.rename(A.INBOX / "done" / dest.name)
@@ -1084,6 +1514,15 @@ def _keep_models(mlx_whisper) -> None:
 
 def recognize(audio) -> tuple[str, str]:
     """mlx-whisper на GPU (как в слухе), запасной — faster-whisper на CPU."""
+    # 21.12: кнопка голоса в мини-чате писала «Альтрон?» по-арабски: модели whisper-base в кэше нет → падали на CPU
+    # с автоязыком. Сначала тот же путь, что у слуха (voice_asr: small + узбекский через облако + поправки ослышек).
+    try:
+        import voice_asr
+        r = voice_asr.recognize(np.asarray(audio, dtype=np.float32), A.CFG, command=True)
+        lang = r.get("lang") if r.get("lang") in ("ru", "uz", "en") else "ru"
+        return voice_asr.fix_words((r.get("text") or "").strip()), lang
+    except Exception as e:  # noqa: BLE001
+        A.log("voice_asr_error", error=str(e)[:200])
     if A.CFG.get("whisper_engine", "mlx") == "mlx":
         try:
             import os
@@ -1092,6 +1531,8 @@ def recognize(audio) -> tuple[str, str]:
             import mlx_whisper
             _keep_models(mlx_whisper)
             wake = A.CFG.get("whisper_wake", "mlx-community/whisper-base-mlx")
+            if not (A.ROOT / "cache" / "hf" / "hub" / ("models--" + wake.replace("/", "--"))).is_dir():   # 21.12: base не скачана (офлайн-ошибка) — берём скачанную
+                wake = A.CFG.get("whisper_mlx", "mlx-community/whisper-small-mlx")
             lang = mlx_whisper.transcribe(audio[:16000 * 8], path_or_hf_repo=wake).get("language") or "ru"
             lang = lang if lang in ("ru", "uz", "en") else "ru"
             r = mlx_whisper.transcribe(audio, path_or_hf_repo=A.CFG.get("whisper_mlx", wake), language=lang,
@@ -1100,6 +1541,8 @@ def recognize(audio) -> tuple[str, str]:
         except Exception as e:  # noqa: BLE001
             A.log("whisper_mlx_error", error=str(e)[:200])
     segs, info = whisper().transcribe(audio, beam_size=1, vad_filter=True)
+    if info.language not in ("ru", "uz", "en"):            # арабский/персидский и т.п. — это русская речь, угаданная неверно
+        segs, info = whisper().transcribe(audio, beam_size=1, vad_filter=True, language="ru")
     return " ".join(s.text.strip() for s in segs).strip(), info.language
 
 
@@ -1127,8 +1570,14 @@ def reports():
 @app.get("/api/log")
 def log():
     p = A.LOGS / f"{dt.date.today()}.jsonl"
-    lines = p.read_text(encoding="utf-8").splitlines()[-80:] if p.exists() else []
-    return {"log": [json.loads(l) for l in reversed(lines) if l.strip()]}
+    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()[-80:] if p.exists() else []
+    out = []
+    for l in reversed(lines):   # 21.12 hunt-g HG2: недописанная/битая строка журнала роняла панель событий (500)
+        try:
+            out.append(json.loads(l)) if l.strip() else None
+        except ValueError:
+            continue
+    return {"log": out}
 
 
 # ---------- экзамен ----------
@@ -1156,7 +1605,7 @@ def start_exam(topic: str) -> str:
 @app.post("/api/exam/answer")
 def exam_answer(a: Answer):
     ex = EXAMS.get(a.exam_id)
-    if not ex or a.index >= len(ex["qa"]):
+    if not ex or not 0 <= a.index < len(ex["qa"]):   # 21.12 hunt-g HG5: index -1 гонял экзамен по кругу
         return {"reply": "Экзамен не найден."}
     item = ex["qa"][a.index]
     verdict = A.llm([{"role": "user", "content": (
@@ -1208,6 +1657,27 @@ if __name__ == "__main__":
         pass
     import netwatch
     netwatch.start(lambda m: A.log("netwatch", msg=m))
+    netwatch.start_egress(lambda m: A.log("egress", msg=m))   # 21.12 opt: окно чата тоже видит «сети нет» за ≤1 с
+    def _stop_watch() -> None:
+        """V4: один «Стоп» на всё — кнопка в чёлке/пилюле/меню пишет cache/stop.flag;
+        здесь отменяем и идущие команды чата (как /api/stop), чтобы окно и мини-чат тоже остановились."""
+        f = A.ROOT / "cache" / "stop.flag"
+        last = f.stat().st_mtime if f.exists() else 0.0
+        while True:
+            time.sleep(0.2)
+            try:
+                mt = f.stat().st_mtime
+            except OSError:
+                continue
+            if mt != last:
+                last = mt
+                try:
+                    if A.cancel_all("flag"):
+                        A.log("stop", source="flag")
+                except Exception:  # noqa: BLE001
+                    pass
+    threading.Thread(target=_stop_watch, daemon=True, name="stop-watch").start()
+    threading.Thread(target=__import__("hud").step_watch, daemon=True, name="hud-step-watch").start()   # 21.12: шаг пилота не висит
     threading.Thread(target=warm_brain, daemon=True).start()
     if _anth():   # 03.12 fresh: TLS к Claude заранее — первое слово первого вопроса без +0,3–0,6 с
         threading.Thread(target=lambda: __import__("claude_fast").prewarm(), daemon=True).start()

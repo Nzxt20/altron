@@ -69,11 +69,8 @@ def notify(text: str) -> None:
 
 
 def running() -> bool:
-    try:
-        os.kill(int(PID.read_text()), 0)
-        return True
-    except (OSError, ValueError):
-        return False
+    import bg_health   # 21.12 аудит #377: номер чужого процесса после перезагрузки — не «уже работает»
+    return bg_health.pid_alive(PID, "yt_autopost")
 
 
 # ---------- папки ----------
@@ -411,7 +408,8 @@ MAX_PER_DAY, MIN_INTERVAL, DAY_FROM, DAY_TO = 6, 120, 10, 22   # 03.12: 57 Short
 def _base(name: str) -> str:
     """Имя файла без расширения и хвостов копии: «IMG_3191 2.MOV», «IMG_3155_2», «clip (1)», «clip copy»."""
     n = Path(name).stem.lower()
-    return re.sub(r"([ _-]\d|\s*\(\d+\)|[ _-]copy|[ _-]копия)$", "", n).strip()
+    # 21.12 (замечание аудита rel): «_1» в «IMG_1» — номер, а не копия; «_N» срезаем только после цифры (IMG_3155_2)
+    return re.sub(r"( \d|(?<=\d)[_-]\d|\s*\(\d+\)|[ _-]copy|[ _-]копия)$", "", n).strip()
 
 
 def _norm_title(t: str) -> str:
@@ -451,6 +449,22 @@ def next_slot(st: dict) -> dt.datetime:
     return slot
 
 
+TEMP_TRIES = 3          # 21.12 аудит #364: столько повторов при временном сбое, потом «Не получилось»
+TEMP_PAUSE = 600
+
+
+def fail_kind(e: BaseException) -> str:
+    """stop — квота/вход (ждать человека или сутки); temp — сеть, 429, 5xx (повторить); bad — сам файл/обработка."""
+    s = f"{type(e).__name__}: {e}"
+    if re.search(r"quotaExceeded|dailyLimit|quota|invalid_grant|код 4\b", s, re.I):
+        return "stop"
+    if isinstance(e, (TimeoutError, ConnectionError)) or re.search(
+            r"\b429\b|rateLimit|userRateLimit|backendError|\b50[0234]\b|timed? ?out|timeout|Connection|"
+            r"temporar|Network|SSL|reset by peer|BrokenPipe|RemoteDisconnected|ServiceUnavailable", s, re.I):
+        return "temp"
+    return "bad"
+
+
 def worker() -> None:
     if running():
         sys.exit("уже работает")
@@ -472,12 +486,25 @@ def worker() -> None:
                 time.sleep(60)
                 continue
             f = files[0]
+            size0 = f.stat().st_size
             if not stable(f):
+                # 21.12 аудит #363: крошечный файл, который не растёт, — не видео; иначе он вечно стоит первым в очереди
+                if f.exists() and f.stat().st_size == size0 <= 100_000:
+                    out(f"слишком маленький файл: {f.name}")
+                    move(f, "Не получилось")
                 continue
             if duplicate(load(), name=f.name):          # 03.12: копии («IMG_3191 2.MOV») не выкладывать
                 out(f"дубль по имени: {f.name}")
                 move(f, "Дубли")
                 continue
+            try:   # 21.12 аудит #344: квота YouTube общая с каналом истории (тот же client.json) — общий счётчик за сутки
+                import yt_upload as _U
+                if _U.shared_uploads_24h() >= _U.SHARED_MAX_24H:
+                    out("общий лимит загрузок YouTube за сутки (оба канала) — жду час")
+                    time.sleep(3600)
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
             out(f"беру {f.name}")
             try:
                 item = prepare(f)
@@ -491,16 +518,29 @@ def worker() -> None:
             except Exception as e:  # noqa: BLE001
                 out(f"  ошибка: {e}")
                 st = load()
-                st["failed"].append({"name": f.name, "error": str(e)[:300], "at": time.strftime("%F %T")})
+                kind = fail_kind(e)
+                retry = st.setdefault("retry", {})
+                n = retry[f.name] = retry.get(f.name, 0) + 1
+                # 21.12 аудит #364: временный сбой (сеть, 429, 5xx) и квота/вход — файл остаётся в папке, повтор позже
+                keep = kind == "stop" or (kind == "temp" and n <= TEMP_TRIES)
+                if not keep:
+                    st["failed"].append({"name": f.name, "error": str(e)[:300], "at": time.strftime("%F %T")})
+                    retry.pop(f.name, None)
                 save(st)
-                move(f, "Не получилось")
-                if re.search(r"quota|exceeded|invalid_grant|код 4\b", str(e), re.I):
+                if not keep:
+                    move(f, "Не получилось")
+                if kind == "stop":
                     notify(f"Выкладка остановлена: {str(e)[:120]}. Скажите «перелогинь ютуб» или подождите сутки.")
                     break
+                if keep:
+                    out(f"  временный сбой — повтор через {TEMP_PAUSE // 60} мин ({n}/{TEMP_TRIES})")
+                    time.sleep(TEMP_PAUSE)
+                    continue
                 notify(f"Не получилось: {f.name} — {str(e)[:100]}")
                 continue
             st = load()
             st["last_slot"] = slot.isoformat()
+            st.get("retry", {}).pop(f.name, None)
             st["posted"].append({"name": f.name, "title": item["title"], "url": url, "at": slot.strftime("%F %H:%M"),
                                  "cover": item["cover"]})
             save(st)
@@ -546,7 +586,7 @@ def interval_of(low: str) -> int | None:
 def status() -> str:
     st = load()
     files = scan()
-    lines = [f"Автовыкладка: {'работает' if running() else 'остановлена'}, интервал {st.get('interval_min')} мин."]
+    lines = [f"Автовыкладка: {'работает' if running() else 'остановлена'}, интервал {__import__('ru_plural').pl(st.get('interval_min') or 0, 'минута', 'минуты', 'минут')}."]
     if files:
         lines.append(f"В папке ждут: {len(files)} видео.")
     for p in st["posted"][-5:]:
@@ -603,7 +643,7 @@ def command(text: str, state: dict) -> str | None:
         st = load()
         st["interval_min"] = int(m.group(2)) * (60 if m.group(3).startswith(("час", "chas")) else 1)
         save(st)
-        return f"Интервал: {st['interval_min']} мин. Для следующих видео."
+        return f"Интервал: {__import__('ru_plural').pl(st['interval_min'], 'минута', 'минуты', 'минут')}. Для следующих видео."
     pend = state.get("pending")
     retime = bool(pend and len(pend) > 3 and pend[3] == "publish:yt-autopost" and interval_of(low))
     if not retime and (not TRIGGER.search(low) or re.search(r"шортс|short|файл|модел|приложени|программ", low)):

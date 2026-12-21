@@ -38,14 +38,39 @@ ERROR = re.compile(r"(что|какая)( это)?( за)? ошибк\w*.{0,15}(
 CLICK = re.compile(r"^(нажми|кликни|щ[её]лкни|жми|ткни)\s+(на\s+)?(кнопку\s+|ссылку\s+|пункт\s+)?[«\"']?(.+?)[»\"']?[.!]?$")
 
 # Признаки паролей и банков: такое в облако не уходит
-SECRET = re.compile(
+_SECRET_WORDS = re.compile(
     r"парол|password|passcode|passwort|код из смс|одноразов\w* код|one-time code|\b2fa\b|cvv|cvc|"
     r"номер карты|card number|срок действия карты|iban|\bpin\b|пин-код|"
     r"банк|bank|uzcard|humo|kapital|payme|сбер|тинькофф|т-банк|visa\b|mastercard|"
-    r"seed phrase|recovery phrase|сид-фраз|private key|api[ _-]?key|secret key|•{4,}|\*{6,}", re.I)
+    r"seed phrase|recovery phrase|сид-фраз|private key|api[ _-]?key|secret key|•{4,}|\*{6,}|"
+    r"verification code|security code|код подтвержд\w*|tasdiqlash kodi|\b(code|код|kod)\b\D{0,20}\b\d{4,8}\b", re.I)
+
+
+class _SecretRx:
+    """#271: слова-признаки + номер карты (13–19 цифр, проверка Луна). Интерфейс как у re: .search(text)."""
+    pattern = _SECRET_WORDS.pattern
+
+    def search(self, text):
+        t = str(text or "")
+        m = _SECRET_WORDS.search(t)
+        if m:
+            return m
+        try:
+            from security import CARD_RX, luhn_ok
+        except Exception:  # noqa: BLE001
+            return None
+        return next((c for c in CARD_RX.finditer(t) if luhn_ok(c.group(0))), None)
+
+
+SECRET = _SecretRx()
 SECRET_APPS = ("passwords", "пароли", "keychain", "связка ключей", "1password", "bitwarden", "lastpass", "kapital", "payme")
 RISKY_CLICK = re.compile(r"удал|delete|remove|отправ|send|опубликов|publish|post\b|купи|оплат|pay|buy|order|заказ|"
-                         r"подтверд|confirm|перевед|transfer|выйти|sign out|log ?out|стереть|erase|format|сброс|reset")
+                         r"подтверд|confirm|перевед|transfer|выйти|sign out|log ?out|стереть|erase|format|сброс|reset|"
+                         # #252: диалоги подтверждения, установка, корзина, питание, подписки, узбекский
+                         r"submit|allow|разреш|install|установ|^\s*ok\s*$|\bок\b|trash|корзин|shut ?down|выключ|"
+                         r"restart|перезагр|accept|принять|принима|subscribe|подписат|checkout|оформ|share|поделит|"
+                         r"замен|replace|не сохран|don.?t save|discard|yubor|o.?chir|to.?la|tasdiq|sotib ol|"
+                         r"ruxsat|o.?rnat", re.I)
 
 
 def _log(kind: str, **kw) -> None:
@@ -132,6 +157,8 @@ def secret_reason(text: str, app: str = "") -> str:
     m = SECRET.search(text)
     if not m:
         return ""
+    if re.search(r"\d{4}", m.group(0)):     # #271/#270: номер карты и коды не повторяем в ответе
+        return "на экране номер карты или код"
     word = re.match(r"[\w•*-]*", text[m.start():]).group(0) or m.group(0)
     return f"на экране «{word[:30]}»"
 

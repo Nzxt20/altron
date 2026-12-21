@@ -100,7 +100,7 @@ def sleep(day: str) -> str:
     mark(day)
     total = sum(1 for p in A.real(TRAIN.glob("*.jsonl")) for _ in p.open(encoding="utf-8"))
     A.log("sleep_done", day=day, pairs=len(ps), good=good, training_total=total)
-    return f"{day}: {len(ps)} разговоров, {good} хороших примеров, всего для дообучения {total}."
+    return f"{day}: {__import__('ru_plural').pl(len(ps), 'разговор', 'разговора', 'разговоров')}, {good} хороших примеров, всего для дообучения {total}."
 
 
 def due() -> list[str]:

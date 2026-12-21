@@ -193,7 +193,7 @@ def from_shorts(folder: Path) -> str:
         ws = [w for w in words if w["s"] >= s["start"] and w["e"] <= s["end"]]
         piece = {"src": src, "s": s["start"], "e": s["end"], "words": ws, "fill": f}
         res.append(build([piece], f"{folder.name[:40]} {k}", s.get("title", "")))
-    return res[-1] if len(res) == 1 else f"Собрал {len(res)} проектов в CapCut. " + res[-1].split(":", 1)[-1]
+    return res[-1] if len(res) == 1 else f"Собрал {__import__('ru_plural').pl(len(res), 'проект', 'проекта', 'проектов')} в CapCut. " + res[-1].split(":", 1)[-1]
 
 
 # ---------- команда Альтрона ----------

@@ -183,7 +183,7 @@ def cmd_xlsx(rest: str) -> str:
         return f"[тест] создал бы xlsx из {len(rows)} строк"
     dest = make_xlsx(rows, name)
     _log("office_xlsx", file=str(dest), rows=len(rows))
-    return f"Готово, Excel-файл на {len(rows)} строк: {dest}"
+    return f"Готово, Excel-файл на {__import__('ru_plural').pl(len(rows), 'строку', 'строки', 'строк')}: {dest}"
 
 
 # ---------- 518: правка docx ----------
@@ -279,7 +279,7 @@ def _do_replace(p: Path, a: str, b: str) -> str:
     if not n:
         return f"В {p.name} не нашёл «{a}». Файл не менял."
     _log("office_docx_replace", file=str(p), n=n)
-    return f"Заменил {n} раз в {p.name}. Копия до правки: {bak}"
+    return f"Заменил {__import__('ru_plural').pl(n, 'раз', 'раза', 'раз')} в {p.name}. Копия до правки: {bak}"
 
 
 def _do_append(p: Path, text: str) -> str:
@@ -475,7 +475,8 @@ def fill_preview(p: Path, col: str, instr: str, enrich: bool) -> dict:
             except Exception:  # noqa: BLE001
                 data = {}
         if isinstance(data, dict):
-            answers.update({str(k): str(v).strip() for k, v in data.items() if str(v).strip()})
+            # 21.12 hunt-a HA14: только строки из этой порции — лишние id мозга раньше попадали в «Записал N» и в пример
+            answers.update({str(k): str(v).strip() for k, v in data.items() if str(v).strip() and str(k) in {str(x) for x in part}})
     out = [head] + [list(r) + [""] * (len(head) - len(r)) for r in rows[1:]]
     for k, v in answers.items():
         if k.isdigit() and int(k) in todo:
@@ -524,7 +525,12 @@ RX_ENR = re.compile(r"^обогати\s+(?:список|таблицу)\s+(?P<f>
 def command(text: str, state: dict) -> str | None:
     t = re.sub(r"^(альтрон|altron)[,.\s]+", "", (text or "").strip(), flags=re.I).strip()
     if m := RX_XLSX.match(t):
-        return cmd_xlsx(m.group("rest"))
+        rest = m.group("rest")
+        # 21.12 hunt-a HA13: «создай эксель отчёт по продажам» без данных — не наша фраза (раньше файл из одной ячейки
+        # с этой фразой и «Готово»); данные — через двоеточие/запятые/«;» или «из файла»
+        if not re.match(r"^\s*из\s", rest, re.I) and not re.search(r"[:,;\n]", rest):
+            return None
+        return cmd_xlsx(rest)
     if m := RX_REPL.match(t):
         return cmd_docx("replace", m.group("f"), m.group("a"), m.group("b"), state)
     if m := RX_APP.match(t):

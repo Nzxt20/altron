@@ -96,7 +96,8 @@ def command(text: str) -> str | None:
 
 # ---------- первое знакомство (03.12, публичная версия): имя, город, язык, «ты»/«вы» ----------
 INTRO = ROOT / "cache" / "intro.json"
-CALL_ME = re.compile(r"^(?:зови|называй|обращайся ко)\s+(?:меня\s+)?(?:по имени\s+|ко мне\s+)?(.{1,40})$|"
+# nb #143: «зови/называй» — только с «меня»; «обращайся ко мне …» целиком («зови маму», «называй вещи…» — не имя)
+CALL_ME = re.compile(r"^(?:зови\s+меня|называй\s+меня|обращайся\s+ко\s+мне)\s+(?:по\s+имени\s+)?(.{1,40})$|"
                      r"^(?:меня зовут|моё имя|мое имя|my name is|call me|meni)\s+(.{1,40}?)(?:\s+deb\s+chaqir)?$", re.I)
 LATER = re.compile(r"^(потом|позже|не сейчас|пропусти|later|skip|keyinroq)\b", re.I)
 _INTRO_Q = [
@@ -147,12 +148,35 @@ def _intro_save(st: dict) -> None:
     INTRO.write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
 
 
+# nb #143: «на ты/на вы» — это обращение, не имя; предлоги/«по-узбекски»/наречия в «имени» — не имя
+_NOT_NAME = {"на", "ко", "к", "в", "во", "по", "с", "со", "для", "за", "из", "от", "до", "у", "о", "об", "при", "и", "а",
+             "но", "как", "когда", "потом", "позже", "сейчас", "завтра", "всегда", "иначе", "так", "тут", "здесь",
+             "later", "back", "now", "tomorrow", "me", "him", "her", "on", "at", "to"}
+
+
+def _addr_req(text: str) -> str | None:
+    """«обращайся ко мне на вы» / «называй меня на ты» → «вы»/«ты» (иначе None)."""
+    m = re.match(r"^(?:зови\s+меня|называй\s+меня|обращайся\s+(?:ко\s+мне|к\s+нам)|говори\s+(?:со\s+мной|мне))"
+                 r"\s+(?:просто\s+|только\s+)?на\s+(ты|вы)$", text.strip().rstrip(".!").lower())
+    return m.group(1) if m else None
+
+
 def call_me(text: str) -> str | None:
     """«зови меня Тимур» / «меня зовут Тимур» → новое имя хозяина в config.yaml, сразу везде."""
+    a = _addr_req(text)
+    if a:
+        import owner
+        owner.save(address=a)
+        return "Хорошо, буду обращаться к вам на «вы»." if a == "вы" else "Хорошо, буду на «ты»."
     m = CALL_ME.match(text.strip().rstrip(".!"))
     if not m:
         return None
-    nm = _clean_name(m.group(1) or m.group(2) or "")
+    raw = re.sub(r"^(?:просто|только)\s+", "", (m.group(1) or m.group(2) or "").strip(), flags=re.I)
+    ws = raw.split()
+    if (not ws or len(ws) > 3 or (len(ws) == 3 and not all(w[:1].isupper() for w in ws))
+            or any(w.lower().strip(".,!?") in _NOT_NAME or w.lower().startswith("по-") for w in ws)):
+        return None
+    nm = _clean_name(raw)
     if not nm or len(nm) < 2:
         return None
     import owner
@@ -171,7 +195,7 @@ def intro(text: str) -> str | None:
     r = call_me(t)
     if r:
         st = _intro_load()
-        if st.get("step") == 0:          # «меня зовут …» — это и есть ответ на первый вопрос
+        if st.get("step") == 0 and not _addr_req(t):   # «меня зовут …» — это и есть ответ на первый вопрос
             st["step"] = 1
             _intro_save(st)
             return r + " " + _INTRO_Q[1][1]

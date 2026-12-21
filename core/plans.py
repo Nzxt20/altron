@@ -179,6 +179,15 @@ def _goals_cmd(low: str, text: str, state: dict) -> str | None:
         if re.match(r"^(отмена|не надо|потом|хватит)\b", low):
             state.pop("g2_wait", None)
             return "Хорошо, потом."
+    # 21.12 nb #70: ждём отчёт 3 минуты, и команды/вопросы («открой сафари», «напомни…», «какая погода») — не отчёт
+    if w and (time.time() - w.get("ts", 0) > 180 or "?" in text or re.match(
+            r"^(альтрон\w*|открой|закрой|включи|выключи|запусти|останови|напомни|поставь|покажи|найди|сделай|скажи|"
+            r"расскажи|позвони|напиши|отправь|удали|отмени|добавь|переведи|прочитай|посчитай|какая|какой|какие|"
+            r"каков\w*|сколько|когда|где|кто|что|почему|зачем|как|давай|громче|тише|стоп)\b", low)
+            or re.search(r"\b(напомни|погод\w*|открой|включи)\b", low)):
+        state.pop("g2_wait", None)
+        w = None
+    if w:
         gs = _goals()
         g = _find(gs, w["goal"])
         state.pop("g2_wait", None)
@@ -336,6 +345,8 @@ def _night_cmd(low: str, text: str) -> str | None:
 
 
 _NIGHT = threading.Lock()
+_NIGHT_FAIL = re.compile(r"\b(не\s+вышло|не\s+получилось|не\s+удалось|не\s+смог\w*|не\s+могу|не\s+выполн\w*|не\s+сделал\w*|"
+                         r"ошибк\w*|отказ\w*|остановил\w*|нет\s+доступа|недоступ\w*|прервал\w*)", re.I)
 
 
 def _run_night(now: dt.datetime, runner, budget_tasks: int = 3) -> str:
@@ -351,27 +362,37 @@ def _run_night(now: dt.datetime, runner, budget_tasks: int = 3) -> str:
 
 def _run_night_locked(now: dt.datetime, runner, budget_tasks: int = 3) -> str:
     q = _load("night_queue.json", [])
+    for x in q:   # 21.12 nb#55: процесс умер посреди задачи — «в работе» старше 2 ч снова ждёт
+        if x.get("status") == "в работе" and time.time() - float(x.get("started") or 0) > 7200:
+            x["status"] = "ждёт"
     todo = [x for x in q if x["status"] == "ждёт"][:budget_tasks]
     if not todo:
         return ""
     for x in todo:
-        x["status"] = "в работе"
+        x["status"], x["started"] = "в работе", time.time()
     _save("night_queue.json", q)
     lines = [f"# Ночная работа {now:%d.%m.%Y}"]
     for x in todo:
         try:
             res = runner(x["text"])
-            x["status"] = "сделано"
+            # 21.12 nb#55: «не вышло»/отказ агента — не «сделано» (утром был ложный отчёт)
+            x["status"] = "ошибка" if not (res or "").strip() or _NIGHT_FAIL.search((res or "")[:300]) else "сделано"
         except Exception as e:  # noqa: BLE001
             res, x["status"] = f"ошибка: {e}", "ошибка"
         lines.append(f"\n## {x['text']}\nСтатус: {x['status']}\n{_short(res, 1500)}")
     _save("night_queue.json", q)
     p = _mem() / "night_report.md"
     p.parent.mkdir(parents=True, exist_ok=True)
+    try:   # 21.12 nb#55: следующие тройки той же ночи дописываются, а не затирают отчёт
+        old = p.read_text(encoding="utf-8").rstrip()
+    except OSError:
+        old = ""
+    body = old + "\n" + "\n".join(lines[1:]) if old.startswith(lines[0]) else "\n".join(lines)
     tmp = p.with_suffix(".tmp")
-    tmp.write_text("\n".join(lines), encoding="utf-8")
+    tmp.write_text(body, encoding="utf-8")
     tmp.replace(p)
-    return f"Ночью сделано задач: {len(todo)}."
+    ok = sum(x["status"] == "сделано" for x in todo)
+    return f"Ночью сделано задач: {ok}." + (f" Не вышло: {len(todo) - ok}." if ok < len(todo) else "")
 
 
 def run_night(budget_tasks: int = 3) -> str:
@@ -414,7 +435,7 @@ def _learn_plan(topic: str, n: int, level: str | None) -> str:
         weeks = [{"goal": f"Неделя {i + 1}: {topic} ({level or 'основы'})", "days": ["Слова дня (10 шт.)", "Слушать 10 минут", "Говорить вслух 5 минут",
                  "Записать 5 фраз", "Повторить и проверить себя"]} for i in range(n)]
     _save("learning.json", {"topic": topic, "level": level, "weeks": weeks[:n], "start": dt.date.today().isoformat()})
-    return f"План «{topic}» ({level or 'уровень не указан'}) на {len(weeks[:n])} нед. сохранён. Спросите: что учить сегодня."
+    return f"План «{topic}» ({level or 'уровень не указан'}) на {__import__('ru_plural').pl(len(weeks[:n]), 'неделю', 'недели', 'недель')} сохранён. Спросите: что учить сегодня."
 
 
 def _lang_cmd(low: str, text: str, state: dict) -> str | None:
@@ -450,7 +471,7 @@ def _learn_cmd(low: str, text: str) -> str | None:
                                "Сделать маленькое упражнение", "Повторить и проверить себя"]} for i in range(n)]
         plan = {"topic": topic, "weeks": weeks[:n], "start": dt.date.today().isoformat()}
         _save("learning.json", plan)
-        return f"План «{topic}» на {len(plan['weeks'])} нед. сохранён. Спросите: что учить сегодня."
+        return f"План «{topic}» на {__import__('ru_plural').pl(len(plan['weeks']), 'неделю', 'недели', 'недель')} сохранён. Спросите: что учить сегодня."
     if re.match(r"^что\s+(?:мне\s+)?учить\s+сегодня\??$", low):
         plan = _load("learning.json", None)
         if not plan:

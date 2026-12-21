@@ -133,6 +133,34 @@ def _fetch(etag: str | None) -> tuple[int, dict | None, str | None]:
         raise
 
 
+def _fetch_atom(_etag=None) -> tuple[int, dict | None, str | None]:
+    """Запасной путь без лимита API (60 запросов/ч на IP): лента релизов github.com/…/releases.atom."""
+    import html
+    import xml.etree.ElementTree as ET
+    req = urllib.request.Request(f"https://github.com/{REPO}/releases.atom", headers={"User-Agent": "Altron-update-check"})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        root = ET.fromstring(r.read())
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    e = root.find("a:entry", ns)
+    if e is None:
+        return 200, None, None
+    url = (e.find("a:link", ns).get("href") or "") if e.find("a:link", ns) is not None else ""
+    tag = url.rstrip("/").rsplit("/", 1)[-1]
+    raw = html.unescape(e.findtext("a:content", "", ns))
+    notes = re.sub(r"<li>", "\n- ", raw)
+    notes = html.unescape(re.sub(r"<[^>]+>", "\n", notes))
+    return 200, {"tag_name": tag, "body": re.sub(r"\n\s*\n+", "\n", notes).strip(), "html_url": url, "tarball_url": None}, None
+
+
+def _fetch_any(etag: str | None) -> tuple[int, dict | None, str | None]:
+    try:
+        return _fetch(etag)
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 429):   # лимит анонимного API — берём ленту
+            return _fetch_atom()
+        raise
+
+
 def _notify(text: str) -> None:
     try:
         subprocess.run(["osascript", "-e", "on run argv", "-e", 'display notification (item 1 of argv) with title "Альтрон"',
@@ -150,7 +178,7 @@ def check(force: bool = False, fetch=None, notify=None) -> dict:
         if not force and time.time() - st.get("checked", 0) < EVERY - 60:
             return status()
         try:
-            code, data, et = (fetch or _fetch)(st.get("etag"))
+            code, data, et = (fetch or _fetch_any)(st.get("etag"))
         except Exception:  # noqa: BLE001 — нет сети / лимит / GitHub недоступен
             st["checked"] = time.time(); _save(st)
             return status()
@@ -158,7 +186,8 @@ def check(force: bool = False, fetch=None, notify=None) -> dict:
             tag = data.get("tag_name") or ""
             st["latest"] = {"tag": tag, "version": tag.lstrip("vV"), "notes": (data.get("body") or "")[:4000],
                             "url": data.get("html_url"), "tarball": data.get("tarball_url")}
-            st["etag"] = et
+            if et:
+                st["etag"] = et
         st["checked"] = time.time()
         a = available(st)
         if a and st.get("notified") != a["version"]:
@@ -262,7 +291,7 @@ def install(a: dict, restart: bool = True) -> bool:
         else:
             shutil.rmtree(WORK, ignore_errors=True); WORK.mkdir(parents=True)
             tgz = WORK / "new.tgz"
-            req = urllib.request.Request(a.get("tarball") or f"https://api.github.com/repos/{REPO}/tarball/{a['tag']}",
+            req = urllib.request.Request(f"https://codeload.github.com/{REPO}/tar.gz/refs/tags/{a['tag']}",
                                          headers={"User-Agent": "Altron-update-check"})
             with urllib.request.urlopen(req, timeout=60) as r, open(tgz, "wb") as f:
                 shutil.copyfileobj(r, f)

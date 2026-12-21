@@ -263,6 +263,13 @@ def reply(text: str) -> str | None:
 
 
 # ---------- установка ----------
+def keep_question_only_for(text: str) -> None:
+    """Вопрос живёт ровно одну реплику: «да/нет/обнови» — ответ ему, всё остальное снимает вопрос."""
+    low = re.sub(r"^(альтрон|altron)[,\s]*", "", (text or "").lower()).strip(" ,.!?")
+    if not (YES_RE.match(low) or NO_RE.match(low) or ASK_RE.search(low)):
+        drop_question()
+
+
 def drop_question() -> None:
     """Чужой текст / агент: вопрос «установить?» снимается, ничего не ставится."""
     st = _load()

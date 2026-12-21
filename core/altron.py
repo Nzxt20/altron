@@ -2229,6 +2229,12 @@ def handle(text: str, fallback=None) -> str | None:
                 security.new_turn(text)
         except Exception:  # noqa: BLE001
             pass
+    if not STATE.get("_hdepth"):   # 22.12 v3.0.2: любая другая реплика снимает вопрос «установить обновление?»
+        try:
+            import update_check as _upd
+            _upd.keep_question_only_for(text)
+        except Exception:  # noqa: BLE001
+            pass
     if not STATE.get("_hdepth"):   # 21.12: язык исходной фразы — до того, как её переведёт понимание смысла
         STATE["_asked_uz"] = is_uz(text)
     STATE["_hdepth"] = STATE.get("_hdepth", 0) + 1

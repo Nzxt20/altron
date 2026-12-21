@@ -2514,9 +2514,11 @@ def _handle(text: str, fallback=None) -> str | None:
             log("pilot_early_error", error=str(e)[:200])
     try:   # 22.12 v3.0.1: «да/нет» на «вышло обновление, установить?» и «обнови себя» (core/update_check.py)
         import update_check as _upd
-        _ur = _upd.reply(t)
-        if _ur:
-            return _ur
+        import security as _sec
+        if not STATE.get("_routing") and not STATE.get("_agent") and not _sec.is_tainted():   # не из чужого текста/агента
+            _ur = _upd.reply(t)
+            if _ur:
+                return _ur
     except Exception as e:  # noqa: BLE001
         log("update_reply_error", error=str(e)[:200])
     _sp = STATE.get("pending")

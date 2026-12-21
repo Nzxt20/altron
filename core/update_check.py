@@ -133,23 +133,35 @@ def _fetch(etag: str | None) -> tuple[int, dict | None, str | None]:
         raise
 
 
+TAG_RE = re.compile(r"^v?\d+\.\d+(\.\d+)?$")
+
+
 def _fetch_atom(_etag=None) -> tuple[int, dict | None, str | None]:
-    """Запасной путь без лимита API (60 запросов/ч на IP): лента релизов github.com/…/releases.atom."""
+    """Запасной путь без лимита API (60 запросов/ч на IP). Тег — из переадресации /releases/latest
+    (GitHub ведёт туда только на стабильный релиз, без пререлизов); лента releases.atom — только заметки этого тега."""
     import html
     import xml.etree.ElementTree as ET
-    req = urllib.request.Request(f"https://github.com/{REPO}/releases.atom", headers={"User-Agent": "Altron-update-check"})
-    with urllib.request.urlopen(req, timeout=5) as r:
-        root = ET.fromstring(r.read())
-    ns = {"a": "http://www.w3.org/2005/Atom"}
-    e = root.find("a:entry", ns)
-    if e is None:
-        return 200, None, None
-    url = (e.find("a:link", ns).get("href") or "") if e.find("a:link", ns) is not None else ""
-    tag = url.rstrip("/").rsplit("/", 1)[-1]
-    raw = html.unescape(e.findtext("a:content", "", ns))
-    notes = re.sub(r"<li>", "\n- ", raw)
-    notes = html.unescape(re.sub(r"<[^>]+>", "\n", notes))
-    return 200, {"tag_name": tag, "body": re.sub(r"\n\s*\n+", "\n", notes).strip(), "html_url": url, "tarball_url": None}, None
+    ua = {"User-Agent": "Altron-update-check"}
+    with urllib.request.urlopen(urllib.request.Request(f"https://github.com/{REPO}/releases/latest", headers=ua), timeout=5) as r:
+        final = r.geturl()
+    m = re.fullmatch(rf"https://github\.com/{REPO}/releases/tag/([^/?#]+)", final)
+    if not m or not TAG_RE.match(m.group(1)):
+        return 200, None, None   # стабильный релиз не подтверждён — ничего не предлагаем
+    tag, notes = m.group(1), ""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"https://github.com/{REPO}/releases.atom", headers=ua), timeout=5) as r:
+            root = ET.fromstring(r.read())
+        ns = {"a": "http://www.w3.org/2005/Atom"}
+        for e in root.findall("a:entry", ns):
+            ln = e.find("a:link", ns)
+            if ln is not None and (ln.get("href") or "").rstrip("/").endswith("/" + tag):
+                raw = re.sub(r"<li>", "\n- ", html.unescape(e.findtext("a:content", "", ns)))
+                notes = re.sub(r"\n\s*\n+", "\n", html.unescape(re.sub(r"<[^>]+>", "\n", raw))).strip()
+                break
+    except Exception:  # noqa: BLE001 — без заметок тоже можно
+        pass
+    return 200, {"tag_name": tag, "body": notes, "html_url": final, "tarball_url": None,
+                 "draft": False, "prerelease": False}, None
 
 
 def _fetch_any(etag: str | None) -> tuple[int, dict | None, str | None]:
@@ -182,12 +194,11 @@ def check(force: bool = False, fetch=None, notify=None) -> dict:
         except Exception:  # noqa: BLE001 — нет сети / лимит / GitHub недоступен
             st["checked"] = time.time(); _save(st)
             return status()
-        if code == 200 and data and not data.get("draft") and not data.get("prerelease"):
-            tag = data.get("tag_name") or ""
+        tag = (data or {}).get("tag_name") or ""
+        if code == 200 and data and data.get("draft") is False and data.get("prerelease") is False and TAG_RE.match(tag):
             st["latest"] = {"tag": tag, "version": tag.lstrip("vV"), "notes": (data.get("body") or "")[:4000],
                             "url": data.get("html_url"), "tarball": data.get("tarball_url")}
-            if et:
-                st["etag"] = et
+            st["etag"] = et   # из запасной ленты — None: следующий запрос к API придёт полным
         st["checked"] = time.time()
         a = available(st)
         if a and st.get("notified") != a["version"]:
@@ -213,8 +224,8 @@ def loop() -> None:
 # ---------- голос ----------
 YES_RE = re.compile(r"^(да|давай|ставь|установи|обнови|ага|угу|yes|yeah|sure|ha|xa|mayli|o'rnat)\b", re.I)
 NO_RE = re.compile(r"^(нет|не надо|не сейчас|потом|позже|no|not now|later|yo'q|yoq)\b", re.I)
-ASK_RE = re.compile(r"(обнови(сь| себя| альтрона)|установи обновлени|поставь обновлени|есть (ли )?обновлени|"
-                    r"update yourself|install (the )?update|any updates?|yangilan)", re.I)
+ASK_RE = re.compile(r"^(?:альтрон|altron)?[,\s]*(?:пожалуйста[,\s]*)?(обнови(сь| себя| альтрона)|установи обновлени|поставь обновлени|есть (ли )?обновлени|"
+                    r"update yourself|install (the )?update|any updates?|yangilan)\w*(?:\s*(?:пожалуйста|please))?$", re.I)
 
 
 def voice_nudge() -> str | None:
@@ -285,9 +296,19 @@ def install(a: dict, restart: bool = True) -> bool:
             prev = _run(["git", "rev-parse", "HEAD"]).stdout.strip()
             if _run(["git", "status", "--porcelain", "--untracked-files=no"]).stdout.strip():
                 raise RuntimeError("в папке есть свои правки кода — обновите вручную: git pull")
-            r = _run(["git", "pull", "--ff-only", "-q", "origin", "main"], 180)
+            origin = _run(["git", "remote", "get-url", "origin"]).stdout.strip()
+            if not re.fullmatch(rf"(https://github\.com/|git@github\.com:){REPO}(\.git)?/?", origin) and not origin.startswith("/"):
+                raise RuntimeError("origin не github.com/" + REPO)
+            tag = a["tag"]
+            r = _run(["git", "fetch", "-q", "origin", f"refs/tags/{tag}:refs/tags/{tag}"], 180)
             if r.returncode:
-                raise RuntimeError("git pull: " + (r.stderr or r.stdout)[-200:])
+                raise RuntimeError("git fetch: " + (r.stderr or r.stdout)[-200:])
+            got = _run(["git", "show", f"{tag}:VERSION"]).stdout.strip()
+            if _vt(got) != _vt(a["version"]):   # ставим ровно одобренный релиз
+                raise RuntimeError(f"в теге {tag} версия {got or '?'}, а не {a['version']}")
+            r = _run(["git", "merge", "--ff-only", "-q", tag], 180)
+            if r.returncode:
+                raise RuntimeError("git merge: " + (r.stderr or r.stdout)[-200:])
         else:
             shutil.rmtree(WORK, ignore_errors=True); WORK.mkdir(parents=True)
             tgz = WORK / "new.tgz"
@@ -298,6 +319,9 @@ def install(a: dict, restart: bool = True) -> bool:
             with tarfile.open(tgz) as tf:
                 tf.extractall(WORK / "new", filter="data")
             src = next((WORK / "new").iterdir())
+            got = (src / "VERSION").read_text(encoding="utf-8").strip() if (src / "VERSION").exists() else ""
+            if _vt(got) != _vt(a["version"]):
+                raise RuntimeError(f"в архиве версия {got or '?'}, а не {a['version']}")
             for p in _code_items(ROOT):   # копия кода для отката
                 if p.is_dir():
                     shutil.copytree(p, backup / p.name, symlinks=True)

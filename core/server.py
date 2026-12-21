@@ -1331,6 +1331,26 @@ async def ping():   # async: отвечает из цикла событий, д
     return {"ok": True}
 
 
+@app.get("/api/update")
+def api_update():
+    import update_check as _u
+    return _u.status()
+
+
+@app.post("/api/update/{what}")
+def api_update_do(what: str, body: dict | None = None):
+    """check — спросить GitHub сейчас; install — поставить (кнопка = «да»); toggle — выключатель проверки."""
+    import update_check as _u
+    if what == "check":
+        return _u.check(force=True)
+    if what == "install":
+        return {"say": _u.start_install(), **_u.status()}
+    if what == "toggle":
+        _u.set_enabled(bool((body or {}).get("on", not _u.enabled())))
+        return _u.status()
+    return {"error": "unknown"}
+
+
 @app.get("/api/version")
 def api_version():
     import version as _ver
@@ -1679,6 +1699,7 @@ if __name__ == "__main__":
     threading.Thread(target=_stop_watch, daemon=True, name="stop-watch").start()
     threading.Thread(target=__import__("hud").step_watch, daemon=True, name="hud-step-watch").start()   # 21.12: шаг пилота не висит
     threading.Thread(target=warm_brain, daemon=True).start()
+    threading.Thread(target=__import__("update_check").loop, daemon=True, name="update-check").start()   # 22.12 v3.0.1
     if _anth():   # 03.12 fresh: TLS к Claude заранее — первое слово первого вопроса без +0,3–0,6 с
         threading.Thread(target=lambda: __import__("claude_fast").prewarm(), daemon=True).start()
     __import__("yt_dash").start_bg()   # снимки YouTube раз в 30 мин для /dashboard

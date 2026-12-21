@@ -86,7 +86,7 @@ form{padding:10px 14px 14px;border-top:0}
 </style>
 </head>
 <body>
-<header><canvas id="orb" width="72" height="72"></canvas><b>ALTRON</b><button id="mic" type="button" title="Слух Альтрона" aria-label="Слух Альтрона"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg></button><select id="model" title="Модель"></select><a href="/" target="_blank" title="Полное окно"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 4h6v6M20 4l-8 8M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg></a></header>
+<header><canvas id="orb" width="72" height="72"></canvas><b>ALTRON</b><button id="upd" class="chip" type="button" hidden style="margin-left:8px;padding:3px 9px;font-size:11.5px;color:#FFAB74;border-color:rgba(255,117,76,.35);background:rgba(255,117,76,.1)"></button><button id="mic" type="button" title="Слух Альтрона" aria-label="Слух Альтрона"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg></button><select id="model" title="Модель"></select><a href="/" target="_blank" title="Полное окно"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 4h6v6M20 4l-8 8M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg></a></header>
 <div id="log"></div>
 <div class="chips">
   <button class="chip" data-q="как там MacBook?">Как Mac?</button>
@@ -638,5 +638,13 @@ html.talk #popAct,body:not([data-st=idle]) #popAct{display:none}
     row.querySelector('[data-v3=rem]').onclick = () => { const q = document.getElementById('q'); q.value = 'Напомни '; q.focus(); q.setSelectionRange(q.value.length, q.value.length); q.dispatchEvent(new Event('input')); }; };
   go(); setTimeout(go, 300); setTimeout(go, 1200); })();
 </script>
+<script>/* 22.12 v3.0.1: бейдж «есть обновление»; клик = «да, установить» */
+(function(){ const u = document.getElementById('upd'); let armed = false;
+  const show = d => { if (!d || !d.available || d.dev) { u.hidden = true; return; }
+    u.hidden = false; u.title = d.notes || ''; u.textContent = d.installing ? 'Обновляю…' : (armed ? 'Установить ' + d.short + '?' : 'Обновление ' + d.short); };
+  const load = () => fetch('/api/update').then(r => r.json()).then(show).catch(() => {});
+  u.addEventListener('click', () => { if (!armed) { armed = true; load(); setTimeout(() => { armed = false; load(); }, 6000); return; }
+    armed = false; fetch('/api/update/install', {method:'POST'}).then(r => r.json()).then(d => { show(d); u.title = d.say || ''; }).catch(() => {}); });
+  load(); setInterval(load, 30 * 60 * 1000); })();</script>
 </body>
 </html>

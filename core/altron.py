@@ -2261,6 +2261,15 @@ def handle(text: str, fallback=None) -> str | None:
             return task_agent.run(text)
         except Exception as e:  # noqa: BLE001
             log("task_agent_error", error=str(e)[:300])
+    if isinstance(r, str) and r.strip() and STATE.get("_hdepth", 0) == 0 and not STATE.get("_routing") \
+            and not STATE.get("_agent") and not STATE.get("pending"):
+        try:   # 22.12 v3.0.1: один раз на версию — «Кстати, вышло обновление… Установить?»
+            import update_check as _upd
+            _nudge = _upd.voice_nudge()
+            if _nudge:
+                r = r.rstrip() + " " + _nudge
+        except Exception as e:  # noqa: BLE001
+            log("update_nudge_error", error=str(e)[:200])
     return r
 
 
@@ -2503,6 +2512,13 @@ def _handle(text: str, fallback=None) -> str | None:
                 return _pr
         except Exception as e:  # noqa: BLE001
             log("pilot_early_error", error=str(e)[:200])
+    try:   # 22.12 v3.0.1: «да/нет» на «вышло обновление, установить?» и «обнови себя» (core/update_check.py)
+        import update_check as _upd
+        _ur = _upd.reply(t)
+        if _ur:
+            return _ur
+    except Exception as e:  # noqa: BLE001
+        log("update_reply_error", error=str(e)[:200])
     _sp = STATE.get("pending")
     if _sp and len(_sp) > 4 and _sp[4] == "high":   # 21.12 стенд отправки: «отправить маме…? да/нет» → «сколько будет 2+2» →
         try:                                         # «да» отправляло. Посторонняя фраза снимает опасный вопрос

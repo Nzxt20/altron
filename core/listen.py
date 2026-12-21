@@ -1454,11 +1454,22 @@ def _converse(ears: Ears, cmd: str | None, lang: str | None) -> None:
                 wait = max(wait, CFG.get("conversation_secs_question", 10))
             if A.STATE.get("pilot_wait") and time.time() - A.STATE["pilot_wait"] < 120:   # 21.12: «Беру управление. Что сделать?»
                 wait = max(wait, 25)
+            if float(A.STATE.get("pilot_until") or 0) > time.time():   # 22.12: режим управления — ждём задачу без «Альтрон»
+                wait = max(wait, A.STATE["pilot_until"] - time.time())
             hint = lang
             audio = ears.phrase(timeout=max(1.0, ask_until - time.time()) if ask_until else wait, recog=lambda a: _fast(a, hint))
             if audio is not None and not len(audio):          # push-to-talk посреди разговора — слушать дальше
                 VO.earcon("wake")
                 continue
+            if audio is None and A.STATE.get("pilot_until"):
+                if float(A.STATE["pilot_until"]) > time.time() + 0.5:   # срок продлили (пилот ещё работал) — слушать дальше
+                    time.sleep(0.2)
+                    continue
+                import mac_plus
+                if mac_plus.mode_off(A.STATE, "тишина"):                 # 22.12: 60 с тишины — отпустить вслух
+                    log("режим управления: тишина — отпустил")
+                    speak("Отпустил управление.")
+                    return
             if audio is None:
                 if ask_until and time.time() < ask_until - 0.3 and _asking():   # фраза кончилась раньше срока — ждать ответ дальше
                     time.sleep(0.2)
@@ -1550,6 +1561,11 @@ def _converse(ears: Ears, cmd: str | None, lang: str | None) -> None:
                     return
                 continue
             if stop_only(heard) or END_TALK.match(heard):   # audit2112 #1: «отмени таймер» — команда, не стоп
+                import mac_plus
+                if mac_plus.mode_off(A.STATE, "стоп"):            # 22.12: «стоп» в режиме управления — отпустить вслух
+                    log(f"режим управления: {heard} — отпустил")
+                    speak("Отпустил управление.")
+                    return
                 if _asking():          # 21.12 hub: «отмена» / «стоп» на «Выполнить? да / нет» — снять команду вслух, не молча
                     _drop_ask()
                     log(f"стоп на вопрос «да / нет»: {heard} — отменил")
@@ -1640,7 +1656,9 @@ def _converse(ears: Ears, cmd: str | None, lang: str | None) -> None:
             cmd = None
             continue
         if cmd is None and not _asking():
-            if not CFG.get("conversation", True):
+            # 22.12 главная причина бага: conversation=false — после «Беру управление. Что сделать?» разговор закрывался,
+            # задачу без «Альтрон» не слушали. В режиме управления слушаем дальше (30 с на задачу, 60 с тишины)
+            if not CFG.get("conversation", True) and not float(A.STATE.get("pilot_until") or 0) > time.time():
                 return
             VO.earcon("more")
         elif cmd is None:                # 21.12 hub: ждём «да / нет» — звук «слушаю», окно 20 с без «Альтрон»

@@ -271,6 +271,8 @@ def computer_use(task: str, state: dict | None = None, hist: list | None = None,
     if not hist:     # 21.12 mac-bench: «бери управление и открой настройки звука» — частое быстрым путём, без кликов
         import mac_fast
         if (r := mac_fast.handle(task, task.lower())):
+            if mode_active(state):
+                _glide_front()       # 22.12: в режиме управления курсор виден — едет к открытому окну
             return r
     import edge_glow
     edge_glow.on()
@@ -295,12 +297,30 @@ def computer_use(task: str, state: dict | None = None, hist: list | None = None,
                 return cu_claude.run(task, state, hist, len(hist))
         return r
     finally:
-        edge_glow.off()
-        try:
-            import hud
-            hud.show("idle")
-        except Exception:  # noqa: BLE001
-            pass
+        if mode_active(state):       # 22.12: режим управления — рамка горит, пока не «отпусти»
+            _mode_show()
+        else:
+            edge_glow.off()
+            try:
+                import hud
+                hud.show("idle")
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _glide_front() -> None:
+    """Курсор плавно к центру переднего окна (видно, куда Альтрон смотрит)."""
+    try:
+        import mac_ax
+        import mac_hands
+        pid, _app = mac_ax.front()
+        for w in mac_hands._windows():
+            x, y, ww, hh = w["box"]
+            if w.get("pid") == pid and w.get("layer") == 0 and ww > 100:
+                mac_hands.glide(x + ww / 2, y + min(hh / 2, 260), 0.5)
+                return
+    except Exception as e:  # noqa: BLE001
+        _log("pilot_glide_error", error=str(e)[:160])
 
 
 def _cu_loop(task: str, state: dict | None = None, hist: list | None = None, steps: int = CU_STEPS,
@@ -1111,23 +1131,115 @@ CU_WAIT = 120.0
 _CU_NO = re.compile(r"^(?:нет|ничего|отмена|отмени|стоп|не надо|забудь)\b")
 
 
+MODE_FIRST, MODE_IDLE = 30.0, 60.0      # 22.12 хозяин: «говорит "беру" и потом не берёт управление, не двигает курсором»
+RX_RELEASE = re.compile(r"^(?:стоп|хватит|отбой|достаточно|всё|все|отпусти\w*|верни\w*|отдай\w*|сдай\w*)"
+                        r"(?:\s+(?:управлени\w*|мышк\w*|мышь|мак\w*|макбук\w*|компьютер\w*|пожалуйста|уже))*[\s.!]*$")
+MODE_SAY = "Управляю Mac"
+_WATCH = [None]
+
+
+def mode_active(state: dict | None) -> bool:
+    return bool(state) and float(state.get("pilot_until") or 0) > time.time()
+
+
+def _mode_show() -> None:
+    try:
+        import edge_glow
+        edge_glow.on()
+        import hud
+        hud.show("act", MODE_SAY)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def mode_on(state: dict) -> str:
+    """«Возьми управление» — как у Claude computer use: рамка по краям, курсор плавно едет в центр, в чёлке «Управляю Mac».
+    Следующие фразы (30 с на первую, потом 60 с тишины) — задачи пилоту, пока не скажут «стоп / отпусти»."""
+    state["pilot_wait"] = time.time()
+    state["pilot_until"] = time.time() + MODE_FIRST
+    _log("pilot_mode", on=True)
+    if DRY:
+        return "Беру управление. Что сделать?"
+    _mode_show()
+    try:
+        import AppKit
+        import mac_hands
+        fr = AppKit.NSScreen.mainScreen().frame()
+        mac_hands.glide(fr.size.width / 2, fr.size.height / 2, 0.6)     # видно: Альтрон взял мышь
+    except Exception as e:  # noqa: BLE001
+        _log("pilot_mode_error", error=str(e)[:160])
+    if _WATCH[0] is None or not _WATCH[0].is_alive():
+        import threading
+        _WATCH[0] = threading.Thread(target=_mode_watch, args=(state,), daemon=True, name="pilot-mode")
+        _WATCH[0].start()
+    return "Беру управление. Что сделать?"
+
+
+def mode_off(state: dict | None, why: str = "") -> bool:
+    """Отпустить: рамка гаснет, чёлка в покой. True — режим был включён."""
+    was = bool(state) and bool(state.pop("pilot_until", None))
+    if state:
+        state.pop("pilot_wait", None)
+    if was:
+        _log("pilot_mode", on=False, why=why)
+    if was and not DRY:
+        try:
+            import edge_glow
+            edge_glow.off()
+            import hud
+            hud.idle()
+        except Exception:  # noqa: BLE001
+            pass
+    return was
+
+
+def _mode_watch(state: dict) -> None:
+    """Сторож: 60 с тишины (или голос закрыл разговор) — рамка гаснет сама."""
+    while state.get("pilot_until"):
+        if not mode_active(state) and not state.get("_pilot_busy"):
+            mode_off(state, "тишина")
+            break
+        time.sleep(2.0)
+
+
+def _mode_task(t: str, state: dict) -> str:
+    """Фраза в режиме управления → пилот с видимым курсором; рамка горит дальше."""
+    state["_pilot_busy"] = True
+    try:
+        r = computer_use(t.strip(" .!?"), state, _pre=False)
+    finally:
+        state.pop("_pilot_busy", None)
+        if state.get("pilot_until"):
+            state["pilot_until"] = time.time() + MODE_IDLE
+            if not DRY:
+                _mode_show()
+                _glide_front()      # задачу сделали клавишами — курсор всё равно показывает, где результат
+    return r
+
+
 def pilot_early(t: str, low: str, state: dict) -> str | None:
     """21.12 pilot: раньше прочих команд — чтобы «возьми управление и открой ютуб» не ушло в обычное «открой».
     Голое «бери управление» → «Что сделать?», и следующая фраза (до 2 мин) — задача для мыши."""
     low = _PFX.sub("", low.strip(" .!?"))
+    if mode_active(state) and low:     # 22.12: режим управления — каждая фраза задача пилоту, пока не «стоп / отпусти»
+        if RX_RELEASE.match(low) or _CU_NO.match(low):
+            mode_off(state, "голос")
+            return "Отпустил управление."
+        if re.search(r"управлени|управля", low) and RX_CU_ARM.match(_CU_TAIL.sub("", low).strip(" ,.!?")):
+            return mode_on(state)
+        m = RX_CU.match(low)
+        return _mode_task(t.strip(" .!?")[-len(m.group(1)):] if m else t, state)
     if not state.get("pilot_wait"):   # 21.12 mac-bench: частое (сайт, поиск, раздел настроек, обои, калькулятор, папка) — без модели
         import mac_fast
         if (r := mac_fast.handle(t, low)):
             return r
     if re.search(r"управлени|управля", low) and RX_CU_ARM.match(_CU_TAIL.sub("", low).strip(" ,.!?")):
-        state["pilot_wait"] = time.time()
-        return "Беру управление. Что сделать?"
+        return mode_on(state)
     if RX_CU_ARM.match(low):      # сначала: «бери управление этим макбуком» — это не задача, а «готовься»
-        state["pilot_wait"] = time.time()
-        return "Беру управление. Что сделать?"
-    if (m := RX_CU.match(low)):
-        state.pop("pilot_wait", None)
-        return computer_use(t.strip(" .!?")[-len(m.group(1)):] or m.group(1), state, _pre=False)
+        return mode_on(state)
+    if (m := RX_CU.match(low)):   # «возьми управление и открой ютуб» — режим + сразу задача
+        mode_on(state)
+        return _mode_task(t.strip(" .!?")[-len(m.group(1)):] or m.group(1), state)
     w = state.get("pilot_wait")
     if RX_SET.match(low):          # 21.12 хозяин: «управление над настройками тоже дай» — сразу пилот в Системных настройках
         state.pop("pilot_wait", None)

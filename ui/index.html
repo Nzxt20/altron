@@ -385,6 +385,11 @@ aside .status{display:none!important}
     <div class="sw"><div>Язык интерфейса<small>Кнопки и подсказки. Ответы Альтрона — на языке вопроса.</small></div><select id="setLang" aria-label="Язык интерфейса" style="background:var(--panel,#1c1c1e);color:inherit;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font:inherit"><option value="">Как в системе</option><option value="ru">Русский</option><option value="uz">O‘zbekcha</option><option value="en">English</option></select></div>
     <script>(() => { const s = document.getElementById('setLang'); s.value = localStorage.getItem('altron_lang') || ''; s.onchange = () => { s.value ? localStorage.setItem('altron_lang', s.value) : localStorage.removeItem('altron_lang'); location.reload(); }; })();</script>
     <div class="sw"><div>Подсветка клавиатуры в такт голосу<small>Клавиатура MacBook мигает, когда Альтрон говорит.</small></div><input type="checkbox" id="setKbd" checked aria-label="Подсветка клавиатуры в такт голосу"></div>
+    <label class="sub" style="display:flex;align-items:center;gap:8px;margin-top:24px;cursor:pointer"><input type="checkbox" id="updChk" checked> Проверять обновления <span id="updInfo" style="opacity:.6"></span></label>
+    <script>(function(){ const c = document.getElementById('updChk'), i = document.getElementById('updInfo');
+      const show = d => { c.checked = !!d.enabled; i.textContent = d.available ? '· доступна ' + d.short + ' (мини-чат или «Альтрон, обнови себя»)' : ''; };
+      fetch('/api/update').then(r => r.json()).then(show).catch(() => {});
+      c.addEventListener('change', () => fetch('/api/update/toggle', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({on: c.checked})}).then(r => r.json()).then(show).catch(() => {})); })();</script>
     <div class="sub" id="appVer" style="margin-top:32px;opacity:.45;font-size:12px">Altron</div>
     <script>fetch('/api/version').then(r => r.json()).then(v => { document.getElementById('appVer').textContent = v.name; }).catch(() => {});</script></div></section>
   <div id="termPanel" hidden>

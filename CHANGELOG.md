@@ -1,5 +1,32 @@
 # Changelog
 
+## 3.0.1 — 2026-12-22
+
+- **Instant answers to simple phrases.** Short questions and commands get the answer right away — no “one moment, let me check” first.
+- **Update notices.** From 3.0.1 Altron checks GitHub for a new release at start and every 12 hours: a macOS notification,
+  a badge in the mini chat and one spoken question “Install?”. It installs only after your “yes” (voice or the badge),
+  runs a self‑test and rolls back if anything fails. Only one anonymous request to the GitHub API — no data about you,
+  no telemetry. Off switch: Settings → “Check for updates” (or `update_check: false` in `config/config.yaml`).
+  Also by voice: “Altron, any updates?”, “Altron, update yourself”.
+- **Control mode keeps listening.** After “take control” Altron waits for the task without its name (30 s per task),
+  the cursor glides to the window it opened, and it lets go out loud after 60 s of silence or on “stop”.
+- **Softer screen frame** while Altron is in control: a copper‑to‑violet glow instead of a red border.
+
+> Already on 3.0.0? Update once by hand: `cd ~/Altron && git pull && ./install.sh` (installed without git: download the release archive and copy it over, keeping `config/` and `memory/`).
+> From 3.0.1 on, Altron tells you about updates itself.
+
+## 3.0.1 — по‑русски
+
+- **Простые фразы — сразу ответ**, без «сейчас уточню» перед ним.
+- **Уведомления об обновлениях:** при запуске и раз в 12 ч Альтрон смотрит релизы на GitHub — уведомление macOS, значок в мини‑чате
+  и один раз голосом «Установить?». Ставит только после «да» (голосом или кнопкой), проверяет себя и откатывается при ошибке.
+  Наружу — один анонимный запрос к GitHub, без данных о вас и без счётчиков. Выключить: Настройки → «Проверять обновления».
+- **Режим управления слушает дальше:** после «бери управление» задачу можно говорить без «Альтрон» (30 с), курсор едет к окну,
+  через 60 с тишины или по «стоп» Альтрон отпускает управление вслух.
+- **Мягкая рамка** при управлении: медно‑фиолетовое свечение вместо красной полосы.
+
+> Стоите на 3.0.0 — обновитесь один раз вручную: `cd ~/Altron && git pull && ./install.sh`. Дальше Альтрон сообщает сам.
+
 ## 3.0.0 — 2026-12-21
 
 **Altron 3.0** — the biggest update so far. The interface is now called V3.

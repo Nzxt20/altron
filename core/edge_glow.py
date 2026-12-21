@@ -1,4 +1,4 @@
-"""Красная светящаяся рамка по краям экрана, пока Альтрон сам управляет мышью (как у Claude — оранжевая).
+"""Светящаяся рамка (медь → фиолетовый) по краям экрана, пока Альтрон сам управляет мышью (как у Claude — оранжевая).
 
 Запускает core/pilot.py отдельным процессом. Живёт, пока есть cache/pilot.on и его трогали < 90 с назад;
 иначе плавно гаснет и выходит. Окна не ловят мышь и НЕ попадают в снимки экрана (sharingType = none),
@@ -20,7 +20,9 @@ ROOT = Path(__file__).resolve().parent.parent
 FLAG = ROOT / "cache" / "pilot.on"
 PID = ROOT / "cache" / "edge_glow.pid"
 STALE = 90.0
-RED = (1.0, 0.16, 0.12)
+RED = (1.0, 0.16, 0.12)          # старое; 22.12 hub: мягкий градиент медь → фиолетовый (как у Claude, не красная полоса)
+COPPER = (1.0, 0.56, 0.30)
+VIOLET = (0.58, 0.36, 1.0)
 BAND = 34.0                       # ширина свечения внутрь экрана, пункты
 LABEL = "Альтрон управляет · двиньте мышь или скажите «стоп»"
 
@@ -50,8 +52,8 @@ def _cg(r, g, b, a):
 def _band(fr, side: str):
     w, h = fr.size.width, fr.size.height
     lay = Quartz.CAGradientLayer.layer()
-    lay.setColors_([_cg(*RED, 0.85), _cg(*RED, 0.32), _cg(*RED, 0.0)])
-    lay.setLocations_([0.0, 0.18, 1.0])
+    lay.setColors_([_cg(*COPPER, 0.85), _cg(*VIOLET, 0.38), _cg(*VIOLET, 0.0)])
+    lay.setLocations_([0.0, 0.35, 1.0])
     if side == "left":
         lay.setFrame_(((0, 0), (BAND, h)))
         lay.setStartPoint_((0, 0.5))
@@ -106,7 +108,8 @@ def _window(screen, with_label: bool):
     win.setIgnoresMouseEvents_(True)
     win.setHasShadow_(False)
     win.setLevel_(AppKit.NSScreenSaverWindowLevel)
-    win.setSharingType_(0)                     # NSWindowSharingNone: не видна в screencapture
+    win.setSharingType_(1 if os.environ.get("ALTRON_GLOW_SHOT") else 0)   # NSWindowSharingNone: не видна в screencapture
+                                                                          # (ALTRON_GLOW_SHOT=1 — только для снимка-проверки)
     win.setCollectionBehavior_(AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
                                | AppKit.NSWindowCollectionBehaviorStationary
                                | AppKit.NSWindowCollectionBehaviorFullScreenAuxiliary

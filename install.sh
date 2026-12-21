@@ -9,7 +9,27 @@
 #   ALTRON_NO_OPEN=1         — не открывать браузер
 #   ALTRON_PORT=7777         — порт окна чата
 set -e
-cd "$(dirname "$0")"
+
+# Одной строкой с нуля:  curl -fsSL https://raw.githubusercontent.com/Nzxt20/altron/main/install.sh | bash
+# Скрипт пришёл не из папки Альтрона → скачать его в ~/Altron (или $ALTRON_HOME) и запустить установку оттуда.
+# Всё в функции: bash читает её целиком, поэтому оборванная загрузка ничего не выполнит.
+altron_fetch() {
+  local src="${BASH_SOURCE[0]:-}" dest="${ALTRON_HOME:-$HOME/Altron}"
+  [ -n "$src" ] && [ -f "$(dirname "$src")/core/server.py" ] && return 0
+  [ "$(uname -s)" = Darwin ] || { echo "Altron works only on a Mac."; exit 1; }
+  if [ ! -f "$dest/core/server.py" ]; then
+    [ -e "$dest" ] && { echo "$dest already exists and is not Altron. Choose another folder: ALTRON_HOME=/path"; exit 1; }
+    echo "Downloading Altron to $dest …"
+    if xcode-select -p >/dev/null 2>&1 && command -v git >/dev/null; then
+      git clone -q --depth 1 https://github.com/Nzxt20/altron.git "$dest"
+    else   # чистый Mac без Command Line Tools: git — заглушка, берём архив
+      mkdir -p "$dest" && /usr/bin/curl -fsSL https://codeload.github.com/Nzxt20/altron/tar.gz/refs/heads/main | tar -xz -C "$dest" --strip-components 1
+    fi
+  fi
+  exec /bin/bash "$dest/install.sh"
+}
+altron_fetch
+cd "$(dirname "${BASH_SOURCE[0]:-$0}")"
 DIR=$(pwd -P)
 T0=$(date +%s)
 say() { echo "$@"; }
@@ -28,6 +48,12 @@ if [ -z "$PY" ] && command -v uv >/dev/null; then
 fi
 if [ -z "$PY" ] && command -v brew >/dev/null; then
   say "Ставлю Python 3.12 через Homebrew…"; brew install python@3.12 >/dev/null && PY=/opt/homebrew/bin/python3.12
+fi
+if [ -z "$PY" ] && [ -z "$ALTRON_NO_UV" ]; then   # чистый Mac: uv (Astral) ставится в ~/.local/bin без sudo и без правки профиля
+  say "Python 3.11+ нет — ставлю uv и Python 3.12 в домашнюю папку (без sudo)…"
+  /usr/bin/curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh >/dev/null 2>&1 || true
+  export PATH="$HOME/.local/bin:$PATH"
+  command -v uv >/dev/null && uv python install 3.12 >/dev/null 2>&1 && PY=$(uv python find 3.12)
 fi
 if [ -z "$PY" ]; then
   say "Нужен Python 3.11–3.13. Поставьте одной командой: brew install python@3.12 (или https://www.python.org/downloads/) и запустите ./install.sh ещё раз."

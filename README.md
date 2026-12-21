@@ -1,7 +1,7 @@
-<p align="center"><img src="docs/img/hero.png" alt="Altron notch pill listening at the top of a Mac screen" width="100%"></p>
+<p align="center"><img src="docs/img/demo.gif" alt="Say “Altron, change my wallpaper” — the notch pill listens, works and the wallpaper changes (demo)" width="100%"></p>
 
 <h1 align="center">Altron 3.0</h1>
-<p align="center"><b>Your personal voice AI for Mac.</b><br>Say it — Altron understands and does it, right in your MacBook's notch.</p>
+<p align="center"><b>Your personal voice AI for Mac.</b><br>Say it — Altron understands and does it, right in your MacBook's notch.<br>Open source (MIT) · macOS 14+ · Apple Silicon</p>
 <p align="center"><a href="docs/promo-en.mp4">▶ Watch the film</a> (<a href="docs/promo-ru.mp4">по‑русски</a>) · <a href="docs/presentation.html">Presentation</a> · <a href="CHANGELOG.md">What's new</a> · <a href="#по-русски">По-русски</a></p>
 
 ## What's new in 3.0
@@ -27,17 +27,31 @@
 
 ## Install
 
+One line in Terminal:
+
 ```bash
-git clone https://github.com/Nzxt20/altron.git ~/Altron
-cd ~/Altron
-mkdir -p config && cp <your-anthropic-key-file> config/anthropic.key   # or: export ANTHROPIC_API_KEY=…
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/Nzxt20/altron/main/install.sh | bash
 ```
 
-`install.sh` sets up packages, settings and autostart, then opens http://127.0.0.1:7777. macOS asks once for microphone access.
-Or open the folder in Claude Code and say “install Altron” ([CLAUDE.md](CLAUDE.md)).
+It downloads Altron to `~/Altron`, sets up Python (via [uv](https://docs.astral.sh/uv/), no `sudo`), packages, speech models and autostart,
+then opens http://127.0.0.1:7777. macOS asks once for microphone access. Nothing outside `~/Altron` is deleted.
+Add your key afterwards: put it in `~/Altron/config/anthropic.key` (one line).
 
-**Requirements:** Mac with Apple Silicon, macOS 14+, Python 3.11–3.13 (the installer can add it via Homebrew), ~6 GB of disk,
+Or tell Claude Code: **“Install Altron from GitHub Nzxt20/altron”** — it follows [CLAUDE.md](CLAUDE.md).
+
+Manually:
+
+```bash
+git clone https://github.com/Nzxt20/altron.git ~/Altron && cd ~/Altron && ./install.sh
+```
+
+## Brains: offline or full power
+
+- **Own brain, offline.** Speech recognition runs on your Mac (MLX Whisper). With [Ollama](https://ollama.com) and `qwen3:8b`
+  Altron keeps answering with no internet at all — private by design.
+- **Full power.** Add an Anthropic key (and optionally OpenAI) for the best answers, Mac control and the fast voice mode.
+
+**Requirements:** Mac with Apple Silicon, macOS 14+, Python 3.11–3.13 (the installer adds it if missing), ~6 GB of disk,
 16 GB RAM recommended (8 GB works). One key — Anthropic; or a local brain with [Ollama](https://ollama.com).
 
 ## Privacy
@@ -45,6 +59,10 @@ Or open the folder in Claude Code and say “install Altron” ([CLAUDE.md](CLAU
 - Memory, notes, logs and files live **on your Mac**, next to the code. Keys stay in `config/` and `keys/` and are never committed.
 - Altron thinks through **your own** Anthropic key, or fully offline through Ollama.
 - Deleting anything needs your fingerprint; a password said out loud is never accepted.
+
+## License
+
+[MIT](LICENSE) © Nzxt20. Speech and voice models keep their own licenses.
 
 ## Version
 
@@ -66,7 +84,16 @@ Or open the folder in Claude Code and say “install Altron” ([CLAUDE.md](CLAU
 
 ### Установка
 
-Проще всего — открыть папку в Claude Code и сказать «установи Альтрона» (инструкция для Claude — в [CLAUDE.md](CLAUDE.md)).
+Одной строкой в Терминале:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Nzxt20/altron/main/install.sh | bash
+```
+
+Или скажите Claude Code: «Установи Альтрона с GitHub Nzxt20/altron» (инструкция для Claude — в [CLAUDE.md](CLAUDE.md)).
+
+Без интернета Альтрон отвечает через свой локальный мозг ([Ollama](https://ollama.com), `qwen3:8b`), речь распознаётся на самом Маке.
+С ключом Anthropic (и по желанию OpenAI) — полный режим. Лицензия — [MIT](LICENSE).
 
 Вручную:
 
@@ -90,7 +117,7 @@ mkdir -p config && cp <файл-с-ключом-Anthropic> config/anthropic.key 
 ./altron.sh --server      # только окно чата, без автозапуска
 ```
 
-Нужно: Mac на Apple Silicon, macOS 14+, Python 3.11–3.13 (нет — установщик поставит через Homebrew),
+Нужно: Mac на Apple Silicon, macOS 14+, Python 3.11–3.13 (нет — установщик сам поставит через uv, без sudo),
 ~6 ГБ на диске (пакеты + 2,1 ГБ моделей распознавания речи, качаются один раз). Память: 16 ГБ — всё летает;
 8 ГБ — работает, но слух держит ~2 ГБ моделей, а офлайн-мозг Ollama на 8 ГБ лучше не ставить.
 Нужен один ключ — Anthropic. По желанию: [Ollama](https://ollama.com) для офлайн-мозга, Xcode Command Line Tools

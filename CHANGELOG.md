@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.0.2 — 2026-12-22
+
+- **Safer updates.** The updater installs exactly the approved release tag (checks its `VERSION`, refuses a foreign `origin`),
+  ignores pre‑releases, and falls back to the public releases page when the GitHub API limit is hit.
+  Update commands are accepted only from you, not from text Altron reads (mail, web pages, other programs).
+
+## 3.0.2 — по‑русски
+
+- **Безопаснее обновления:** ставится ровно одобренный релиз (проверка `VERSION` в теге, чужой `origin` — отказ), пререлизы
+  не предлагаются, при лимите GitHub API — запасной путь через страницу релизов. Команду «обнови себя» Альтрон берёт только
+  от вас, а не из прочитанного текста (почта, сайты, другие программы).
+
 ## 3.0.1 — 2026-12-22
 
 - **Instant answers to simple phrases.** Short questions and commands get the answer right away — no “one moment, let me check” first.

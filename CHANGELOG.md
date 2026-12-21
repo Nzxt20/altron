@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.0.3 — 2026-12-22
+
+- **“Take control” mode, finished.** A glowing frame around the screen, “Controlling Mac” in the notch, the cursor glides
+  to the centre, and for 30 s Altron takes the task without its name. “Stop” or “let go” hands control back.
+- **Pilot journal.** Altron logs what it did with the mouse and keyboard over the last ~30 minutes (`cache/pilot_journal.jsonl`,
+  stays on your Mac) and answers honestly “what did you just do?” instead of “I only talked”.
+- **Update questions are stricter:** the “Install?” question lives for one reply, a “yes” is tied to the version offered,
+  and another open yes/no question always gets the answer first.
+
+## 3.0.3 — по‑русски
+
+- **Режим «возьми управление» доделан:** рамка по краям экрана, в чёлке «Управляю Mac», курсор плавно в центр, 30 с слушает
+  задачу без «Альтрон», «стоп» / «отпусти» — отпускает.
+- **Журнал пилота:** Альтрон помнит, что делал мышью и клавиатурой за последние ~30 минут (`cache/pilot_journal.jsonl`, только
+  на Маке), и честно отвечает на «что ты сейчас делал?».
+- **Вопрос об обновлении строже:** «Установить?» живёт одну реплику, «да» привязано к предложенной версии, другой открытый
+  вопрос «да/нет» получает ответ первым.
+
 ## 3.0.2 — 2026-12-22
 
 - **Safer updates.** The updater installs exactly the approved release tag (checks its `VERSION`, refuses a foreign `origin`),

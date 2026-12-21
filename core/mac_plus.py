@@ -265,6 +265,24 @@ def mac_hands_halted() -> bool:
 
 def computer_use(task: str, state: dict | None = None, hist: list | None = None, steps: int = CU_STEPS,
                  _pre: bool | None = None) -> str:
+    """22.12: то же + запись в журнал пилота (core/pilot_log.py) — мозг знает, что Альтрон делал мышью."""
+    top = not hist
+    t0 = time.time()
+    r = ""
+    try:
+        r = _computer_use(task, state, hist, steps, _pre)
+        return r
+    finally:
+        if top and not DRY:
+            try:
+                import pilot_log
+                pilot_log.add("task", task, r or "(прервано)", secs=round(time.time() - t0, 1))
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _computer_use(task: str, state: dict | None = None, hist: list | None = None, steps: int = CU_STEPS,
+                  _pre: bool | None = None) -> str:
     """21.12 pilot: пока Альтрон сам управляет — по краям экрана горит красная рамка (core/edge_glow.py)."""
     if DRY:
         return "Computer use (тест)."
@@ -1138,6 +1156,16 @@ MODE_SAY = "Управляю Mac"
 _WATCH = [None]
 
 
+def _jlog(kind: str, task: str = "", result: str = "", **kw) -> None:
+    if DRY:
+        return
+    try:
+        import pilot_log
+        pilot_log.add(kind, task, result, **kw)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def mode_active(state: dict | None) -> bool:
     return bool(state) and float(state.get("pilot_until") or 0) > time.time()
 
@@ -1158,6 +1186,7 @@ def mode_on(state: dict) -> str:
     state["pilot_wait"] = time.time()
     state["pilot_until"] = time.time() + MODE_FIRST
     _log("pilot_mode", on=True)
+    _jlog("mode_on")
     if DRY:
         return "Беру управление. Что сделать?"
     _mode_show()
@@ -1182,6 +1211,7 @@ def mode_off(state: dict | None, why: str = "") -> bool:
         state.pop("pilot_wait", None)
     if was:
         _log("pilot_mode", on=False, why=why)
+        _jlog("mode_off", why=why)
     if was and not DRY:
         try:
             import edge_glow
@@ -1221,6 +1251,9 @@ def pilot_early(t: str, low: str, state: dict) -> str | None:
     """21.12 pilot: раньше прочих команд — чтобы «возьми управление и открой ютуб» не ушло в обычное «открой».
     Голое «бери управление» → «Что сделать?», и следующая фраза (до 2 мин) — задача для мыши."""
     low = _PFX.sub("", low.strip(" .!?"))
+    import pilot_log
+    if (ans := pilot_log.answer(low)):   # 22.12: «ты управлял? что ты сделал мышкой?» — честно по журналу
+        return ans
     if mode_active(state) and low:     # 22.12: режим управления — каждая фраза задача пилоту, пока не «стоп / отпусти»
         if RX_RELEASE.match(low) or _CU_NO.match(low):
             mode_off(state, "голос")
@@ -1232,6 +1265,7 @@ def pilot_early(t: str, low: str, state: dict) -> str | None:
     if not state.get("pilot_wait"):   # 21.12 mac-bench: частое (сайт, поиск, раздел настроек, обои, калькулятор, папка) — без модели
         import mac_fast
         if (r := mac_fast.handle(t, low)):
+            _jlog("fast", t, r)
             return r
     if re.search(r"управлени|управля", low) and RX_CU_ARM.match(_CU_TAIL.sub("", low).strip(" ,.!?")):
         return mode_on(state)

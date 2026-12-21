@@ -2050,6 +2050,12 @@ def build_messages(text: str, history: list[dict] | None = None, agent: dict | N
         past = search_dialogs(text)
         if past:
             context += "\n\nИз прошлых разговоров:\n" + "\n".join(past)
+    try:   # 22.12 hub: мозг знает, что пилот делал мышью/клавиатурой (раньше «нет, только словами», хотя управлял)
+        import pilot_log
+        if pilot_log.asks(text) or pilot_log.lines():
+            context = pilot_log.brain_block() + ("\n\n" + context if context else "")
+    except Exception:  # noqa: BLE001
+        pass
     msgs = [{"role": "system", "content": system_prompt(15 if light else 60)}]   # light: простой вопрос — короче и быстрее
     try:   # 02.12 jarvis-core: характер/персона, настроенные разговором («будь посерьёзнее», «персона учитель»)
         import persona

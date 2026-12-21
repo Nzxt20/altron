@@ -2265,7 +2265,8 @@ def handle(text: str, fallback=None) -> str | None:
             and not STATE.get("_agent") and not STATE.get("pending"):
         try:   # 22.12 v3.0.1: один раз на версию — «Кстати, вышло обновление… Установить?»
             import update_check as _upd
-            _nudge = _upd.voice_nudge()
+            import security as _sec
+            _nudge = None if _sec.is_tainted() else _upd.voice_nudge()
             if _nudge:
                 r = r.rstrip() + " " + _nudge
         except Exception as e:  # noqa: BLE001
@@ -2519,6 +2520,8 @@ def _handle(text: str, fallback=None) -> str | None:
             _ur = _upd.reply(t)
             if _ur:
                 return _ur
+        else:
+            _upd.drop_question()
     except Exception as e:  # noqa: BLE001
         log("update_reply_error", error=str(e)[:200])
     _sp = STATE.get("pending")

@@ -1344,7 +1344,7 @@ def api_update_do(what: str, body: dict | None = None):
     if what == "check":
         return _u.check(force=True)
     if what == "install":
-        return {"say": _u.start_install(), **_u.status()}
+        return {"say": _u.start_install((body or {}).get("version")), **_u.status()}
     if what == "toggle":
         _u.set_enabled(bool((body or {}).get("on", not _u.enabled())))
         return _u.status()

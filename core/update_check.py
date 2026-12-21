@@ -222,7 +222,7 @@ def loop() -> None:
 
 
 # ---------- голос ----------
-YES_RE = re.compile(r"^(да|давай|ставь|установи|обнови|ага|угу|yes|yeah|sure|ha|xa|mayli|o'rnat)\b", re.I)
+YES_RE = re.compile(r"^(да|да,? (давай|ставь|установи|обнови)|давай|ставь|установи|обнови|ага|угу|yes|yeah|sure|ha|xa|mayli|o'rnat)$", re.I)
 NO_RE = re.compile(r"^(нет|не надо|не сейчас|потом|позже|no|not now|later|yo'q|yoq)\b", re.I)
 ASK_RE = re.compile(r"^(?:альтрон|altron)?[,\s]*(?:пожалуйста[,\s]*)?(обнови(сь| себя| альтрона)|установи обновлени|поставь обновлени|есть (ли )?обновлени|"
                     r"update yourself|install (the )?update|any updates?|yangilan)\w*(?:\s*(?:пожалуйста|please))?$", re.I)
@@ -235,7 +235,7 @@ def voice_nudge() -> str | None:
     st = _load(); a = available(st)
     if not a or st.get("spoken") == a["version"]:
         return None
-    st["spoken"] = a["version"]; st["awaiting"] = time.time(); _save(st)
+    st["spoken"] = a["version"]; st["awaiting"] = {"t": time.time(), "version": a["version"], "tag": a["tag"]}; _save(st)
     return f"Кстати, вышло обновление: Альтрон {short(a['version'])}. Установить?"
 
 
@@ -248,14 +248,13 @@ def reply(text: str) -> str | None:
         a = available(st)
         if not a:
             return f"Обновлений нет — у меня последняя версия, {short(current())}."
-        if re.search(r"есть (ли )?обновлени|any updates?", low):
-            st["awaiting"] = time.time(); _save(st)
-            return f"Да, вышел Альтрон {short(a['version'])}. {first_lines(a.get('notes', ''), 1)} Установить?".replace("  ", " ")
-        return start_install()
-    if st.get("awaiting") and time.time() - st["awaiting"] < ASK_TTL:
-        if YES_RE.match(low):
+        st["awaiting"] = {"t": time.time(), "version": a["version"], "tag": a["tag"]}; _save(st)   # всегда сначала вопрос
+        return f"Вышел Альтрон {short(a['version'])}. {first_lines(a.get('notes', ''), 1)} Установить?".replace("  ", " ")
+    aw = st.get("awaiting") if isinstance(st.get("awaiting"), dict) else None
+    if aw and time.time() - aw.get("t", 0) < ASK_TTL:
+        if YES_RE.match(low.strip(" ,.!?")):
             st.pop("awaiting", None); _save(st)
-            return start_install()
+            return start_install(aw.get("version"))
         if NO_RE.match(low):
             st.pop("awaiting", None); _save(st)
             return "Хорошо, не ставлю. Скажи «обнови себя», когда захочешь."
@@ -264,10 +263,20 @@ def reply(text: str) -> str | None:
 
 
 # ---------- установка ----------
-def start_install() -> str:
+def drop_question() -> None:
+    """Чужой текст / агент: вопрос «установить?» снимается, ничего не ставится."""
+    st = _load()
+    if st.pop("awaiting", None) is not None:
+        _save(st)
+
+
+def start_install(expected: str | None = None) -> str:
+    """expected — версия, на которую хозяин сказал «да» (голос) или которую показала кнопка."""
     a = available()
     if not a:
         return f"Обновлений нет — у меня последняя версия, {short(current())}."
+    if expected and _vt(expected) != _vt(a["version"]):
+        return f"Пока ты отвечал, вышла другая версия — {short(a['version'])}. Установить её?"
     if dev_copy():
         return "Это исходная копия Альтрона — её обновляют вручную, сам себя не ставлю."
     if _RUN["installing"]:

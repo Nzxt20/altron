@@ -641,10 +641,10 @@ html.talk #popAct,body:not([data-st=idle]) #popAct{display:none}
 <script>/* 22.12 v3.0.1: бейдж «есть обновление»; клик = «да, установить» */
 (function(){ const u = document.getElementById('upd'); let armed = false;
   const show = d => { if (!d || !d.available || d.dev) { u.hidden = true; return; }
-    u.hidden = false; u.title = d.notes || ''; u.textContent = d.installing ? 'Обновляю…' : (armed ? 'Установить ' + d.short + '?' : 'Обновление ' + d.short); };
+    u.hidden = false; u.title = d.notes || ''; u.dataset.v = d.latest || ''; u.textContent = d.installing ? 'Обновляю…' : (armed ? 'Установить ' + d.short + '?' : 'Обновление ' + d.short); };
   const load = () => fetch('/api/update').then(r => r.json()).then(show).catch(() => {});
   u.addEventListener('click', () => { if (!armed) { armed = true; load(); setTimeout(() => { armed = false; load(); }, 6000); return; }
-    armed = false; fetch('/api/update/install', {method:'POST'}).then(r => r.json()).then(d => { show(d); u.title = d.say || ''; }).catch(() => {}); });
+    armed = false; fetch('/api/update/install', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({version: u.dataset.v})}).then(r => r.json()).then(d => { show(d); u.title = d.say || ''; }).catch(() => {}); });
   load(); setInterval(load, 30 * 60 * 1000); })();</script>
 </body>
 </html>

@@ -46,9 +46,12 @@ On “yes”:
 command -v ollama || brew install ollama          # or the person installs the app from https://ollama.com
 (pgrep -x ollama >/dev/null || ollama serve >/dev/null 2>&1 &)
 # Q4_K_M, ≈11.6 GB, 16 GB RAM or more  (Q8_0 for 32 GB+ — coming soon)
-ollama pull hf.co/nzxt20/altron-14b:Q4_K_M
-ollama cp hf.co/nzxt20/altron-14b:Q4_K_M altron-14b
+mkdir -p ~/altron-brain && cd ~/altron-brain
+curl -fL -C - -o altron-14b-Q4_K_M.gguf https://huggingface.co/nzxt20/altron-14b/resolve/main/altron-14b-Q4_K_M.gguf
+curl -fL -o Modelfile https://huggingface.co/nzxt20/altron-14b/resolve/main/Modelfile
+ollama create altron-14b -f Modelfile      # the Modelfile carries Altron's chat template
 ```
+(Same with the Hugging Face CLI: `hf download nzxt20/altron-14b altron-14b-Q4_K_M.gguf Modelfile --local-dir ~/altron-brain`.)
 Then in `~/Altron/config/config.yaml`: in `brain:` set `model: altron-14b`, and set `offline_brain: true`.
 Restart Altron to pick it up: `cd ~/Altron && ./install.sh` (fast the second time; your settings and memory are kept).
 

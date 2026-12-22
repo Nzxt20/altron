@@ -37,7 +37,9 @@ It downloads Altron to `~/Altron`, sets up Python (via [uv](https://docs.astral.
 then opens http://127.0.0.1:7777. macOS asks once for microphone access. Nothing outside `~/Altron` is deleted.
 Add your key afterwards: put it in `~/Altron/config/anthropic.key` (one line).
 
-Or tell Claude Code: **“Install Altron from GitHub Nzxt20/altron”** — it follows [CLAUDE.md](CLAUDE.md).
+### Install with ChatGPT / Claude / Codex
+
+Tell your AI assistant: **“Install Altron from github.com/Nzxt20/altron”**. It reads [AGENTS.md](AGENTS.md): checks your Mac (macOS, chip, memory, disk), runs `install.sh`, and then **asks you** whether to also install Altron's local brain (14.77 B parameters, ≈9 GB for a 16 GB Mac or ≈15.7 GB for 32 GB+, works offline) — it downloads only after your “yes”. macOS permissions and API keys you enter yourself.
 
 Manually:
 
@@ -90,7 +92,9 @@ git clone https://github.com/Nzxt20/altron.git ~/Altron && cd ~/Altron && ./inst
 curl -fsSL https://raw.githubusercontent.com/Nzxt20/altron/main/install.sh | bash
 ```
 
-Или скажите Claude Code: «Установи Альтрона с GitHub Nzxt20/altron» (инструкция для Claude — в [CLAUDE.md](CLAUDE.md)).
+#### Установка через ChatGPT / Claude / Codex
+
+Напишите ИИ-помощнику: **«Установи Альтрона с github.com/Nzxt20/altron»**. Он прочитает [AGENTS.md](AGENTS.md): проверит Мак (macOS, чип, память, место на диске), запустит `install.sh` и **спросит вас**, ставить ли локальный мозг Альтрона (14,77 млрд параметров, ≈9 ГБ для Mac 16 ГБ или ≈15,7 ГБ для 32 ГБ+, работает без интернета). Скачает только после вашего «да». Разрешения macOS и ключи API вы вводите сами.
 
 Без интернета Альтрон отвечает через свой локальный мозг ([Ollama](https://ollama.com), `qwen3:8b`), речь распознаётся на самом Маке.
 С ключом Anthropic (и по желанию OpenAI) — полный режим. Лицензия — [MIT](LICENSE).

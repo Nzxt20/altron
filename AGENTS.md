@@ -32,26 +32,27 @@ It installs into `~/Altron`, starts Altron and opens http://127.0.0.1:7777. Noth
 ### 4. Ask about the local brain — required
 After the install, **always ask** (in the person's language):
 
-> «Установить и локальный мозг Альтрона? 14,77 млрд параметров, около 11,6 ГБ, для Mac с 16 ГБ памяти и больше, работает без интернета.»
+> «Установить и локальный мозг Альтрона? 14,77 млрд параметров, около 11,6 ГБ (Q4, для Mac 16 ГБ+) или около 15,7 ГБ (Q8, для Mac 32 ГБ+), работает без интернета.»
 >
-> “Also install Altron's local brain? 14.77 B parameters, about 11.6 GB, for a Mac with 16 GB RAM or more, works without internet.”
+> “Also install Altron's local brain? 14.77 B parameters, about 11.6 GB (Q4, for a 16 GB+ Mac) or about 15.7 GB (Q8, for a 32 GB+ Mac), works without internet.”
 
 Download **only after a clear “yes”**. On a Mac with 8 GB RAM do not offer it (it will not fit) — say Altron will use the cloud brain.
 Check there is enough free disk space before downloading.
 
-Model: [`nzxt20/altron-14b`](https://huggingface.co/nzxt20/altron-14b) on Hugging Face. Offer only **Q4_K_M** (`altron-14b-Q4_K_M.gguf`, 11.56 GB) — answers run through Ollama. Q8_0 (for 32 GB+) — **coming soon**, not there yet. The `mlx-4bit/` folder (8.3 GB) is for Altron's self-learning, not for answers — do not download it at install. If the link does not open, tell the person, Altron works without it (cloud brain), and skip this step.
+Model: [`nzxt20/altron-14b`](https://huggingface.co/nzxt20/altron-14b) on Hugging Face. Pick the version by the Mac's memory (step 1): **16 GB+ → Q4_K_M** (`altron-14b-Q4_K_M.gguf` + `Modelfile`, 11.56 GB); **32 GB+ → Q8_0** (`altron-14b-Q8_0.gguf` + `Modelfile-Q8`, 15.7 GB). Name the chosen version and size in the question — still download only after “yes”. Answers run through Ollama. The `mlx-4bit/` (8.3 GB) and `mlx-q8/` (15.7 GB) folders are for Altron's self-learning, not for answers — do not download them at install. If the link does not open, tell the person, Altron works without it (cloud brain), and skip this step.
 
 On “yes”:
 ```bash
 command -v ollama || brew install ollama          # or the person installs the app from https://ollama.com
 (pgrep -x ollama >/dev/null || ollama serve >/dev/null 2>&1 &)
-# Q4_K_M, ≈11.6 GB, 16 GB RAM or more  (Q8_0 for 32 GB+ — coming soon)
 mkdir -p ~/altron-brain && cd ~/altron-brain
-curl -fL -C - -o altron-14b-Q4_K_M.gguf https://huggingface.co/nzxt20/altron-14b/resolve/main/altron-14b-Q4_K_M.gguf
-curl -fL -o Modelfile https://huggingface.co/nzxt20/altron-14b/resolve/main/Modelfile
-ollama create altron-14b -f Modelfile      # the Modelfile carries Altron's chat template
+# 16 GB RAM or more → Q4;  32 GB+ → Q8
+Q=Q4_K_M; MF=Modelfile                 # 32 GB+:  Q=Q8_0; MF=Modelfile-Q8
+curl -fL -C - -o altron-14b-$Q.gguf https://huggingface.co/nzxt20/altron-14b/resolve/main/altron-14b-$Q.gguf
+curl -fL -o $MF https://huggingface.co/nzxt20/altron-14b/resolve/main/$MF
+ollama create altron-14b -f $MF      # the Modelfile carries Altron's chat template
 ```
-(Same with the Hugging Face CLI: `hf download nzxt20/altron-14b altron-14b-Q4_K_M.gguf Modelfile --local-dir ~/altron-brain`.)
+(Same with the Hugging Face CLI: `hf download nzxt20/altron-14b altron-14b-$Q.gguf $MF --local-dir ~/altron-brain`.)
 Then in `~/Altron/config/config.yaml`: in `brain:` set `model: altron-14b`, and set `offline_brain: true`.
 Restart Altron to pick it up: `cd ~/Altron && ./install.sh` (fast the second time; your settings and memory are kept).
 

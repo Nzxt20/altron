@@ -291,17 +291,33 @@ _HD_RUN = re.compile(r"\b(?:ba|z|da|k|c|tc)?sh\b|\bpython\d?|\bnode\b|\bperl\b|\
                      r"\beval\b|\bxargs\b|\bsudo\b|\bexec\b|\bswift\b|\bdeno\b|\bbun\b|^\s*\.\s", re.I)
 
 
+_HD_OPEN = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(['\"]?)([A-Za-z_]\w*)\2(?=$|[ \t;&|<>)])")
+_HD_SAFE = re.compile(r"[ \t]*(?:cat[ \t]*(?:>{1,2}[ \t]*[^\s|;&<>`$()'\"]+)?|"
+                      r"tee(?:[ \t]+-a)?[ \t]+[^\s|;&<>`$()'\"]+(?:[ \t]*>[ \t]*/dev/null)?)[ \t]*")
+
+
 def _strip_heredoc(c: str) -> str:
-    """Текст внутри «cat > f <<'EOF' … EOF» — данные (HTML, код), не команды. Heredoc, который кормит
-    оболочку или интерпретатор (bash <<EOF, python - <<EOF), не прячем: он исполняется."""
-    def sub(m: re.Match) -> str:
-        line = c[c.rfind("\n", 0, m.start()) + 1:m.start()]
-        if _HD_RUN.search(line):
-            return m.group(0)
-        if not m.group(1) and re.search(r"\$\(|`", m.group(0)):   # 3.1.0 ревью: <<EOF без кавычек исполняет $(…) и `…`
-            return m.group(0)                                   # — не прятать от deletion()/check_shell()
-        return "<<HEREDOC" + m.group(3)   # 3.1.0 ревью: хвост строки после разделителя — команда, не данные
-    return _HEREDOC.sub(sub, c)
+    """Текст внутри «cat > f <<'EOF' … EOF» — данные (HTML, код), не команды. 3.1.1 ревью #12–17: разбор построчно,
+    как bash; тело прячется ТОЛЬКО у простой записи cat/tee в файл (без труб, ;, &, подстановок в строке) и только
+    если оно не раскрывается (разделитель в кавычках или в теле нет $ и `). Всё остальное проверки видят целиком."""
+    lines, out, i = c.split("\n"), [], 0
+    while i < len(lines):
+        ln = lines[i]
+        m = _HD_OPEN.search(ln)
+        head = re.split(r"&&|;", ln[:m.start()])[-1] if m else ""   # «mkdir game && cd game && cat > f <<'EOF'» — начало видно проверкам
+        if m and _HD_SAFE.fullmatch(head + " " + ln[m.end():]):
+            delim, tabs = m.group(3), m.group(1) == "-"
+            j = i + 1
+            while j < len(lines) and (lines[j].lstrip("\t") if tabs else lines[j]) != delim:
+                j += 1
+            body = "\n".join(lines[i + 1:j])
+            if j < len(lines) and (m.group(2) or not re.search(r"[$`\\]", body)):
+                out.append(ln[:m.start()] + "<<HEREDOC " + ln[m.end():])   # #16: пробел — заглушка не склеивается
+                i = j + 1
+                continue
+        out.append(ln)
+        i += 1
+    return "\n".join(out)
 
 
 def _in_zone(p: str) -> bool:
@@ -354,6 +370,8 @@ def zone_ok(cmd: str, cwd: str) -> bool:
     # Codex2 #27: heredoc без кавычек (<<EOF) раскрывает $(…) и `…` — такой текст не данные, без «простого» пропуска
     if re.search(r"<<-?\s*\\?[A-Za-z_]", cmd) and re.search(r"`|\$\(|\$\{|\$\w", cmd):
         return False
+    if "<<<" in cmd:                       # 3.1.1 ревью #14: here-string — не «простое»
+        return False
     c = _strip_heredoc(cmd.strip())
     if re.search(r"`|\$\(|\$\{|\$\w|<\(|>\(|\|\||\|(?!\|)|(?<!&)&(?!&)", c):   # подстановки, конвейеры, фон — не «простое»
         return False
@@ -374,6 +392,8 @@ def zone_ok(cmd: str, cwd: str) -> bool:
             if t in ("<<HEREDOC",) or t == "<<":
                 i += 2 if t == "<<" else 1
                 continue
+            if re.search(r"[<>]", t) and not re.fullmatch(r"\d?(?:>{1,2}|<)[^<>]*", t):   # #16: неразобранные < и >
+                return False
             r = re.fullmatch(r"\d?(>{1,2})(.*)", t)
             if r:
                 tgt = r.group(2) or (toks[i + 1] if i + 1 < len(toks) else "")
@@ -446,7 +466,7 @@ def danger(cmd: str, cwd: str, root: str) -> tuple[str, str] | None:
     _dl = deletion(c, cwd, root)
     if _dl:
         return "touch", _dl
-    if zone_ok(c, cwd):
+    if not PERSIST.search(c) and zone_ok(c, cwd):   # 3.1.1 ревью #16: автозапуск/профиль — не «простое» даже в зоне
         return None
     try:   # 02.12: общий разбор команд jarvis-security — block всегда; ask — только после чужого текста (веб/TG/экран)
         import security

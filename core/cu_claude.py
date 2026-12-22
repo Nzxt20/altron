@@ -226,13 +226,16 @@ def check(name: str, inp: dict, typed: bool, spot: bool = False, pre: bool = Fal
         rep = int(inp.get("repeat") or 1)
         if str(k).lower() not in ("tab", "escape", "esc") and mac_plus._secret_focus():   # Codex #8 / 3.1.0 #10: в поле пароля
             return "no:Это поле для пароля — туда я не пишу. Введите сами."         # — только Tab и Esc
-        if mac_hands.risky_key(k, "cmd" in mods, typed and not spot):   # Enter в Spotlight — запуск программы, не отправка
+        sp_real = spot and "spotlight" in _front_app().lower()          # 3.1.1 ревью #15: Spotlight правда впереди
+        if mac_hands.risky_key(k, "cmd" in mods, (typed and not spot) or (spot and not sp_real)):   # Enter в Spotlight — запуск
             if rep > 1:                                                 # Codex #11: одно «да» — одно нажатие
                 return f"no:Нажать {str(inp.get('text'))} {rep} раз подряд не могу — только по одному с подтверждением."
             return f"ask:нажать {str(inp.get('text'))} (может отправить или закрыть)"
-    if name == "type" and not pre and not spot:   # 3.1.0 ревью: перенос строки (⏎) может отправить — всегда «да»
+    if name == "type" and not pre:   # 3.1.0 ревью: перенос строки (⏎) может отправить — всегда «да»
         t = str(inp.get("text") or "")
-        if "\n" in t or "\r" in t:
+        # 3.1.1 ревью #15: поблажка Spotlight — только если он правда впереди и перенос один, в самом конце
+        sp_ok = spot and "spotlight" in _front_app().lower() and t.rstrip("\r\n") == t[:-1] and not re.search(r"[\r\n]", t[:-1])
+        if ("\n" in t or "\r" in t) and not sp_ok:
             return f"ask:напечатать {show_text(t)} — в тексте перенос строки (⏎), Enter может отправить сообщение"
     if pre and name in ("type", "key"):   # ревью 3.0.5: сначала жёсткие запреты выше, потом вопрос «да» про чужой текст
         if name == "type":
@@ -449,6 +452,8 @@ def _run(task: str, state: dict | None = None, hist: list | None = None, step0: 
                     typed = typed and not spot
                 elif name == "type":
                     typed = not spot
+                    if re.search(r"[\r\n]", str(inp.get("text") or "")):
+                        spot = False                                 # 3.1.1 ревью #15: Enter ушёл — Spotlight закрыт
                 elif name in ("left_click", "double_click", "triple_click"):
                     spot = False
                 _log("cu_claude_step", act=name, arg=str(inp.get("text") or inp.get("coordinate") or "")[:40],

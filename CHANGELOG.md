@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.1.2 — 2026-12-22
+
+- Own brain: Altron's local brain is published — [huggingface.co/nzxt20/altron-14b](https://huggingface.co/nzxt20/altron-14b) (14.77 B parameters, Q4_K_M ≈11.6 GB for Macs with 16 GB+; Q8 coming soon).
+- Install with ChatGPT / Claude / Codex: [AGENTS.md](AGENTS.md) guides any AI assistant through the install and always asks before downloading the local brain.
+- Music: YouTube fallback plays without a browser profile picker and without asking “yes”.
+- Fix: commands starting with “постав…” (“put on …”) are understood correctly.
+- Security (review of 3.1.1): here‑documents are parsed line by line like bash (an empty body no longer hides the next commands); here‑strings `<<<` are not taken for here‑documents; a redirection glued to a here‑document marker is checked; the Spotlight exception holds only while Spotlight is really in front and only for one final line break; control‑mode keys and typing act only on the window named in the question; a bare site name (“youtube”) opens without asking only for its known exact address.
+- “Yes” counts only where the question was asked (chat window or voice).
+
 ## 3.1.1 — 2026-12-22
 
 **Security update. Note: answer “yes” where the question was asked — a spoken “yes” does not confirm a question shown in the chat window, and the other way round.**

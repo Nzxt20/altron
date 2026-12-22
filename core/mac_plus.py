@@ -226,10 +226,7 @@ def _url_ok(u: str, task: str) -> bool:
         return False
     # точное совпадение: домен, названный в задаче целиком (не подстрока) …
     named = host in {d.removeprefix("www.") for d in _re.findall(r"(?<![\w.-])((?:[a-z0-9-]+\.)+[a-z]{2,})(?![\w-])", low)}
-    # … или «простое имя» сайта отдельным словом, только если это его основной домен (youtube → youtube.com)
-    parts = host.split(".")
-    if not named and len(parts) == 2 and len(parts[0]) >= 3:
-        named = bool(_re.search(rf"(?<![\w.-]){_re.escape(parts[0])}(?![\w-])", low))
+    # голое имя («youtube») — только через apps.SITES с точным hostname (3.1.1 ревью #13)
     try:
         import apps
         named = named or any(_re.search(rf"(?<!\w){_re.escape(k.lower())}(?!\w)", low)
@@ -509,10 +506,10 @@ def _cu_loop(task: str, state: dict | None = None, hist: list | None = None, ste
             if pre or "\n" in txt or "\r" in txt:   # 3.1.0 ревью: перенос строки (⏎) может отправить — всегда «да»
                 rest = steps - step - 1
                 import cu_claude
-                app0 = cu_claude._front_app()
+                app0 = app if app and app == cu_claude._front_app() else ""   # 3.1.1 ревью #18: окно из вопроса
 
                 def go_t(txt=txt, rest=rest, app0=app0):
-                    if cu_claude._front_app() != app0:               # 3.1.0 ревью: окно сменилось, пока ждали «да»
+                    if not app0 or cu_claude._front_app() != app0:               # 3.1.0 ревью: окно сменилось, пока ждали «да»
                         return "Окно сменилось, пока вы отвечали, — не печатаю. Повторите команду."
                     if _secret_focus() or screen.SECRET.search(txt):   # ревью 3.0.5: запреты ещё раз прямо перед вводом
                         return "Это поле для пароля или секретный текст — не ввожу."
@@ -532,10 +529,10 @@ def _cu_loop(task: str, state: dict | None = None, hist: list | None = None, ste
             if pre or mac_hands.risky_key(k, c, any(h.startswith("ввёл") for h in hist)):
                 rest = steps - step - 1        # #251: Enter после текста, ⌘Q/⌘W/⌘Delete — с «да»
                 import cu_claude
-                app0 = cu_claude._front_app()
+                app0 = app if app and app == cu_claude._front_app() else ""   # 3.1.1 ревью #18: окно из вопроса
 
                 def go_k(k=k, c=c, rest=rest, app0=app0):
-                    if cu_claude._front_app() != app0:               # 3.1.0 ревью: окно сменилось, пока ждали «да»
+                    if not app0 or cu_claude._front_app() != app0:               # 3.1.0 ревью: окно сменилось, пока ждали «да»
                         return "Окно сменилось, пока вы отвечали, — не нажимаю. Повторите команду."
                     if k.lower() not in ("tab", "escape", "esc") and _secret_focus():   # 3.1.0 ревью: поле пароля — ещё раз
                         return "Это поле для пароля — туда я не пишу. Введите сами."

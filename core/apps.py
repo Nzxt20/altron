@@ -90,9 +90,63 @@ def _held(p: str, drop: bool = False) -> bool:
     return held
 
 
+_PLAY_RX = re.compile(r"(?:включ\w*|постав\w*|запуст\w*|сыгра\w*|играй)\s+(?:(?!следующ|предыдущ|прошл|друг)\w+\s+){0,3}"
+                      r"(?:музык|песн|плейлист|трек)")
+_YT_RX = re.compile(r"\b(?:на|в|с|через)\s+(?:ютуб\w*|youtube\w*)|\byoutube\b|\bютуб\w*")
+
+
+def _yt_query(low: str) -> str:
+    q = _YT_RX.sub(" ", low)
+    q = re.sub(r"\b(?:альтрон|включ\w*|постав\w*|запуст\w*|сыгра\w*|играй|мне|нам|пожалуйста|какую-нибудь|какую|нибудь|"
+               r"музык\w*|песн\w*|плейлист\w*|трек\w*)\b", " ", q)
+    return " ".join(q.split())
+
+
+def youtube_first(q: str) -> str | None:
+    """Первый ролик поиска YouTube: только 11-значный id (текст страницы дальше не идёт — не «чужой текст»)."""
+    try:
+        import httpx   # адрес фиксированный (youtube.com), без переходов; safe_get ставил бы метку «чужой текст (web)» на ход
+        r = httpx.get("https://www.youtube.com/results?search_query=" + quote(q), timeout=5, follow_redirects=False,
+                      headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "ru,en;q=0.8"})
+        m = re.search(r'"videoId":"([A-Za-z0-9_-]{11})"', r.text or "")
+        return m.group(1) if m else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def open_in_browser(url: str) -> bool:
+    """22.12 (хозяин): в уже открытом окне Chrome новой вкладкой — без окна «Кто использует Chrome?»;
+    Chrome без окон — браузер по умолчанию. Адрес только youtube.com (встроенное действие, не чужой сайт)."""
+    if not re.fullmatch(r"https://www\.youtube\.com/(?:watch\?v=[A-Za-z0-9_-]{11}|results\?search_query=[^\s\"\\]+)", url):
+        return False
+    if has_chrome() and running("Google Chrome"):
+        try:
+            r = osa('tell application "Google Chrome"\n if (count of windows) > 0 then\n'
+                    ' tell front window to make new tab with properties {URL:item 1 of argv}\n activate\n return "ok"\n'
+                    ' end if\n end tell\n return "no"', url)
+        except NoPermission:
+            r = ""
+        if r == "ok":
+            return True
+    return subprocess.run(["open", url], capture_output=True).returncode == 0
+
+
+def youtube_play(q: str, music: bool = True) -> str:
+    """«Включи музыку на YouTube» — встроенное доверенное действие: сразу первый ролик на воспроизведение."""
+    q = (q or "").strip() or "music mix"
+    vid = youtube_first(q + (" music" if music else ""))
+    if vid and open_in_browser(f"https://www.youtube.com/watch?v={vid}"):
+        return f"Включаю на YouTube: {q}."
+    if open_in_browser("https://www.youtube.com/results?search_query=" + quote(q + (" music" if music else ""))):
+        return f"Открыл поиск на YouTube: {q} — первый ролик не нашёл, выберите сами."
+    return "Не получилось открыть YouTube."
+
+
 def _music(low: str) -> str | None:
     p = player()
-    if re.search(r"(включи|поставь|запусти|играй)\s+(?:(?!следующ|предыдущ|прошл|друг)\w+\s+){0,2}(музык|песн|плейлист|трек)", low) or low in ("играй", "продолжи музыку"):
+    if _PLAY_RX.search(low) and _YT_RX.search(low):          # 22.12: «включи музыку на ютубе» — сразу YouTube
+        return youtube_play(_yt_query(low))
+    if _PLAY_RX.search(low) or low in ("играй", "продолжи музыку"):
         osa(f'tell application "{p}" to play')
         for i in range(4):               # nb96: «Включаю» — только если плеер правда заиграл
             if osa(f'tell application "{p}" to return player state as text') == "playing":
@@ -100,10 +154,9 @@ def _music(low: str) -> str | None:
             __import__("time").sleep(0.25) if i < 3 else None
         # 22.12 (хозяин: «музыку через YouTube — да»): плеер не заиграл → включаем на YouTube
         if A.CFG.get("music_youtube", True):
-            q = re.sub(r"\b(альтрон|включи|поставь|запусти|играй|мне|пожалуйста|музык\w*|песн\w*|плейлист\w*|трек\w*)\b", " ", low)
-            q = " ".join(q.split()) or "music mix"
-            if chrome("https://www.youtube.com/results?search_query=" + quote(q + " music")):
-                return f"В «Музыке» плеер не заиграл — открываю на YouTube: {q}."
+            r = youtube_play(_yt_query(low))
+            if not r.startswith("Не получилось"):
+                return r
         return f"Не получилось включить музыку в {'Spotify' if p == 'Spotify' else '«Музыке»'}: плеер не заиграл."
     if re.fullmatch(r"(пауза|поставь на паузу|останови музыку|выключи музыку|стоп музыка)", low):
         _held(p, drop=True)              # nb12: иначе после разговора resume() снова включит
@@ -232,6 +285,9 @@ def handle(low: str) -> str | None:
     r = music(low)
     if r:
         return r
+    m = re.match(r"^(?:включ\w*|постав\w*|запуст\w*)\s+(?:на|в)\s+(?:ютуб\w*|youtube)\s+(.+)", low)
+    if m:                                          # 22.12: «включи на ютубе X» — сразу играть, а не страница поиска
+        return youtube_play(m.group(1).strip(" .!"), music=False)
     m = re.match(r"^(найди|включи|открой|поищи) на (ютубе|youtube)\s+(.+)", low)
     if m:
         chrome("https://www.youtube.com/results?search_query=" + quote(m.group(3)))

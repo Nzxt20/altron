@@ -164,6 +164,8 @@ register_sandbox("dry", DryShell)
 def make_shell(cwd: str, default):
     name = str(config().get("sandbox", "shell"))
     f = SANDBOXES.get(name)
+    if f is None and name != "shell":     # Codex2 #28: заказана песочница, а её нет — не подменяем настоящим bash
+        raise RuntimeError(f"песочница «{name}» не найдена")
     return f(cwd) if f else default(cwd)
 
 

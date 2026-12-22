@@ -700,7 +700,7 @@ def main() -> None:  # noqa: C901
                 nwin.setFrameOrigin_(K.NSMakePoint(g[0] - NWW / 2, g[1] - NWH))
         owned = bool(S["notch"]) and notch_owned()                # V3: живую чёлку рисует Altron Mini (ui/notch.html)
         want = bool(S["mini"] and S["notch"] and not S["fs"] and not owned)   # 21.12 (хозяин): чёлка = свёрнутый вид
-        hide = bool(owned and S["mini"] and not S["fs"])          # 21.12 13:40 (хозяин): есть живая чёлка — кружка в левом углу нет
+        hide = bool(owned and not S["fs"])                        # 22.12 (хозяин): работает Altron Mini — окна hud в левом углу нет вообще
         if (want, owned, hide) == S.get("mk") and not force:
             return
         S["mk"], S["nmode"] = (want, owned, hide), want
@@ -1095,7 +1095,7 @@ def main() -> None:  # noqa: C901
                         continue
                     if mt != S[key]:
                         first, S[key] = S[key] == 0.0, mt
-                        if now - mt < 5 or not first:
+                        if (now - mt < 5 or not first) and not notch_owned():   # 22.12: при Mini пилюлю в углу не показываем
                             if not win.isVisible():
                                 win.orderFrontRegardless()
                             set_mini(False)
@@ -1315,15 +1315,26 @@ def main() -> None:  # noqa: C901
     for w in (view, dot, orb, btn, hideb, field, nview):
         w.setMenu_(menu)
     S["ctl"] = ctl
+    # 22.12 (хозяин): старый угловой чат не показываем — с первого запуска пилюля свёрнута в чёлку (настоящую или виртуальную).
+    # Развернуть можно из меню; выбор запоминается (MINI_F), повторно не сворачиваем.
+    first = ROOT / "cache" / "hud_mini_default"
+    if not first.exists():
+        try:
+            MINI_F.parent.mkdir(parents=True, exist_ok=True); MINI_F.touch(); first.touch()
+        except OSError:
+            pass
     set_mini(MINI_F.exists())
     place()
     hint("idle")
-    win.orderFrontRegardless()
+    if not notch_owned():                            # 22.12: Mini уже держит чёлку — без мигания в углу
+        win.orderFrontRegardless()
     win.makeFirstResponder_(None)
     apply_mode(True)
 
     def focus() -> None:
         """Курсор в поле пилюли, не переключая программу (панель без активации). Из чёлки — развернуть пилюлю."""
+        if notch_owned():                            # 22.12: чат ведёт Altron Mini — угловую пилюлю не разворачиваем
+            return
         if not win.isVisible():
             win.orderFrontRegardless()
         if S["mini"]:

@@ -66,8 +66,15 @@ if [ -d venv ] && ! ok_py venv/bin/python; then rm -rf venv; fi
 # ---------- 2. Пакеты ----------
 say "2/7 Пакеты (2–5 минут при первой установке)"
 venv/bin/python -m pip install -q --disable-pip-version-check --upgrade pip
-venv/bin/python -m pip install -q --disable-pip-version-check -r requirements.txt \
-  || say "  часть пакетов не встала — смотрите вывод выше (Альтрон запустится и без них)"
+WARN=""
+if ! venv/bin/python -m pip install -q --disable-pip-version-check -r requirements.txt; then
+  # ревью Codex #30: без главных пакетов дальше не идём — иначе «готово», а окно не откроется
+  if ! venv/bin/python -c "import fastapi, uvicorn, yaml, numpy" 2>/dev/null; then
+    say "  ОШИБКА: не встали главные пакеты (fastapi/uvicorn/yaml/numpy) — смотрите вывод выше и запустите ./install.sh ещё раз"
+    exit 1
+  fi
+  say "  часть пакетов не встала — смотрите вывод выше (главные на месте, Альтрон запустится)"; WARN=1
+fi
 
 # ---------- 3. Настройки, папки, ключ ----------
 say "3/7 Настройки и папки"
@@ -93,6 +100,22 @@ else
   say "4/7 Ollama: нет — не обязательно при ключе Anthropic (офлайн-режим без интернета: https://ollama.com, затем ollama pull qwen3:8b)"
 fi
 
+# ---------- 4б. Свой мозг учится на запросах хозяина (core/learn_journal.py, tools/learn_night.py) ----------
+say "  Альтрон учится на ваших запросах локально, ничего не уходит в интернет; выключить — в настройках или словами «не учись на моих запросах»."
+mkdir -p memory/learn && chmod 700 memory/learn
+[ -s memory/learn/settings.json ] || { echo '{"on": true}' > memory/learn/settings.json; chmod 600 memory/learn/settings.json; }
+# веса для ночного урока (MLX): 32 ГБ+ — altron-14b, иначе altron-4b (Мак 16 ГБ); репозиторий — own_brain_mlx_repo в config.yaml
+RAMGB=$(( $(sysctl -n hw.memsize) / 1073741824 ))
+LEARN_BRAIN=altron-4b; [ "$RAMGB" -ge 32 ] && LEARN_BRAIN=altron-14b
+LEARN_REPO=$(sed -n "s/^own_brain_mlx_repo_${LEARN_BRAIN#altron-}:[[:space:]]*//p" config/config.yaml 2>/dev/null | tr -d "\"' ")
+if [ -n "$LEARN_REPO" ] && [ ! -s "models/$LEARN_BRAIN-mlx/config.json" ]; then
+  say "  веса для ночного урока ($LEARN_BRAIN, MLX)…"
+  HF_HUB_DISABLE_PROGRESS_BARS=1 venv/bin/python -c "from huggingface_hub import snapshot_download as d; d('$LEARN_REPO', local_dir='models/$LEARN_BRAIN-mlx')" \
+    && say "  ok: мозг будет учиться ночью на зарядке, новая версия включается, только если не хуже" \
+    || say "  веса не скачались — уроки копятся в журнале, докачаю при следующей установке"
+elif [ -s "models/$LEARN_BRAIN-mlx/config.json" ]; then say "  ночной урок: $LEARN_BRAIN готов"
+else say "  ночной урок включится, когда появится свой мозг ($LEARN_BRAIN); пока уроки копятся в журнале"; fi
+
 # ---------- 5. Помощники macOS (нужны Command Line Tools) ----------
 say "5/7 Помощники macOS"
 # /usr/bin/clang есть всегда, но без Command Line Tools это заглушка (открывает окно установки) — проверяем по-настоящему
@@ -103,7 +126,7 @@ if [ -n "$CLT" ]; then
     core/kbd/kbd.m -o core/kbd/kbd 2>/dev/null && say "  подсветка клавиатуры: ok" || say "  подсветка клавиатуры: пропущено"
   # чёлка-пилюля и мини-чат в строке меню — приложение ~/Applications/Altron Mini.app (mini/main.swift)
   if /bin/sh mini/build.sh >> logs/install-mini.log 2>&1; then say "  чёлка и пилюля (Altron Mini.app): ok"
-  else say "  Altron Mini.app не собрался — смотрите logs/install-mini.log"; fi
+  else say "  Altron Mini.app не собрался — смотрите logs/install-mini.log"; WARN=1; fi
 else
   say "  нет Command Line Tools — пропущено: эхоподавление и ЧЁЛКА С ПИЛЮЛЕЙ (Altron Mini.app)."
   say "  Поставьте их одной командой: xcode-select --install — и запустите ./install.sh ещё раз."
@@ -241,6 +264,7 @@ if ! command -v ffmpeg >/dev/null && command -v brew >/dev/null; then
 fi
 
 say
+[ -n "$WARN" ] && say "Установлено с предупреждениями (см. выше) — основное работает."
 say "Готово за $(( $(date +%s) - T0 )) с. Окно чата: $URL — кнопка «Микрофон» вверху включает и выключает слух."
 say "Скажите: «Альтрон, привет». Статус: ./altron.sh --status   Убрать автозапуск: ./altron.sh --uninstall"
 say "Самопроверка: ALTRON_SELFTEST=1 venv/bin/python core/selftest.py --fast"

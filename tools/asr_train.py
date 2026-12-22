@@ -61,11 +61,23 @@ def log(msg: str) -> None:
         pass
 
 
+def learn_on() -> bool:
+    """22.12 (codex-review-2 #34): единый флаг согласия «Учиться на моих запросах» — тот же, что у журнала уроков
+    (core/learn_journal.on, memory/learn/settings.json). Выключен или не читается — не записываем и не учим."""
+    try:
+        import learn_journal
+        return learn_journal.on()
+    except Exception:  # noqa: BLE001 — флаг не прочитать — считаем «не учиться»
+        return False
+
+
 # ---------------- запись (зовёт слух) ----------------
 def save(audio: np.ndarray, text: str, src: str, lang: str | None = None, steps: str | None = None,
          lp: float | None = None) -> None:
     """Сохранить фразу хозяина к Альтрону в фоне (слух не ждёт). Только 0,5–20 с, только не пустой текст."""
     if os.environ.get("ALTRON_SELFTEST") or not text or not (0.5 * SR <= len(audio) <= 20 * SR):
+        return
+    if not learn_on():                 # codex-2 #34: «не учись» — новых записей для дообучения слуха нет
         return
     a = np.asarray(audio, dtype=np.float32).copy()
     threading.Thread(target=_save, args=(a, text, src, lang, steps, lp), daemon=True).start()
@@ -279,6 +291,9 @@ def bench(models: list[str] | None = None) -> dict:
 # ---------------- обучение ----------------
 def train(base: str = SMALL, epochs: int = 4, lr: float = 1e-5, bs: int = 8, min_rows: int = 200, out: Path = OUT) -> Path | None:
     """Дообучение декодера small (энкодер заморожен) на подписанных фразах; лучшая по валидации → OUT."""
+    if not learn_on():                 # codex-2 #34: согласие «учиться» выключено — не учим
+        log("обучение пропущено: «учиться» выключено (memory/learn/settings.json)")
+        return None
     import mlx.core as mx
     import mlx.nn as nn
     import mlx.optimizers as optim
@@ -437,7 +452,10 @@ def wait_ok() -> None:
 def night(deadline: str = "07:00") -> None:
     """Очередь GPU с own_brain_r2 (согласовано 21.12): в 23:00 берём замок первыми; own_brain_r2 ждёт до 23:05,
     потом — пока замок не снят. Нет сети/батарея <25% до 23:30 — отдаём замок и уходим (ночь им)."""
-    while not is_night():                                   # стартуем из supervisor в 22:50
+    if not learn_on():                                      # codex-2 #34: «не учись» — ни подписей (Groq), ни обучения
+        log("ночь пропущена: «учиться» выключено")
+        return
+    while not is_night():                                 # стартуем из supervisor в 22:50
         if not ROOT.exists() or time.time() - T0 > 3 * 3600:
             return
         time.sleep(30)

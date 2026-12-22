@@ -287,6 +287,8 @@ def teach(minutes: float = 240, workers: int = 4) -> None:
                 fo.flush()
             if n % 50 == 0:
                 log(f"учитель: {n} попыток, верных {ok} ({(time.time() - t0) / 60:.0f} мин)")
+            if n % 10 == 0:
+                wait_power()                            # 22.12: и учитель на паузе при батарее < 25 % (до 40 %)
     log(f"учитель: готово {ok}/{n}")
 
 
@@ -541,7 +543,8 @@ def night(deadline: str = "07:30") -> None:
         log("обучение не дало точек — ничего не меняю")
         return
     txt = re.sub(r"\x1b\[[0-9;]*m", "", (W / "train-r2.log").read_text(errors="ignore"))
-    vals = [(int(s), float(v)) for s, v in re.findall(r"Iter (\d+): Val loss ([\d.]+)", txt)]
+    vals = [(int(s), float(v)) for s, v in re.findall(r"Iter (\d+): Val loss ([\d.]+)", txt)] or \
+        [(int(s), float(v)) for s, v in re.findall(r"^\s*(\d+)\s+val\s+([\d.]+)\b", txt, re.M)]   # mlx_lm 0.3x
     best = ck[-1]
     if vals:                                            # точка с наименьшей проверочной потерей (из сохранённых)
         have = {int(c.name[:7]): c for c in ck}
@@ -622,8 +625,14 @@ def all_night(start: str = "23:00", deadline: str = "07:30") -> None:
 
 def _all_night_body(deadline: str) -> None:
     mine_server(True)
-    teach(110)
-    mine(40)
+    h, m = map(int, deadline.split(":"))   # 22.12: поздний старт (батарея) — учитель короче, обучению хватает времени
+    now = time.localtime()
+    left = ((h * 60 + m) - (now.tm_hour * 60 + now.tm_min)) % 1440
+    spare = left - 110 - 150
+    if spare > 10:
+        teach(min(110, spare * 0.7))
+        mine(min(40, spare * 0.3))
+    log(f"ночь r2: до конца {left} мин, учитель+вопросы {max(0, spare)} мин")
     build()
     night(deadline)
 

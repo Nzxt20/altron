@@ -35,6 +35,7 @@ import voice_out as VO  # noqa: E402
 import voice_turn as VT  # noqa: E402
 import voice_extra as VX  # noqa: E402
 import voice_ack as VA  # noqa: E402  21.12: мгновенное подтверждение «Да, сэр, сейчас разберёмся», пока мозг думает
+import voice_talk as VTK  # noqa: E402  22.12: болтовня («как дела», «ты тут?») — готовый живой ответ из кэша голоса, без облака
 import realtime_mode as RT  # noqa: E402  21.12: «быстрый режим» — голос в голос через OpenAI Realtime (флаг cache/realtime.flag)
 VA.install(VB)          # подсказка мозгу «подтверждение уже прозвучало» + фразы из voice/ack/ в память
 import hud as HUD  # noqa: E402  индикатор у верхнего края экрана (20.12)
@@ -93,6 +94,9 @@ EARS: list = [None]
 STOPPED = [False]   # 03.12: ответ оборван «стоп» — разговор закрыть
 GEN = [0]        # номер ответа: перебили — старый (долгая команда) уже не озвучивать
 BUSY_TOK: list = [None]   # audit2112 #8: чей сейчас флаг «занят» (последний начатый answer)
+TURN_T = [0.0]   # 22.12 (codex-review-2 #12): когда начался последний ход answer()
+TURN_ID = [0]    # 22.12 (codex-review-2 #37): номер последнего хода answer(); перебитый ход не пишет в журнал от имени нового
+_TURN_SEQ = __import__("itertools").count(1)
 
 
 STOP_T = [0.0]   # audit2112 #155/#33: когда был последний «стоп» — речь, ждавшая замка, после него не звучит
@@ -319,11 +323,12 @@ def speak_stream(chunks, lang: str | None = None, limit: int = 0, max_words: int
                 HUD.show("speak", s)
             ses.say(s)
 
+        tail = None
         for d in chunks:
             if stopped() or (limit and n_said >= limit):
                 if limit and n_said >= limit and not stopped():
                     full.append(d)
-                    full.extend(chunks)               # дочитать текст (в историю), но вслух — хватит
+                    tail = chunks                     # дочитать текст (в историю) — уже после замка речи (ниже)
                 break
             full.append(d)
             buf += d
@@ -353,6 +358,18 @@ def speak_stream(chunks, lang: str | None = None, limit: int = 0, max_words: int
             except OSError:
                 pass
         HUD.show("act" if A.STATE.get("answer_phase") == "work" else "idle")   # «Берусь…» сказал — дело ещё идёт
+    if tail is not None:   # 22.12 (codex-review-2 #6): хвост ответа дочитываем без замка речи и не дольше voice_tail_secs —
+        t_lim = time.time() + float(CFG.get("voice_tail_secs", 8))   # зависшее облако держало замок до 60 с, следующий ответ молчал
+        try:
+            for d in tail:
+                full.append(d)
+                if stopped() or time.time() > t_lim:
+                    A.log("voice_tail_cut", secs=round(time.time() - t_lim + float(CFG.get("voice_tail_secs", 8)), 1))
+                    break
+        except Exception as e:  # noqa: BLE001 — хвост нужен только для истории
+            A.log("voice_tail_error", error=str(e)[:160])
+        finally:
+            getattr(tail, "close", lambda: None)()
     return "".join(full).strip()
 
 
@@ -369,6 +386,15 @@ def show_text(text: str) -> None:
 
 
 # ---------- слушаем микрофон, режем на фразы ----------
+def _dev_lock(ears) -> threading.Lock:
+    """22.12 (codex-review-2 #10): замок входа — перезапуск/смена/запасной вход по одному. Создаётся при первом
+    обращении: проверки подставляют вместо Ears простые объекты (SimpleNamespace) без него."""
+    lk = getattr(ears, "_dev", None)
+    if lk is None:
+        lk = ears._dev = threading.Lock()
+    return lk
+
+
 class Ears:
     def __init__(self) -> None:
         # audit2112 #19: очередь с пределом (≈30 с звука): разбор встал — старые кадры выбрасываются и считаются
@@ -395,6 +421,7 @@ class Ears:
         self.vm = VT.VadMachine(CFG.get("vad_start_secs", 0.09), CFG.get("vad_stop_secs", 0.5))
         self.ext = VT.ExternalWake(CFG.get("wake_cmd", ""), lambda w: (A.log("ptt", src="ext_wake", w=w[:40]),
                                                                        self.ptt.set()))
+        self._dev = threading.Lock()     # 22.12 (codex-review-2 #10): перезапуск/смена/запасной вход — по одному за раз
 
     def start(self) -> None:
         """Микрофон через эхоподавление macOS (core/aec), не вышло — обычный."""
@@ -405,9 +432,22 @@ class Ears:
         if CFG.get("aec", True):
             A.log("aec", ok=False, info=VO.AEC.info)
             log(f"эхоподавление не запустилось ({VO.AEC.info}) — обычный микрофон")
-        self.stream = sd.InputStream(samplerate=SR, channels=1, dtype="float32",
-                                     blocksize=FRAME, callback=self._cb)
-        self.stream.start()
+        # 22.12 (codex-review-2 #8): Мак без микрофона / нет доступа — исключение роняло слух (exit 1) до сторожа.
+        # Теперь — состояние «без входа»: сторож (watchdog) пробует снова раз в 10 с, через 20 с — «микрофон молчит».
+        st = None
+        try:
+            st = sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=FRAME, callback=self._cb)
+            st.start()
+            self.stream = st
+        except Exception as e:  # noqa: BLE001
+            try:
+                if st is not None:
+                    st.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self.stream, self.wd_fail = None, time.time()
+            log(f"микрофон не открылся ({str(e)[:80]}) — жду устройство")
+            A.log("mic_open_err", err=str(e)[:200], where="start")
 
     def _push(self, t: float, f: np.ndarray) -> None:
         self.last = t
@@ -451,6 +491,9 @@ class Ears:
                 A.STATE["mic_silent"] = True
                 self._bg(A.log, "mic_silent", secs=round(t - self.silent_since))
                 self._bg(tell_mic_silent)   # critics #3: phrase() ждёт речь без конца — сказать сразу, не дожидаясь фразы
+            # 22.12 (codex-review-2 #10): повтор перезапуска не ждёт снятия mic_silent (было: один раз и всё);
+            # частоту держит сам reopen — не чаще раза в минуту, не больше 3 подряд
+            if t - self.silent_since > 20 and t - getattr(self, "reopen_t", 0.0) >= 60 and getattr(self, "reopen_n", 0) < 3:
                 threading.Thread(target=self.reopen, args=("zero_level",), daemon=True).start()   # audit2112 #17
         else:
             self.silent_since = 0.0
@@ -499,6 +542,8 @@ class Ears:
         now = time.time()
         if now - getattr(self, "reopen_t", 0.0) < 60 or getattr(self, "reopen_n", 0) >= 3:
             return
+        if not _dev_lock(self).acquire(blocking=False):   # 22.12 (codex-review-2 #10): вход уже перезапускает другой путь
+            return
         self.reopen_t, self.reopen_n = now, getattr(self, "reopen_n", 0) + 1
         log(f"микрофон молчит ({why}) — перезапускаю вход")
         A.log("mic_reopen", why=why, n=self.reopen_n)
@@ -509,15 +554,35 @@ class Ears:
                 if VO.AEC.start(self._push):
                     self.last = time.time()
                     return
-            if self.stream is not None:
-                self.stream.stop()
-                self.stream.close()
-                self.stream = None
-            self.stream = sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=FRAME, callback=self._cb)
-            self.stream.start()
+            self._close_stream()
+            self.stream = self._open_stream()
             self.last = time.time()
         except Exception as e:  # noqa: BLE001
             A.log("mic_reopen_err", err=str(e)[:200])
+        finally:
+            _dev_lock(self).release()
+
+    def _open_stream(self):
+        """22.12 (codex-review-2 #8/#10): открыть обычный вход; не вышло — закрыть недооткрытый и бросить ошибку дальше."""
+        st = sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=FRAME, callback=self._cb)
+        try:
+            st.start()
+        except Exception:
+            try:
+                st.close()
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+        return st
+
+    def _close_stream(self) -> None:
+        st, self.stream = self.stream, None
+        if st is not None:
+            try:
+                st.stop()
+                st.close()
+            except Exception as e:  # noqa: BLE001
+                A.log("mic_close_err", err=str(e)[:200])
 
     def watchdog(self) -> None:
         """Помощник эхоподавления умер насовсем — перейти на обычный микрофон.
@@ -533,15 +598,21 @@ class Ears:
         if time.time() - self.last > 20 and self.last != float("inf") and (VO.AEC.alive or self.stream is not None):
             threading.Thread(target=self.reopen, args=("no_frames",), daemon=True).start()   # audit2112 #17
         if self.stream is None and time.time() - self.last > 5 and not VO.AEC.alive \
-                and time.time() - getattr(self, "wd_fail", 0.0) > 10:   # hunt-h HH4: не чаще раза в 10 с после сбоя
-            log("эхоподавление пропало — обычный микрофон")
+                and time.time() - getattr(self, "wd_fail", 0.0) > getattr(self, "wd_gap", 10):   # hunt-h HH4: пауза после сбоя
+            if not _dev_lock(self).acquire(blocking=False):   # 22.12 (codex-review-2 #10): идёт перезапуск/смена входа
+                return
             try:   # hunt-h HH4: микрофона нет/занят — исключение из phrase() роняло главный цикл слуха
-                self.stream = sd.InputStream(samplerate=SR, channels=1, dtype="float32",
-                                             blocksize=FRAME, callback=self._cb)
-                self.stream.start()
+                if self.stream is None and not VO.AEC.alive:
+                    log("эхоподавление пропало — обычный микрофон")
+                    self.stream = self._open_stream()
+                    self.wd_gap = 10
             except Exception as e:  # noqa: BLE001
+                # 22.12 (codex-review-2 #8): Мака без микрофона — повтор 10 → 20 → 40 → 60 с, не спам журнала раз в 10 с
                 self.stream, self.wd_fail = None, time.time()
-                A.log("mic_reopen_err", err=str(e)[:200], where="watchdog")
+                self.wd_gap = min(60, getattr(self, "wd_gap", 10) * 2)
+                A.log("mic_reopen_err", err=str(e)[:200], where="watchdog", next_secs=self.wd_gap)
+            finally:
+                _dev_lock(self).release()
 
     def drain(self) -> None:
         while not self.q.empty():
@@ -569,7 +640,7 @@ class Ears:
         on_speech() — один раз, когда речь длится ≥ 0,5 с (перебивание как пауза).
         Нажали push-to-talk — вернуть пустой массив."""
         buf, pre, speaking, loud, quiet = [], [], False, 0, 0
-        start = time.time()
+        start = t_frame = time.time()
         self.pre = None
         job: dict = {}
         extra, told = 0.0, False
@@ -589,7 +660,19 @@ class Ears:
                 t, f = self.q.get(timeout=0.2)
             except queue.Empty:
                 self.watchdog()
+                # 22.12 (codex-review-2 #9): микрофон пропал посреди фразы — кадров нет, и фраза не кончалась никогда
+                # (конец — только по тишине/длине из НОВЫХ кадров). Кадров нет mic_gap_abort с — фразу бросить.
+                if speaking and time.time() - t_frame > CFG.get("mic_gap_abort", 2.0):
+                    A.log("phrase_abort", why="no_frames", secs=round(time.time() - t_frame, 1), buf=round(len(buf) * 0.03, 1))
+                    if job:
+                        spec_drop()
+                    GZ.cancel()
+                    if not on_speech:
+                        HUD.idle()
+                    buf, pre, speaking, loud, quiet = [], [], False, 0, 0
+                    job, extra, told = {}, 0.0, False
                 continue
+            t_frame = time.time()
             rms = float(np.sqrt(np.mean(f ** 2)))
             thr, echo = self.threshold(t, rms, loud_mult)
             vp = self.vad(f) if use_vad else 1.0
@@ -623,6 +706,7 @@ class Ears:
                 quiet = quiet + 1 if silent else 0
                 if not silent:
                     self.heard_t = time.time()
+                    self.t_voice = t                  # 22.12 (codex-review-2 #1): когда записан последний звучащий кадр
                     if not on_speech:
                         HUD.show("listen")
                     if job:                                   # заговорил снова — черновик распознавания в мусор
@@ -699,22 +783,27 @@ class Ears:
             log(f"сменился микрофон ({last} → {cur}) — перезапускаю слух")
             A.log("mic_device", old=last, new=cur)
             last = cur
+            # 22.12 (codex-review-2 #10): одновременно со сторожем/reopen не трогать вход; сбой — поток None,
+            # и сторож сам повторит открытие (раньше оставался закрытый поток, и запасной путь не включался)
+            if not _dev_lock(self).acquire(timeout=5):
+                A.log("mic_device_err", err="busy")
+                continue
             try:
                 if VO.AEC.alive:
                     VO.AEC.stop()
                     time.sleep(0.3)
                     if VO.AEC.start(self._push):
                         continue
-                if self.stream is not None:
-                    self.stream.stop()
-                    self.stream.close()
+                self._close_stream()
                 sd._terminate()
                 sd._initialize()
-                self.stream = sd.InputStream(samplerate=SR, channels=1, dtype="float32",
-                                             blocksize=FRAME, callback=self._cb)
-                self.stream.start()
+                self.stream = self._open_stream()
+                self.last, self.wd_gap = time.time(), 10
             except Exception as e:  # noqa: BLE001
+                self.stream, self.wd_fail = None, time.time()
                 A.log("mic_device_err", err=str(e)[:200])
+            finally:
+                _dev_lock(self).release()
 
 
 # ---------- ответ ----------
@@ -725,6 +814,9 @@ def mark(ears: "Ears", audio: np.ndarray, asr: float | None = None) -> None:
     """Начать замер для команды: конец фразы → первый звук ответа."""
     LAT.clear()
     LAT.update(t_end=ears.t_end, audio=round(len(audio) / SR, 1), cmd=True, tail=getattr(ears, "tail", 0.0))
+    tv = getattr(ears, "t_voice", 0.0)   # 22.12 (codex-review-2 #1): последнее слово → конец фразы, с ожиданием черновика
+    if tv and 0 <= ears.t_end - tv < 30:
+        LAT["endpoint"] = round(ears.t_end - tv, 2)
     if asr is not None:
         LAT["asr"] = asr
 
@@ -844,6 +936,8 @@ class Prefetch:
         try:
             self.msgs = VB.messages(self.text, lang)
             self.ready.set()
+            if self.off:      # 22.12 (codex-review-2 #5): отменили, пока собиралась подсказка, — в мозг не ходить
+                return
             for d in VB.stream(self.msgs, max_tokens=CFG.get("voice_max_tokens", 450)):
                 if self.off:
                     break
@@ -901,6 +995,8 @@ def spec_offer(r: dict, talk: bool = False) -> None:
     дальше — заготовка выбрасывается; вслух она идёт только через answer(), когда итоговый текст тот же."""
     try:
         if not CFG.get("voice_spec", True) or A.STATE.get("busy") or VB.voice_offline() or "err" in r:
+            return
+        if listen_mode() == "ptt":                    # 22.12 (codex-review-2 #22): «только по кнопке» — черновик в облако не шлём
             return
         t = (r.get("text") or "").strip()
         lang = r.get("lang")
@@ -975,6 +1071,8 @@ def answer(text: str, lang: str | None) -> None:
     ack_later(text, lang)
     try:
         log(f"команда: {text}")
+        t_turn = TURN_T[0] = time.time()   # 22.12 (codex-review-2 #12): когда начался этот ход — старый ответ не трогает новый
+        turn = TURN_ID[0] = next(_TURN_SEQ)   # codex-2 #37: id хода (GEN меняет и «стоп», а этот — только новый ход)
         A.record(A.CFG["owner"], text)
         t0 = time.time()
         asked: list[str] = []
@@ -984,15 +1082,18 @@ def answer(text: str, lang: str | None) -> None:
                                            threading.Thread(target=speak, args=(p, lang), kwargs={"gen": gen},   # audit2112 #33
                                                             daemon=True).start())
         A.STATE["answer_phase"] = "work"
-        pre = spec_take(text)
+        quick = VTK.reply(text, lang, A.STATE)   # 22.12: болтовня — ответ за ~0,2 с; облако не зовём, заготовку гасим
+        if quick:
+            spec_drop()
+        pre = None if quick else spec_take(text)
         try:
             import meaning
-            if pre is None and CFG.get("voice_prefetch", True) and not VB.voice_offline() and meaning.will_ask(text, A.STATE):
+            if pre is None and not quick and CFG.get("voice_prefetch", True) and not VB.voice_offline() and meaning.will_ask(text, A.STATE):
                 pre = Prefetch(text, lang)
         except Exception:  # noqa: BLE001 — предзапуск только ускоряет; без него всё как раньше
             pass
         try:
-            reply = A.handle(text, fallback=lambda t: asked.append(t) or STREAM)
+            reply = quick or A.handle(text, fallback=lambda t: asked.append(t) or STREAM)
         finally:
             if BUSY_TOK[0] is tok:            # audit2112 #8: старый перебитый ответ не трогает флаги нового
                 A.STATE["ack_ok"] = locals().get("reply") == STREAM     # готовый ответ навыка — заполнитель уже не нужен
@@ -1008,17 +1109,22 @@ def answer(text: str, lang: str | None) -> None:
             HUD.show("think", text)
         if GEN[0] != gen:            # пока команда шла (ютуб-отчёт ~50 с), хозяин перебил — молчать
             log(f"ответ устарел, не озвучиваю: {str(reply)[:80]}")
+            newer = TURN_T[0] if TURN_T[0] > t_turn else float("inf")   # codex-2 #12: начался более новый ход
             try:   # 21.12 hub: вопрос «Выполнить? да / нет», который хозяин не услышал, не должен ждать «да» (20:26 → 20:38)
                 sa = sys.modules.get("shell_agent")
-                if sa is not None and (sa.STATE.get("pending") or {}).get("at", 0) >= t0:
-                    sa.expire()
-                    log("непрозвучавший вопрос «да / нет» снят")
+                p = sa.STATE.get("pending") if sa is not None else None
+                if p and p.get("at", 0) >= t0 and sa.expire(before=None if newer == float("inf") else newer):
+                    log("непрозвучавший вопрос «да / нет» снят")   # вопрос нового хода (позже его начала) — не трогаем
+                # 22.12 (codex-review-2 #12): и свой устаревший ответ в историю не писать (пристал бы к новому вопросу)
                 sp = A.STATE.get("pending")
-                if sp and len(sp) > 2 and isinstance(sp[2], (int, float)) and sp[2] >= t0:
+                if sp and len(sp) > 2 and isinstance(sp[2], (int, float)) and t0 <= sp[2] < newer \
+                        and A.STATE.get("pending") is sp:
                     A.STATE.pop("pending", None)
             except Exception:  # noqa: BLE001
                 pass
-            if reply and reply != STREAM:
+            if newer != float("inf"):
+                A.log("answer_stale", text=text[:80], newer=True)
+            elif reply and reply != STREAM:
                 VB.record_reply(str(reply))      # 03.12: в историю чата ответ всё же попадает
             elif reply == STREAM:                # audit2112 #26: беседа отменена (■/«стоп»/перебили) — не молча
                 VB.record_reply("[отменено: остановили до ответа]")
@@ -1067,12 +1173,17 @@ def answer(text: str, lang: str | None) -> None:
         if failed and reply:             # audit2112 #174: звук не получился — ответ хотя бы текстом, и запись в журнал
             A.log("voice_failed", chars=len(reply))
             show_text(reply)
-        LAST_REPLY[0] = reply
+        mine = TURN_ID[0] == turn        # codex-2 #37: пока этот ход договаривал, начался новый (перебили вопросом)?
+        if mine:
+            LAST_REPLY[0] = reply
         if stopped() and CFG.get("history_spoken_only", True):   # перебили — в историю только сказанное
             said = " ".join(SPOKEN).strip()
             A.log("spoken_only", said=len(said), full=len(reply))
             reply = (said + " …[перебили]") if said else "[перебили до ответа]"
-        VB.record_reply(reply)           # ответы Gemini — с пометкой, в обучение не идут
+        if mine:
+            VB.record_reply(reply)       # ответы Gemini — с пометкой, в обучение не идут
+        else:   # record_reply берёт вопрос (A._LAST_USER) и модель (VB.LAST) уже нового хода — старый ответ пристал бы к ним
+            A.log("answer_stale", text=text[:80], newer=True, turn=turn)
         try:                             # V4: голосовой разговор — в общую историю (Altron Chat и мини-чат)
             __import__("voice_chat").add(asked[0] if asked else text, reply)
         except Exception:  # noqa: BLE001
@@ -1729,14 +1840,33 @@ def _paste(text: str) -> bool:
         return True
     try:
         old = _pb_save()                 # audit2112 #28: буфер целиком (картинка, файл), а не только текст pbpaste
-        subprocess.run(["pbcopy"], input=text.encode(), timeout=2)
-        r = subprocess.run(["osascript", "-e", 'tell application "System Events" to keystroke "v" using command down'],
-                           capture_output=True, timeout=4)
-        time.sleep(0.6)                  # вставка успевает забрать текст до возврата старого буфера
-        _pb_restore(old)
-        return r.returncode == 0
+        w = subprocess.run(["pbcopy"], input=text.encode(), timeout=2)
+        if w.returncode != 0:            # 22.12 (codex-review-2 #13): буфер не записан — ⌘V вставил бы старое содержимое
+            A.log("dictate_paste_err", why="pbcopy", code=w.returncode)
+            return False
+        mine = _pb_count()
+        try:
+            r = subprocess.run(["osascript", "-e", 'tell application "System Events" to keystroke "v" using command down'],
+                               capture_output=True, timeout=4)
+            time.sleep(0.6)              # вставка успевает забрать текст до возврата старого буфера
+            return r.returncode == 0
+        finally:                         # 22.12 (#13): вернуть старый буфер и при сбое, но не поверх новой копии человека
+            if mine is None or _pb_count() == mine:
+                try:
+                    _pb_restore(old)
+                except Exception:  # noqa: BLE001
+                    pass
     except Exception:  # noqa: BLE001
         return False
+
+
+def _pb_count():
+    """Счётчик изменений буфера обмена (NSPasteboard.changeCount); нет AppKit — None."""
+    try:
+        from AppKit import NSPasteboard
+        return int(NSPasteboard.generalPasteboard().changeCount())
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def dictate(ears: Ears, lang: str | None) -> None:
@@ -2334,6 +2464,7 @@ def main() -> None:
     def hot_stop() -> None:               # Ctrl+Space — замолчать мгновенно
         if VO.ECHO.active() or A.STATE.get("busy"):
             A.log("hot_stop")
+            GEN[0] += 1                   # 22.12 (codex-review-2 #11): ответ, ещё не начавший речь, после Ctrl+Space не звучит
             stop_speech()
             VO.earcon("stop")
 

@@ -101,8 +101,8 @@ def _url(what: str) -> str | None:
     return None
 
 
-RX_SITE = re.compile(r"^(?:открой|зайди|перейди)\s+(?:в\s+" + _BR + r"\s+)?(?:на\s+)?(?:сайт\s+)?(\S+?)"
-                     r"(?:\s+в\s+" + _BR + r")?(?:\s*,?\s*(?:и\s+)?(?:скажи|прочитай|назови|какой|как)\b(.*))?$")
+RX_SITE = re.compile(r"^(?:открой|зайди|перейди)\s+(?:(?:в|через)\s+" + _BR + r"\s+)?(?:на\s+)?(?:сайт\s+)?(\S+?)"
+                     r"(?:\s+(?:в|через)\s+" + _BR + r")?(?:\s*,?\s*(?:и\s+)?(?:скажи|прочитай|назови|какой|как)\b(.*))?$")
 RX_SEARCH = re.compile(r"^(?:открой\s+" + _BR + r"\s*,?\s*(?:и\s+)?)?(?:найди|поищи|загугли)\s+(?:в\s+(?:google|гугле?)\s+)?(.+?)"
                        r"(?:\s+в\s+(?:google|гугле?|" + _BR + r"))?$")
 
@@ -261,7 +261,76 @@ def pane(low: str) -> str | None:
 
 
 # ---------- обои ----------
-RX_WALL = re.compile(r"(?:поменяй|смени|измени|обнови)\s+(?:мне\s+)?обо(?:и|ев)\b|(?:поставь|установи)\s+(?:другие|новые|случайные)\s+обои")
+RX_WALL = re.compile(r"(?:поменяй|смени|измен\w*|обнови)\s+(?:мне\s+)?обо(?:и|ев)\b|(?:поставь|установи)\s+(?:другие|новые|случайные)\s+обои")
+
+
+_ORD = ("перв", "втор", "трет", "четв", "пят", "шест", "седьм", "восьм", "девят")
+RX_SPACE = re.compile(r"^(?:перейди|переключись|переключи|иди|зайди|открой)\s+(?:мне\s+)?(?:на|в|во)\s+"
+                      r"(перв|втор|трет|четв[её]рт|пят|шест|седьм|восьм|девят|\d)\w*\s+(?:рабоч\w+\s+стол\w*|пространств\w*|десктоп\w*)$")
+
+
+def _spaces() -> tuple[list[int], int]:
+    """Живой список рабочих столов (главный экран) и текущий — через SkyLight, только чтение."""
+    import ctypes
+    import objc
+    cg = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+    cg._CGSDefaultConnection.restype = ctypes.c_int
+    cg.CGSCopyManagedDisplaySpaces.restype = ctypes.c_void_p
+    cid = cg._CGSDefaultConnection()
+    arr = objc.objc_object(c_void_p=cg.CGSCopyManagedDisplaySpaces(cid))
+    d = arr[0]
+    return [int(x["ManagedSpaceID"]) for x in d["Spaces"]], int(d["Current Space"]["ManagedSpaceID"])
+
+
+def desktop_space(low: str) -> str | None:
+    """22.12 ночь: «Перейди в третий рабочий стол» шло к пилоту (вопрос об опасности + 21 с). Теперь Ctrl+← / Ctrl+→."""
+    m = RX_SPACE.search(low)
+    if not m:
+        return None
+    w = m.group(1)
+    n = int(w) if w.isdigit() else next(i + 1 for i, o in enumerate(_ORD) if w.startswith(o[:4]) or w.startswith(o))
+    if DRY:
+        return f"Перешёл на рабочий стол {n} (тест)."
+    try:
+        sp, cur = _spaces()
+    except Exception:  # noqa: BLE001
+        return None
+    if not 1 <= n <= len(sp):
+        return f"Рабочих столов всего {len(sp)} — стола {n} нет."
+    delta = (n - 1) - (sp.index(cur) if cur in sp else 0)
+    if delta == 0:
+        return f"Вы уже на рабочем столе {n}."
+    status(f"шаг 1/1: рабочий стол {n}")
+    for _ in range(abs(delta)):
+        _osa(f'tell application "System Events" to key code {124 if delta > 0 else 123} using control down')
+        time.sleep(0.45)
+    ok = False
+    for _ in range(12):                 # анимация перехода — до ~2,5 с
+        try:
+            ok = _spaces()[1] == sp[n - 1]
+        except Exception:  # noqa: BLE001
+            ok = False
+        if ok:
+            break
+        time.sleep(0.2)
+    _log("mac_fast", kind_="space", ok=ok)
+    return f"Перешёл на рабочий стол {n}." if ok else f"Не смог перейти на рабочий стол {n} — проверьте сочетание Ctrl+стрелка в настройках клавиатуры."
+
+
+RX_FCLOSE = re.compile(r"^закрой\s+(?:мне\s+)?(?:все\s+|всё\s+)?(?:окна|файлы|папки|вкладки)\s+(?:в\s+)?"
+                       r"(?:finder\w*|финдер\w*|файндер\w*|фанд\w*|файнд\w*)(?:\s*,?\s*закрой\s+их\s+все)?$")
+
+
+def finder_close(low: str) -> str | None:
+    """22.12 ночь: «Закрой все файлы фанд(ер)» → облако ответило «Закрываю Finder». Теперь — закрыть окна Finder и проверить."""
+    if not RX_FCLOSE.search(low):
+        return None
+    if DRY:
+        return "Закрыл все окна Finder (тест)."
+    _osa('tell application "Finder" to close every window')
+    n = _osa('tell application "Finder" to count windows')
+    _log("mac_fast", kind_="finder_close", ok=n == "0")
+    return "Закрыл все окна Finder." if n == "0" else f"Закрыл не все окна Finder — осталось {n}."
 
 
 def wallpaper(low: str) -> str | None:
@@ -513,7 +582,7 @@ _CAN = re.compile(r"^(?:можешь|можете|сможешь|не\s+мог\s
 _INF = {"показать": "покажи", "открыть": "открой", "поставить": "поставь", "сделать": "сделай", "создать": "создай",
         "включить": "включи", "выключить": "выключи", "найти": "найди", "посчитать": "посчитай", "зайти": "зайди",
         "запустить": "запусти", "поменять": "поменяй", "записать": "запиши", "перейти": "перейди"}
-_SLANG = re.compile(r"^(?:вруби\w*|врубы|врубай|запили)\s+", re.I)
+_SLANG = re.compile(r"^(?:вруби\w*|врубы|врубай|запили|открою)\s+", re.I)   # 22.12 ночь: «Открою карту» (слух) — 25 с ерунды
 
 
 def normalize(s: str) -> str:
@@ -557,6 +626,18 @@ def notes_new(low: str, t: str) -> str | None:
 
 
 def handle(t: str, low: str) -> str | None:
+    """Быстрый слой + журнал действий (22.12 ночь: на любом пути — голос, чат, агент — мозг знает, что сделано)."""
+    r = _handle(t, low)
+    if r and not DRY:
+        try:
+            import pilot_log
+            pilot_log.add("fast", t, r)
+        except Exception:  # noqa: BLE001
+            pass
+    return r
+
+
+def _handle(t: str, low: str) -> str | None:
     t = normalize(t)
     low = t.lower()
     try:
@@ -564,7 +645,7 @@ def handle(t: str, low: str) -> str | None:
         strong = re.search(r"\b(?:потом|затем|после\s+этого)\b|;|\bи\s+(?:запиши|сохрани|создай)\b", low)
         if strong and (r := chain(t, low)):
             return r
-        for fn in (wallpaper, pane, site, search, calc):
+        for fn in (wallpaper, desktop_space, finder_close, pane, site, search, calc):
             r = fn(low)
             if r:
                 return r

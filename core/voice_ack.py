@@ -241,14 +241,14 @@ def load(cfg: dict | None = None) -> int:
     cfg = cfg if cfg is not None else A.CFG
     n = 0
     for t in ready(cfg):
-        if t in _loaded:
+        key = VC._key(t, VC._tag(cfg)).name                 # в память, без записи на диск: источник — voice/ack/
+        if t in _loaded and key in VC._mem:                 # Codex #35: проверяем сам ключ голоса, не только текст
             n += 1
             continue
         p = _file(t)
         if not p.exists():
             continue
         a = np.frombuffer(p.read_bytes(), np.int16).astype(np.float32) / 32768
-        key = VC._key(t, VC._tag(cfg)).name                 # в память, без записи на диск: источник — voice/ack/
         with VC._lock:
             VC._mem[key] = a
         _loaded.add(t)
@@ -262,11 +262,12 @@ def make(cfg: dict | None = None, dry: bool = False) -> dict:
     import voice_cache as VC
     cfg = cfg if cfg is not None else A.CFG
     tag = _tag(cfg)
-    m = manifest()
+    m = json.loads(json.dumps(manifest())) if dry else manifest()   # Codex #31: оценка — на копии, без записей
     if m.get("tag") != tag:
         m.clear()
         m.update(tag=tag, items={})
-    DIR.mkdir(parents=True, exist_ok=True)
+    if not dry:
+        DIR.mkdir(parents=True, exist_ok=True)
     made, chars, free, failed = 0, 0, 0, []
     for lang, phrases in SETS.items():
         for t, kind in phrases:
@@ -275,6 +276,8 @@ def make(cfg: dict | None = None, dry: bool = False) -> dict:
             a = VC.get(t, cfg)                              # уже озвучена раньше (кэш откликов) — берём даром
             if a is not None:
                 free += 1
+                if dry:
+                    continue
             elif dry:
                 chars += len(t)
                 continue
@@ -311,7 +314,10 @@ def pick(text: str, lang: str | None, budget: float = 9.0, cfg: dict | None = No
             return ""
         full = [t for t, k in pool if k == kind and have[t] <= budget]
         short = [t for t, k in pool if k == "any" and have[t] <= budget]
-        cand = full or short or sorted((t for t, _ in pool), key=lambda t: have[t])[:3]
+        # Codex #32: ничего не влезает — молчим (раньше брали самые короткие и задерживали ответ); запас 0,4 с на оценку
+        cand = full or short or [t for t in sorted((t for t, _ in pool), key=lambda t: have[t])[:3] if have[t] <= budget + 0.4]
+        if not cand:
+            return ""
         fresh = [t for t in cand if t not in _recent] or [t for t in cand if not _recent or t != _recent[-1]] or cand
         t = random.choice(fresh)
         _recent.append(t)
@@ -358,6 +364,8 @@ def go(text: str, lang: str | None, t_end: float, silent, cfg: dict | None = Non
     if say is None:
         import voice_out
         say = voice_out.say_now
+    if not silent():                     # Codex #32: ответ мог начаться, пока выбирали фразу
+        return ""
     if not say(phrase, cfg):
         return ""
     dur = ready(cfg).get(phrase, 1.0)

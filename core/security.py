@@ -106,9 +106,11 @@ def new_turn(text: str = "") -> None:
     """Новая реплика хозяина. Голое «да/ок» метку не снимает (это ответ на вопрос, а не новая задача)."""
     if text and BARE_OK.match(text):
         return
-    _TAINT["turns"] = _TAINT.get("turns", 0) + 1
-    if _TAINT["turns"] >= 3:   # 21.12 audit #261: чужой текст ещё в контексте чата — метка живёт 3 реплики
-        clear_taint()
+    with _lock:   # Codex2 #25: счёт реплик и сброс — одним шагом
+        _TAINT["turns"] = _TAINT.get("turns", 0) + 1
+        if _TAINT["turns"] >= 3:   # 21.12 audit #261: чужой текст ещё в контексте чата — метка живёт 3 реплики
+            _TAINT["sources"] = []
+            _TAINT["turns"] = 0
 
 
 def gate(tool: str, args=None) -> bool:
@@ -226,6 +228,11 @@ def safe_url(url: str, resolve: bool = True) -> tuple[bool, str]:
     return True, ""
 
 
+def _origin(u: str) -> tuple:
+    p = urlparse(u)
+    return (p.scheme.lower(), (p.hostname or "").lower(), p.port or (443 if p.scheme == "https" else 80))
+
+
 def safe_get(url: str, max_redirects: int = 5, **kw):
     """httpx.get с проверкой каждого редиректа. Бросает ValueError, если адрес опасный."""
     import httpx
@@ -238,7 +245,10 @@ def safe_get(url: str, max_redirects: int = 5, **kw):
             raise ValueError(f"Не открываю эту ссылку: {why}")
         r = httpx.get(url, follow_redirects=False, **kw)
         if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
-            url = urljoin(url, r.headers["location"])
+            nxt = urljoin(url, r.headers["location"])
+            if _origin(nxt) != _origin(url):     # Codex2 #33: на чужой сайт — без ключей, куки и параметров
+                kw = {k: v for k, v in kw.items() if k not in ("headers", "cookies", "auth", "params")}
+            url = nxt
             continue
         taint_mark("web", url[:120])
         return r

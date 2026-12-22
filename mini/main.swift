@@ -615,6 +615,20 @@ final class NotchCtl: NSObject, WKScriptMessageHandler {
             let rev = ["notch.html", "altron-motion.js", "altron-tokens.css"].map { f -> String in   // правка файлов — перезагрузить чёлку
                 String(Int(((try? FileManager.default.attributesOfItem(atPath: ROOT + "/ui/" + f))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)) }.joined(separator: ".")
             if rev != uiRev { if !uiRev.isEmpty { web.reload() }; uiRev = rev }
+            // 22.12 проверка без доступа к экрану (ssh, тесты): файл notch_snap → снимок своего окна чёлки + его рамка
+            if FileManager.default.fileExists(atPath: HUD + "/notch_snap") {
+                try? FileManager.default.removeItem(atPath: HUD + "/notch_snap")
+                let f = win.frame, sf = NSScreen.screens.first?.frame ?? .zero
+                try? "win \(f.minX) \(f.minY) \(f.width) \(f.height) screen \(sf.width) \(sf.height) notch \(geo.map { "\($0.cx) \($0.nw) \($0.nh)" } ?? "-") visible \(win.isVisible)"
+                    .write(toFile: HUD + "/notch_snap.txt", atomically: true, encoding: .utf8)
+                let js = "(()=>{const c=[...document.querySelectorAll('canvas')],o=document.createElement('canvas'),d=devicePixelRatio||1;" +
+                    "o.width=innerWidth*d;o.height=innerHeight*d;const x=o.getContext('2d');for(const e of c){const r=e.getBoundingClientRect();" +
+                    "if(r.width>0)x.drawImage(e,r.left*d,r.top*d,r.width*d,r.height*d)}return o.toDataURL('image/png').split(',')[1]})()"
+                web.evaluateJavaScript(js) { r, e in   // холсты чёлки (снимок WKWebView их не видит)
+                    if let b = r as? String, let png = Data(base64Encoded: b) { try? png.write(to: URL(fileURLWithPath: HUD + "/notch_snap.png")) }
+                    else { try? "js: \(String(describing: e))".write(toFile: HUD + "/notch_snap.err", atomically: true, encoding: .utf8) }
+                }
+            }
         }
         if let m = mtime("view.json"), m != viewMt, let d = try? Data(contentsOf: URL(fileURLWithPath: HUD + "/view.json")),
            let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { viewMt = m; view = j }

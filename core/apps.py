@@ -92,12 +92,18 @@ def _held(p: str, drop: bool = False) -> bool:
 
 def _music(low: str) -> str | None:
     p = player()
-    if re.search(r"(включи|поставь|запусти|играй)\s+(музык|песн|плейлист|трек)", low) or low in ("играй", "продолжи музыку"):
+    if re.search(r"(включи|поставь|запусти|играй)\s+(?:(?!следующ|предыдущ|прошл|друг)\w+\s+){0,2}(музык|песн|плейлист|трек)", low) or low in ("играй", "продолжи музыку"):
         osa(f'tell application "{p}" to play')
         for i in range(4):               # nb96: «Включаю» — только если плеер правда заиграл
             if osa(f'tell application "{p}" to return player state as text') == "playing":
                 return "Включаю музыку."
             __import__("time").sleep(0.25) if i < 3 else None
+        # 22.12 (хозяин: «музыку через YouTube — да»): плеер не заиграл → включаем на YouTube
+        if A.CFG.get("music_youtube", True):
+            q = re.sub(r"\b(альтрон|включи|поставь|запусти|играй|мне|пожалуйста|музык\w*|песн\w*|плейлист\w*|трек\w*)\b", " ", low)
+            q = " ".join(q.split()) or "music mix"
+            if chrome("https://www.youtube.com/results?search_query=" + quote(q + " music")):
+                return f"В «Музыке» плеер не заиграл — открываю на YouTube: {q}."
         return f"Не получилось включить музыку в {'Spotify' if p == 'Spotify' else '«Музыке»'}: плеер не заиграл."
     if re.fullmatch(r"(пауза|поставь на паузу|останови музыку|выключи музыку|стоп музыка)", low):
         _held(p, drop=True)              # nb12: иначе после разговора resume() снова включит

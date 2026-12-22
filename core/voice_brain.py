@@ -407,6 +407,7 @@ def stream(msgs: list[dict], max_tokens: int = 450, temperature: float = 0.5):
     import netwatch
     probe_at = float(A.CFG.get("voice_tls_probe_secs", 2.0))   # 21.12 opt: первого слова нет 2 с — проба TLS
     got = waiting = main_done = tried = False
+    seen = ""                          # 22.12 (codex-review-2 #3): текст до первого настоящего слова
     fb = None          # None — запасной не запускали; True — работает; False — не ответил
     try:
         while True:
@@ -420,7 +421,9 @@ def stream(msgs: list[dict], max_tokens: int = 450, temperature: float = 0.5):
                     A.log("voice_net_switch", secs=round(now - t0, 2), tls=netwatch.tls_bad())
                     import offline_gate
                     if offline_gate.allowed():
-                        yield from _offline_tagged(msgs, max_tokens, temperature)
+                        # 22.12 (codex-review-2 #4): раньше прямой генератор — без «секунду, без интернета…» до 45 с тишины
+                        yield from _first_word_guard(_offline_tagged(msgs, max_tokens, temperature),
+                                                     max(0.0, t0 + cap - time.time()), OFFLINE_WAIT, waiting)
                     else:
                         yield OFFLINE_SORRY
                     return
@@ -452,7 +455,11 @@ def stream(msgs: list[dict], max_tokens: int = 450, temperature: float = 0.5):
                 continue
             if kind == "d":
                 if d:
-                    got = True
+                    # 22.12 (codex-review-2 #3): пробел, «<think>» или обрывок без буквы — ещё не слово. Раньше любой кусок
+                    # снимал сторож первого слова (6,5 с «связь медленная», 12 с обрыв), и дальше ждали до 60 с.
+                    if not got:
+                        seen += d
+                        got = bool(re.search(r"\w", re.sub(r"<think>.*?(?:</think>|$)", "", seen, flags=re.S | re.I)))
                     yield d
             elif kind == "fb":
                 if got:
@@ -737,6 +744,53 @@ def _stream(msgs: list[dict], max_tokens: int = 450, temperature: float = 0.5, c
     yield ans if ans in (SORRY, OFFLINE_SORRY) else no_draft(strip_reasoning(ans), msgs[-1]["content"])
 
 
+def _first_word_guard(gen, cap_left: float, wait_phrase: str, waited: bool = False, gap: float = 60.0):
+    """22.12 (codex-review-2 #4): генератор (офлайн-мозг) — в своём потоке; нет слова cap_left с — фраза ожидания
+    (один раз за ход). Общий срок не режем: офлайн-модель грузится из свопа, её потолок — voice_offline_secs.
+    Между кусками ждём не дольше gap с."""
+    import queue
+    import threading
+    q: queue.Queue = queue.Queue()
+    stop = threading.Event()
+
+    def run() -> None:
+        try:
+            for d in gen:
+                q.put(("d", d))
+                if stop.is_set():
+                    break
+        except BaseException as e:  # noqa: BLE001
+            q.put(("e", e))
+        finally:
+            try:
+                gen.close()
+            except Exception:  # noqa: BLE001
+                pass
+            q.put(("end", None))
+
+    threading.Thread(target=run, daemon=True).start()
+    t_wait, got = time.time() + cap_left, False
+    try:
+        while True:
+            tmo = gap if got or waited else max(0.05, min(0.2, t_wait - time.time()))
+            try:
+                kind, d = q.get(timeout=tmo)
+            except queue.Empty:
+                if got or waited and time.time() > t_wait + gap:
+                    return
+                if not waited and time.time() >= t_wait:
+                    waited = True
+                    yield wait_phrase
+                continue
+            if kind != "d":
+                return
+            if d:
+                got = got or bool(re.search(r"\w", d))
+                yield d
+    finally:
+        stop.set()
+
+
 def _offline_tagged(msgs: list[dict], max_tokens: int, temperature: float):
     """Офлайн-мозг (qwen на этом Маке) потоком + честная пометка в конце (21.12 opt, hub: отказ сети)."""
     import altron as A
@@ -904,6 +958,11 @@ def record_reply(text: str) -> None:
 
     import altron as A
     mark = NO_TRAIN.get(LAST.get("provider", ""))
+    try:   # 22.12 журнал уроков: свой мозг — кандидат в урок, облако — только маршрут (core/learn_journal.py)
+        import learn_journal
+        learn_journal.reply(A._LAST_USER.get("text", ""), text, LAST.get("provider", ""), LAST.get("model", ""))
+    except Exception:  # noqa: BLE001
+        pass
     if not mark:
         A.record(A.CFG["name"], text)
         return
@@ -1236,10 +1295,13 @@ def _own_first(msgs: list[dict], max_tokens: int, temperature: float):
         r.raise_for_status()
         it = r.iter_lines()
         first = ""
-        for line in it:
+        t_end = time.time() + lim * 1.5   # 22.12 (codex-review-2 #4): read=lim — на одно чтение; строки без текста
+        for line in it:                   # (служебные) продлевали ожидание. Общий потолок до первого слова — 1,5×lim
             d = (json.loads(line).get("message") or {}).get("content", "") if line.strip() else ""
             if d:
                 first = d
+                break
+            if time.time() > t_end:
                 break
     except Exception as e:  # noqa: BLE001
         A.log("own_brain_skip", model=model, error=str(e)[:160])

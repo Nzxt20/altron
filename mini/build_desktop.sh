@@ -57,7 +57,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PLIST
-VER="$(cat "$(cd "$(dirname "$0")/.." && pwd)"/VERSION 2>/dev/null || echo 1.0)"; /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VER" -c "Add :CFBundleVersion string $VER" "$APP/Contents/Info.plist" 2>/dev/null || true
+VER="$(cat ../VERSION 2>/dev/null || echo 1.0)"; /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VER" -c "Add :CFBundleVersion string $VER" "$APP/Contents/Info.plist" 2>/dev/null || true
 codesign --force -s - "$APP" >/dev/null 2>&1 || true
 touch "$APP"
 du -sh "$APP"

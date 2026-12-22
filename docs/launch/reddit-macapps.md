@@ -8,6 +8,8 @@ What it does today:
 - System Settings, apps and windows by voice — 28 of 30 tasks in our own test, ~4 s each
 - Asks “yes or no?” before risky steps; deleting files needs Touch ID
 - Mini chat in the menu bar, if you'd rather type
+- No notch? On a Mac mini, iMac or external display it draws a virtual one
+- Updates itself (asks first)
 - Notes, reminders, mail, calendar, web search
 - Russian, Uzbek, English
 

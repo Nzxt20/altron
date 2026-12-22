@@ -154,6 +154,11 @@ def record(who: str, text: str) -> None:
         _LAST_USER["at"] = f"dialogs/{dt.date.today()}.md#{dt.datetime.now():%H:%M:%S}"
         if _quiet:
             return
+        try:   # 22.12 учусь на каждом запросе: реакция хозяина на прошлый ответ своего мозга (core/learn_journal.py)
+            import learn_journal
+            learn_journal.user(text)
+        except Exception:  # noqa: BLE001
+            pass
         try:   # 03.12: учёт неотрефлексированного — рефлексия каждые N реплик, а не только ночью
             rs = ROOT / "cache" / "reflect_state.json"
             st = json.loads(rs.read_text(encoding="utf-8")) if rs.exists() else {"n": 0}
@@ -1848,10 +1853,22 @@ def chat(text: str, history: list[dict] | None = None) -> str:
 
 def _to_agent(t: str, fallback=None):
     """Действие без готового навыка → агент с инструментами (делает, проверяет, честно отчитывается)."""
+    try:   # 22.12 ночь: «открой GitHub через Safari» — смысл отдал агенту (12 с), а быстрый слой делает за 1–2 с с проверкой
+        import mac_fast
+        if (r := mac_fast.handle(t, t.lower())):
+            return r
+    except Exception as e:  # noqa: BLE001
+        log("mac_fast_error", error=str(e)[:200])
     try:
         import task_agent
         log("route_agent", phrase=t, why="meaning")
-        return task_agent.run(t)
+        r = task_agent.run(t)
+        try:   # журнал действий: на «ты открыл, да?» мозг знает, что агент сделал
+            import pilot_log
+            pilot_log.add("task", t, str(r or "")[:200], via="agent")
+        except Exception:  # noqa: BLE001
+            pass
+        return r
     except Exception as e:  # noqa: BLE001
         log("task_agent_error", error=str(e)[:300])
         return f"⚠️ Агент сломался: {str(e)[:150]}. Ничего не выполнено — скажите ещё раз, проверю."
@@ -2218,6 +2235,14 @@ def raw_to_human(r: str) -> str:
 
 
 def handle(text: str, fallback=None) -> str | None:
+    if not STATE.get("_hdepth"):
+        try:   # 22.12 «не учись на моих запросах» / «забудь последний урок» (core/learn_journal.py)
+            import learn_journal
+            _lj = learn_journal.command(text)
+            if _lj:
+                return _lj
+        except Exception:  # noqa: BLE001
+            pass
     if not STATE.get("_routing") and not STATE.get("_agent"):
         try:   # 02.12 jarvis-core: агент работает → «ещё…/добавь…» уходит в его следующий шаг, «стоп задачу» — остановка
             import agent_kit

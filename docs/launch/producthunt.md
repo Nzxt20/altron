@@ -15,7 +15,8 @@ Hi PH! I built Altron because I wanted to talk to my Mac the way I talk to a per
 What's in 3.0:
 • Mac by voice — in our test of 30 real tasks it did 28, ~4 s each (up from 22 and 14.7 s)
 • “Yes or no?” before risky steps, Touch ID before anything is deleted
-• A notch pill and a menu‑bar mini chat
+• A notch pill and a menu‑bar mini chat — on every Mac, with a virtual notch on Mac mini / iMac
+• Updates itself after one “yes”
 • Speech recognition on the Mac; brain local (Ollama) or your own key
 • Russian, Uzbek, English
 

@@ -326,6 +326,17 @@ def switch_to(name: str) -> str:
                 subprocess.run(["osascript", "-e", f'tell application id "{bid}" to activate'], capture_output=True, timeout=10)
     except Exception:  # noqa: BLE001
         pass
+    if not DRY:   # 22.12 ночь (стенд d19): в сервере список программ устаревает — проверяем, что окно правда впереди
+        try:
+            bid = str(a.bundleIdentifier() or "")
+            fr = lambda: osa('tell application "System Events" to get bundle identifier of first process whose frontmost is true')  # noqa: E731
+            if bid and fr() != bid:
+                subprocess.run(["open", "-b", bid], capture_output=True, timeout=10)
+                time.sleep(0.4)
+                if fr() != bid:
+                    return f"Не смог вывести {a.localizedName()} вперёд."
+        except Exception:  # noqa: BLE001
+            pass
     return f"Переключаюсь на {a.localizedName()}."
 
 
@@ -456,6 +467,11 @@ def handle(t: str, low: str, state: dict) -> str | None:  # noqa: C901 — пр�
         return volume(-10)
     if re.search(r"ovoz\w*\s+(baland|oshir|ko'?tar)", low):
         return volume(+10)
+    m = re.search(r"\b(тише|потише|громче|погромче|убав\w*|прибав\w*|уменьш\w*|увелич\w*)\b.{0,30}?\bна\s+(\d{1,3}|"
+                  r"пять|десять|пятнадцать|двадцать|тридцать|сорок|пятьдесят)\s*(?:%|процент\w*)", low)
+    if m and re.search(r"звук|громк|тише|громче", low):   # 22.12 ночь (стенд m03): «тише на тридцать процентов» — на 30, а не на 10
+        n = {"пять": 5, "десять": 10, "пятнадцать": 15, "двадцать": 20, "тридцать": 30, "сорок": 40, "пятьдесят": 50}.get(m.group(2)) or int(m.group(2))
+        return volume(-n if re.match(r"тиш|потиш|убав|уменьш", m.group(1)) else n)
     if re.search(r"\b(громче|погромче)\b", low):
         return volume(+10)
     if re.search(r"\b(тише|потише)\b", low) and "музык" not in low:
@@ -764,6 +780,8 @@ def _files_quick(t: str, low: str, state: dict) -> str | None:  # noqa: C901 —
                 return tr[r]
             if r.startswith("Играет: "):
                 return "Hozir: " + r[8:]
+            if r.startswith("В «Музыке» плеер не заиграл"):   # 22.12: запас — YouTube
+                return "Pleer o'ynamadi — YouTube'da ochyapman."
             if r.startswith("Не получилось"):
                 return "Musiqani yoqib bo'lmadi: pleer o'ynamadi." if ru == "включи музыку" else "Bo'lmadi: pleer javob bermadi."
             return r or None

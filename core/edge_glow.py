@@ -182,7 +182,18 @@ class Ctl(NSObject):
         AppKit.NSApp().terminate_(None)
 
 
+_LOCK = None
+
+
 def main() -> int:
+    global _LOCK
+    import fcntl                       # 22.12: один процесс рамки — гонка on() плодила 7 дублей
+    PID.parent.mkdir(exist_ok=True)
+    _LOCK = open(PID.with_suffix(".lock"), "w")
+    try:
+        fcntl.flock(_LOCK, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0
     PID.write_text(str(os.getpid()))
     app = AppKit.NSApplication.sharedApplication()
     app.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)   # без значка в Dock

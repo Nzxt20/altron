@@ -9,7 +9,9 @@
 """
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -32,6 +34,9 @@ KEEP = {"config", "keys", "memory", "cache", "logs", "inbox", "reports", "tasks"
         ".git", "Altron.app", ".altron.env", "videos", "shorts"}   # личное и окружение — не трогаем никогда
 _LOCK = threading.Lock()
 _RUN = {"installing": False}
+ALLOW_LOCAL_ORIGIN = False   # только для тестов: origin — локальная папка
+LOCK_F = ROOT / "cache" / "update.lock"   # ревью Codex #14: одна установка на все процессы (голос + сервер)
+OWNED = ("checked", "etag", "latest", "notified")   # поля, которые пишет check(); остальное не трогает
 
 
 # ---------- версии и состояние ----------
@@ -61,7 +66,7 @@ def _load() -> dict:
 
 def _save(st: dict) -> None:
     STATE_F.parent.mkdir(parents=True, exist_ok=True)
-    tmp = STATE_F.with_suffix(".tmp")
+    tmp = STATE_F.with_name(f".{STATE_F.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(STATE_F)
 
@@ -192,7 +197,7 @@ def check(force: bool = False, fetch=None, notify=None) -> dict:
         try:
             code, data, et = (fetch or _fetch_any)(st.get("etag"))
         except Exception:  # noqa: BLE001 — нет сети / лимит / GitHub недоступен
-            st["checked"] = time.time(); _save(st)
+            cur = _load(); cur["checked"] = time.time(); _save(cur)
             return status()
         tag = (data or {}).get("tag_name") or ""
         if code == 200 and data and data.get("draft") is False and data.get("prerelease") is False and TAG_RE.match(tag):
@@ -206,7 +211,8 @@ def check(force: bool = False, fetch=None, notify=None) -> dict:
             fl = first_lines(a.get("notes", ""))
             (notify or _notify)(msg + (f" — что нового: {fl}" if fl else ""))
             st["notified"] = a["version"]
-        _save(st)
+        cur = _load()   # ревью Codex #16: пока ждали сеть, вопрос могли снять — пишем только свои поля
+        cur.update({k: st[k] for k in OWNED if k in st}); _save(cur)
     return status()
 
 
@@ -223,7 +229,7 @@ def ensure_mini() -> str:
         have = plistlib.loads((MINI_APP / "Contents" / "Info.plist").read_bytes()).get("CFBundleShortVersionString", "")
     except Exception:  # noqa: BLE001
         have = ""
-    if have and _vt(have) >= _vt(current()):
+    if have and _vt(have) >= _vt(current()) and os.access(MINI_APP / "Contents" / "MacOS" / "AltronMini", os.X_OK):
         return "ok"
     if not shutil.which("swiftc"):
         _notify("Для чёлки и пилюли Альтрона нужны Command Line Tools: в Терминале xcode-select --install")
@@ -313,14 +319,62 @@ def start_install(expected: str | None = None) -> str:
     if not a:
         return f"Обновлений нет — у меня последняя версия, {short(current())}."
     if expected and _vt(expected) != _vt(a["version"]):
+        st = _load(); st["awaiting"] = {"t": time.time(), "version": a["version"], "tag": a["tag"]}; _save(st)   # Codex #37
         return f"Пока ты отвечал, вышла другая версия — {short(a['version'])}. Установить её?"
     if dev_copy():
         return "Это исходная копия Альтрона — её обновляют вручную, сам себя не ставлю."
-    if _RUN["installing"]:
+    if _RUN["installing"] or _locked_elsewhere():
         return "Уже ставлю обновление."
     _RUN["installing"] = True
     threading.Thread(target=install, args=(a,), daemon=True, name="altron-update").start()
     return f"Ставлю Альтрон {short(a['version'])}. Проверю себя и перезапущусь — пара минут."
+
+
+def _locked_elsewhere() -> bool:
+    try:
+        LOCK_F.parent.mkdir(parents=True, exist_ok=True)
+        with open(LOCK_F, "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(f, fcntl.LOCK_UN)
+        return False
+    except OSError:
+        return True
+
+
+def _restart_later(py: str, mini: bool) -> None:
+    """Codex #2: без шелла и без pkill -f по шаблону. Отдельный процесс через 3 с гасит ровно наши процессы
+    (команда совпадает с «<venv python> -u core/listen.py|server.py» целиком) — служба поднимет их заново."""
+    code = r'''
+import os, signal, subprocess, sys, time
+py, mini, app = sys.argv[1], sys.argv[2] == "1", sys.argv[3]
+time.sleep(3)
+root = sys.argv[4]
+want = {py + " -u " + d + n for d in ("core/", root + "/core/") for n in ("listen.py", "server.py")}
+exe = app + "/Contents/MacOS/AltronMini"
+for line in subprocess.run(["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout.splitlines():
+    pid, _, cmd = line.strip().partition(" ")
+    cmd = cmd.strip()
+    if pid.isdigit() and int(pid) != os.getpid() and (cmd in want or (mini and (cmd == exe or cmd.startswith(exe + " ")))):
+        try: os.kill(int(pid), signal.SIGTERM)
+        except OSError: pass
+if mini:
+    time.sleep(1); subprocess.run(["/usr/bin/open", "-g", "-a", app])
+'''
+    subprocess.Popen([py, "-c", code, py, "1" if mini else "0", str(MINI_APP), str(ROOT)], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _safe_tree(src: Path) -> None:
+    """Codex #15: в архиве нет ссылок, а в живой папке нет ссылок на пути, куда будем писать."""
+    for p in src.rglob("*"):
+        if p.is_symlink():
+            raise RuntimeError(f"в архиве ссылка: {p.relative_to(src)}")
+        dst = ROOT / p.relative_to(src)
+        cur = dst
+        while cur != ROOT:
+            if cur.is_symlink():
+                raise RuntimeError(f"в папке Альтрона ссылка на пути обновления: {cur.relative_to(ROOT)}")
+            cur = cur.parent
 
 
 def _run(cmd: list, timeout: int = 900) -> subprocess.CompletedProcess:
@@ -331,20 +385,46 @@ def _code_items(base: Path) -> list[Path]:
     return [p for p in base.iterdir() if p.name not in KEEP]
 
 
+class _Refused(RuntimeError):
+    """Отказ до любых изменений: откатывать нечего."""
+
+
 def install(a: dict, restart: bool = True) -> bool:
+    LOCK_F.parent.mkdir(parents=True, exist_ok=True)
+    lk = open(LOCK_F, "a")
+    try:
+        fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lk.close(); _RUN["installing"] = False
+        return False
+    try:
+        return _install(a, restart)
+    finally:
+        fcntl.flock(lk, fcntl.LOCK_UN); lk.close()
+
+
+def _install(a: dict, restart: bool) -> bool:
     py = str(ROOT / "venv" / "bin" / "python")
     old = current(); git = (ROOT / ".git").exists()
-    prev = None; backup = WORK / f"backup-{old}"; added: list[Path] = []
+    prev = None; merged = False; copied = False; backup = WORK / f"backup-{old}"; added: list[Path] = []
     try:
         if dev_copy():
-            raise RuntimeError("исходная копия разработчика")
+            raise _Refused("исходная копия разработчика")
         if git:
-            prev = _run(["git", "rev-parse", "HEAD"]).stdout.strip()
-            if _run(["git", "status", "--porcelain", "--untracked-files=no"]).stdout.strip():
-                raise RuntimeError("в папке есть свои правки кода — обновите вручную: git pull")
+            # Codex #1: сначала проверки, и только потом точка отката; с правками — ничего не трогаем
+            stt = _run(["git", "status", "--porcelain", "--untracked-files=no"])
+            if stt.returncode:
+                raise _Refused("git status не сработал: " + (stt.stderr or "")[-120:])
+            if stt.stdout.strip():
+                raise _Refused("в папке есть свои правки кода — обновите вручную: git pull")
             origin = _run(["git", "remote", "get-url", "origin"]).stdout.strip()
-            if not re.fullmatch(rf"(https://github\.com/|git@github\.com:){REPO}(\.git)?/?", origin) and not origin.startswith("/"):
-                raise RuntimeError("origin не github.com/" + REPO)
+            local_ok = ALLOW_LOCAL_ORIGIN and origin.startswith("/")
+            if not re.fullmatch(rf"(https://github\.com/|git@github\.com:){REPO}(\.git)?/?", origin) and not local_ok:
+                raise _Refused("origin не github.com/" + REPO)
+            hd = _run(["git", "rev-parse", "HEAD"])
+            if hd.returncode or not hd.stdout.strip():
+                raise _Refused("git rev-parse не сработал")
+            prev = hd.stdout.strip()
             tag = a["tag"]
             r = _run(["git", "fetch", "-q", "origin", f"refs/tags/{tag}:refs/tags/{tag}"], 180)
             if r.returncode:
@@ -355,6 +435,7 @@ def install(a: dict, restart: bool = True) -> bool:
             r = _run(["git", "merge", "--ff-only", "-q", tag], 180)
             if r.returncode:
                 raise RuntimeError("git merge: " + (r.stderr or r.stdout)[-200:])
+            merged = True
         else:
             shutil.rmtree(WORK, ignore_errors=True); WORK.mkdir(parents=True)
             tgz = WORK / "new.tgz"
@@ -368,11 +449,13 @@ def install(a: dict, restart: bool = True) -> bool:
             got = (src / "VERSION").read_text(encoding="utf-8").strip() if (src / "VERSION").exists() else ""
             if _vt(got) != _vt(a["version"]):
                 raise RuntimeError(f"в архиве версия {got or '?'}, а не {a['version']}")
+            _safe_tree(src)
             for p in _code_items(ROOT):   # копия кода для отката
                 if p.is_dir():
                     shutil.copytree(p, backup / p.name, symlinks=True)
                 else:
                     backup.mkdir(parents=True, exist_ok=True); shutil.copy2(p, backup / p.name)
+            copied = True
             for p in _code_items(src):
                 dst = ROOT / p.name
                 if not dst.exists():
@@ -387,44 +470,48 @@ def install(a: dict, restart: bool = True) -> bool:
         r = _run([py, "core/selftest.py", "--fast"], 900)
         if r.returncode:
             raise RuntimeError("самопроверка не прошла: " + (r.stdout or r.stderr)[-200:])
-        # 22.12: пересобрать пилюлю и чёлку (Altron Bar / Altron Mini) — не обязательно, ошибка не откатывает обновление
-        try:
-            _run(["/bin/sh", "tools/build_apps.sh"], 600)
-            if restart:
-                mini = Path.home() / "Applications" / "Altron Mini.app"   # новая сборка чёлки — перезапустить
-                if mini.exists():
-                    subprocess.Popen(["/bin/sh", "-c", "pkill -f 'Altron Mini.app/Contents/MacOS'; sleep 1; open -g \"$0\"", str(mini)],
-                                     start_new_session=True)
-        except Exception:  # noqa: BLE001
-            pass
         mini = ""
         if (ROOT / "mini" / "build.sh").exists() and shutil.which("swiftc"):   # 3.0.5: чёлка/пилюля — пересобрать Altron Mini.app
             mini = "ok" if _run(["/bin/sh", "mini/build.sh"], 600).returncode == 0 else "не собрался"
         st = _load(); st["result"] = {"ok": True, "from": old, "to": current(), "t": time.time(), "mini": mini}; _save(st)
         _notify(f"Альтрон обновлён до {short(current())}. Перезапускаюсь.")
         if restart:   # служба altron.sh --service поднимет процессы заново
-            relaunch = ("; pkill -f 'Altron Mini.app/Contents/MacOS'; sleep 1; open -g -a \"$HOME/Applications/Altron Mini.app\""
-                        if mini == "ok" else "")
-            subprocess.Popen(["/bin/sh", "-c", f"sleep 3; pkill -TERM -f '{py} -u core/listen.py'; "
-                              f"pkill -TERM -f '{py} -u core/server.py'" + relaunch], start_new_session=True)
+            _restart_later(py, mini == "ok")
         return True
     except Exception as e:  # noqa: BLE001 — откат
+        if isinstance(e, _Refused):
+            st = _load(); st["result"] = {"ok": False, "from": old, "error": str(e)[:300], "t": time.time()}; _save(st)
+            _notify(f"Обновление не поставил: {str(e)[:100]}")
+            return False
+        back = ""
         try:
-            if git and prev:
-                _run(["git", "reset", "-q", "--hard", prev])
-            elif backup.exists():
+            if git and merged and prev:
+                now = _run(["git", "rev-parse", "HEAD"]).stdout.strip()
+                if now != _run(["git", "rev-parse", f"{a['tag']}^{{commit}}"]).stdout.strip():
+                    raise RuntimeError("папка изменилась во время обновления — не откатываю сам")
+                r = _run(["git", "reset", "-q", "--hard", prev])
+                if r.returncode:
+                    raise RuntimeError("git reset: " + (r.stderr or "")[-120:])
+            elif copied and backup.exists():
                 for p in added:
                     shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
-                for p in backup.iterdir():
+                for p in backup.iterdir():   # Codex #18: папку целиком заменяем копией — новые вложенные файлы уходят
                     dst = ROOT / p.name
                     if p.is_dir():
-                        shutil.copytree(p, dst, dirs_exist_ok=True, symlinks=True)
+                        if dst.is_symlink() or dst.is_file():
+                            dst.unlink()
+                        elif dst.exists():
+                            shutil.rmtree(dst)
+                        shutil.copytree(p, dst, symlinks=True)
                     else:
                         shutil.copy2(p, dst)
-        except Exception:  # noqa: BLE001
-            pass
-        st = _load(); st["result"] = {"ok": False, "from": old, "error": str(e)[:300], "t": time.time()}; _save(st)
-        _notify(f"Обновление не встало, вернул версию {short(old)}: {str(e)[:80]}")
+            if merged or copied:   # пакеты старой версии обратно (лучшее, что можно без второго venv)
+                _run([py, "-m", "pip", "install", "-q", "--disable-pip-version-check", "-r", "requirements.txt"], 900)
+        except Exception as e2:  # noqa: BLE001
+            back = f" Откат не удался ({str(e2)[:80]}); копия старой версии: {backup if backup.exists() else prev}"
+        st = _load(); st["result"] = {"ok": False, "from": old, "error": (str(e) + back)[:400], "t": time.time()}; _save(st)
+        _notify((f"Обновление не встало: {str(e)[:80]}." + back) if back else
+                f"Обновление не встало, вернул версию {short(old)}: {str(e)[:80]}")
         return False
     finally:
         _RUN["installing"] = False

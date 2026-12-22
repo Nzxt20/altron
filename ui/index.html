@@ -385,6 +385,7 @@ aside .status{display:none!important}
     <div class="sw"><div>Язык интерфейса<small>Кнопки и подсказки. Ответы Альтрона — на языке вопроса.</small></div><select id="setLang" aria-label="Язык интерфейса" style="background:var(--panel,#1c1c1e);color:inherit;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font:inherit"><option value="">Как в системе</option><option value="ru">Русский</option><option value="uz">O‘zbekcha</option><option value="en">English</option></select></div>
     <script>(() => { const s = document.getElementById('setLang'); s.value = localStorage.getItem('altron_lang') || ''; s.onchange = () => { s.value ? localStorage.setItem('altron_lang', s.value) : localStorage.removeItem('altron_lang'); location.reload(); }; })();</script>
     <div class="sw"><div>Подсветка клавиатуры в такт голосу<small>Клавиатура MacBook мигает, когда Альтрон говорит.</small></div><input type="checkbox" id="setKbd" checked aria-label="Подсветка клавиатуры в такт голосу"></div>
+    <div class="sw"><div>Учиться на моих запросах<small>Локально на этом Маке, в интернет ничего не уходит.</small></div><input type="checkbox" id="setLearn" checked aria-label="Учиться на моих запросах"></div>
     <label class="sub" style="display:flex;align-items:center;gap:8px;margin-top:24px;cursor:pointer"><input type="checkbox" id="updChk" checked> Проверять обновления <span id="updInfo" style="opacity:.6"></span></label>
     <script>(function(){ const c = document.getElementById('updChk'), i = document.getElementById('updInfo');
       const show = d => { c.checked = !!d.enabled; i.textContent = d.available ? '· доступна ' + d.short + ' (мини-чат или «Альтрон, обнови себя»)' : ''; };
@@ -741,10 +742,11 @@ function growBrain(s){
 async function status(){ const s = await api('/api/status').catch(() => null); if (!s) return; growBrain(s); if (s.owner && !window.OWNER){ window.OWNER = s.owner; $('#ownName').textContent = s.owner; $('#ownAva').textContent = s.owner[0].toUpperCase(); const h = new Date().getHours(); $('#hello').textContent = greetWord() + ', ' + s.owner; }
   if ($('#plan')) $('#plan').textContent = (s.smart ? 'Умный режим' : 'Офлайн-режим');
   { const ep = document.querySelector('#empty>p'); if (ep) ep.textContent = s.smart ? 'Сейчас ответы идут через облачные модели.' : 'Я думаю на этом Mac. Ничего не уходит в интернет.'; }   // 21.12 #223
-  $('#modeBtn').textContent = s.smart ? 'Умный' : 'Офлайн'; $('#modeBtn').classList.toggle('on', s.smart); $('#setSmart').checked = s.smart; $('#setKbd').checked = s.keyboard; }
+  $('#modeBtn').textContent = s.smart ? 'Умный' : 'Офлайн'; $('#modeBtn').classList.toggle('on', s.smart); $('#setSmart').checked = s.smart; $('#setKbd').checked = s.keyboard; $('#setLearn').checked = s.learn !== false; }
 $('#modeBtn').onclick = async () => { await api('/api/settings', {smart: !$('#modeBtn').classList.contains('on')}); status(); };
 $('#setSmart').onchange = e => api('/api/settings', {smart: e.target.checked}).then(status);
 $('#setKbd').onchange = e => api('/api/settings', {keyboard: e.target.checked}).then(status);
+$('#setLearn').onchange = e => api('/api/settings', {learn: e.target.checked}).then(status);
 // ---------- папка: открыть ----------
 function folderDlg(show){ $('#folderDlg').hidden = !show; $('#folderErr').textContent = ''; if (show){ $('#folderPath').value = ''; hints('~/'); $('#folderPath').focus(); } }
 let hintT = null;

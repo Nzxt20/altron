@@ -130,6 +130,13 @@ def command(text: str) -> str | None:
         save(db)
         return f"Список «{name}» очищен."
     m = SHOW.match(t)
+    # 22.12 ночь: «Что делаешь?» → «Список „дела“ пуст» (префикс «дел»). Без слова «список» — только настоящие слова
+    # списка и явный вопрос о списке («покажи дела», «что у меня в делах»), не «что делаешь» / «какие дела?»
+    w = (m.group("name") if m else "").lower()
+    if m and "спис" not in t.lower() and not (
+            re.fullmatch(r"покупк\w*|дела|делах|задачи|задачах|todo", w)
+            and re.search(r"^покажи|у\s+меня|\bв\s+|\bво\s+", t.lower())):
+        m = None
     if m and ("спис" in t.lower() or _name(m.group("name")) in ("покупки", "дела")):
         name = _name(m.group("name"))
         if name in load():

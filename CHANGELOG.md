@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.1.0 — 2026-12-22
+
+- Music: if the Music app does not start playing, Altron plays it on YouTube instead.
+- “Quieter by thirty percent” now lowers by 30, not 10; app switching checks the window is really in front.
+- No corner chat at all while Altron Mini holds the notch: the old top‑left pill no longer flashes on start or expands.
+- Edge glow runs as one process (a lock), so the screen border no longer doubles.
+- Settings: a “Learn from my requests” toggle.
+- First run: the pill starts folded into the notch, so a clean install never shows the old corner chat.
+- Public build: Altron Mini.app gets a plain ad‑hoc signature (no identifier‑only signing rule).
+- Updater: one Altron Mini.app rebuild path (no duplicate build).
+- Learns on every request, locally: accepted answers of its own brain and your corrections go to a private lesson journal (`memory/learn/`); cloud brains leave only a route mark. Night LoRA training switches in only if the score does not drop. Voice: “stop learning from my requests”, “forget the last lesson”.
+- Updater hardening (independent review): a refused update never touches your edits; restart without a shell; one installer at a time across processes; no writing through links; a cancelled “install?” question stays cancelled; full rollback of nested files and packages, with an honest message if rollback fails.
+- Clean installs: missing packages for .docx/.pptx/.xlsx and the fast voice mode added to requirements; “move the last download” no longer errors when there is no Downloads folder; the installer stops with a clear error if core packages fail and says “installed with warnings” for optional parts; Mini build fails loudly instead of reporting success, and works in folders with any characters.
+- Security (review of 3.0.5): control mode runs the hard no‑secrets checks before the “yes?” question and again right before typing; the question shows the whole text, a line break needs its own “yes”; pilot journal rows remember whether a task came from external text.
+
 ## 3.0.5 — 2026-12-22
 
 **The notch pill now reaches GitHub installs.**

@@ -600,6 +600,18 @@ def daemon() -> None:
                 log("слух: ночное дообучение запущено (ждёт зарядку и GPU)")
         except Exception as e:  # noqa: BLE001
             log("asr_train error:", e)
+        try:   # 22.12 учусь на каждом запросе: ночной урок своего мозга (tools/learn_night.py) — с 23:05, после слуха;
+            now = dt.datetime.now()   # мало уроков — только замер; иначе ждёт зарядку и замок GPU, включает, только если не хуже
+            if _yaml("config.yaml").get("learn_night", True) and (now.hour, now.minute) >= (23, 5) \
+                    and st.get("learn_night_day") != now.strftime("%F"):
+                st["learn_night_day"] = now.strftime("%F")
+                (ROOT / "cache" / "own-brain" / "learn").mkdir(parents=True, exist_ok=True)
+                with (ROOT / "cache" / "own-brain" / "learn" / "night.out").open("a") as fh:
+                    subprocess.Popen(["nice", "-n", "10", str(PY), "tools/learn_night.py", "night", "07:00"], cwd=ROOT,
+                                     stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+                log("свой мозг: ночной урок запущен (ждёт зарядку и GPU)")
+        except Exception as e:  # noqa: BLE001
+            log("learn_night error:", e)
         try:   # ночное самоулучшение (core/self_improve.py): с 03:30 до 09:00, раз в сутки, отдельным процессом
             now = dt.datetime.now()
             if night_self_improve() and (now.hour, now.minute) >= (3, 30) and now.hour < 9 and st.get("si_day") != now.strftime("%F"):

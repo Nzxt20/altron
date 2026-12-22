@@ -39,7 +39,7 @@ NO = re.compile(r"^\s*(нет|не\s+надо|отмена|стоп|net|yo['ʻ�
 # 21.12 (хозяин: «говорю да — он не отвечает»): живая речь — «Да, выполняй.», «Да, да, да», «Да, выполняй, сделай быстро
 # игру», «Я тебе сказал выполнять», «ha, bajar». При ожидающем вопросе такое — ответ, а не новая задача.
 _NO_LOOSE = re.compile(r"^\s*(?:нет|не\s+(?:надо|нужно|делай|выполняй|запускай|стоит)|отмен\w*|стоп|хватит|net|yo['ʻ’]?q|no)\b", re.I)
-_YES_LOOSE = re.compile(r"^\s*(?:да|ага|ha|xa|ха|ҳа|хоп|xo['ʻ’]?p|ok|ок|окей|хорошо|yes|конечно|давай|mayli|bajar\w*)(?!\w)(?![\s,.!—-]*(?:нет|не\b|ну\b))"
+_YES_LOOSE = re.compile(r"^\s*(?:да|ага|ha|xa|ха|ҳа|хоп|xo['ʻ’]?p|ok|ок|окей|хорошо|yes|конечно|давай|mayli|bajar\w*)(?!\w)(?![\s,.!—-]*(?:нет|не\b|ну\b))(?!.*\b(?:подожд|погод|постой|стой\b|секунд|минут|сначала|потом|позже|но\b|только\b|лучше|вместо|не\s+сейчас|не\s+то))"   # Codex2 #29
                         r"|(?:я\s+(?:же\s+|тебе\s+)*)?(?:сказал|говорю)(?:\s+же)?[\s,]+(?:да|выполн\w*|делай|давай)", re.I)
 _YES_VERB = re.compile(r"^\s*(?:выполн\w*|запускай|продолжай|делай|давай)(?:\s+(?:уже|же|быстрее|скорее|давай|её|его|это))*[\s.!]*$", re.I)
 
@@ -56,12 +56,16 @@ def answer(text: str) -> str | None:
     return None
 
 
-def expire(why: str = "Не дождался ответа, команду отменил.") -> str | None:
-    """21.12 hub (хозяин: «сказал да — он затих»): голосовое окно ответа истекло — вопрос агента снять ВСЛУХ, а не молча."""
+def expire(why: str = "Не дождался ответа, команду отменил.", before: float | None = None) -> str | None:
+    """21.12 hub (хозяин: «сказал да — он затих»): голосовое окно ответа истекло — вопрос агента снять ВСЛУХ, а не молча.
+    Codex2 #12: before — время начала того хода; вопрос, заданный позже (новый ход), старый поток не снимает."""
     p = STATE.get("pending")
     if not p:
         return None
-    STATE["pending"] = None
+    if before is not None and float(p.get("at", 0)) > before:
+        return None
+    if not _claim(p):
+        return None
     try:
         if p.get("sess"):
             p["sess"]["sh"].close()
@@ -343,6 +347,9 @@ def zone_ok(cmd: str, cwd: str) -> bool:
     import shlex
     if not _in_zone(cwd):
         return False
+    # Codex2 #27: heredoc без кавычек (<<EOF) раскрывает $(…) и `…` — такой текст не данные, без «простого» пропуска
+    if re.search(r"<<-?\s*\\?[A-Za-z_]", cmd) and re.search(r"`|\$\(|\$\{|\$\w", cmd):
+        return False
     c = _strip_heredoc(cmd.strip())
     if re.search(r"`|\$\(|\$\{|\$\w|<\(|>\(|\|\||\|(?!\|)|(?<!&)&(?!&)", c):   # подстановки, конвейеры, фон — не «простое»
         return False
@@ -355,7 +362,7 @@ def zone_ok(cmd: str, cwd: str) -> bool:
             toks = shlex.split(seg)
         except ValueError:
             return False
-        if not toks or os.path.basename(toks[0]) not in _ZONE_VERBS:
+        if not toks or "/" in toks[0] or toks[0] not in _ZONE_VERBS:   # Codex2 #27: ./mkdir из проекта — не наш mkdir
             return False
         verb, paths, i = os.path.basename(toks[0]), [], 1
         while i < len(toks):
@@ -444,8 +451,10 @@ def danger(cmd: str, cwd: str, root: str) -> tuple[str, str] | None:
             return "never", v.get("reason") or "запрещённая команда"
         if v.get("verdict") == "ask" and security.is_tainted():
             return "ask", f"после чужого текста ({', '.join(security.taint_sources())}): {v.get('reason', '')[:80]}"
-    except Exception:  # noqa: BLE001 — нет модуля — работают правила ниже
+    except ImportError:  # noqa: BLE001 — нет модуля — работают правила ниже
         pass
+    except Exception as e:  # noqa: BLE001 — Codex2 #26: проверка сломалась — спрашиваем, а не пропускаем
+        return "ask", f"не смог проверить команду ({str(e)[:60]})"
     if re.search(r"\bsudo\b", c):
         return "ask", "sudo (права администратора)"
     if re.search(r"\bgit\s+(-\w+\s+\S+\s+)*push\b", c):   # 03.12 (558): push — только после «да»
@@ -517,6 +526,8 @@ class Shell:
             idle = idle or agent_ext.IDLE_TIMEOUT
         except Exception:  # noqa: BLE001
             idle = idle or 300
+        if _stop_asked():                     # Codex2 #31: «стоп» пришёл до запуска — команду не отправляем
+            return None, "[не запущено: хозяин сказал «Стоп»]"
         mark = f"@@END{int(time.time() * 1000)}"
         self.p.stdin.write(f"{{\n{cmd}\n}} < /dev/null 2>&1\n__ec=$?; echo; echo \"{mark} $__ec $(pwd)\"\n")
         self.p.stdin.flush()
@@ -566,6 +577,20 @@ class Shell:
             os.killpg(self.p.pid, signal.SIGKILL)
         except Exception:  # noqa: BLE001
             pass
+
+
+NET_RX = re.compile(r"\b(curl|wget|gh\s+(api|issue|pr|release|repo\s+view)|git\s+(clone|pull|fetch)|npm\s+view|pip\s+download|"
+                    r"open_url|fetch|browse|web_|http[s]?://)", re.I)
+
+
+def _net_taint(cmd: str) -> None:
+    """Codex2 #26: вывод из сети (curl, gh, git clone…) — чужой текст: дальше опасное только после «да»."""
+    try:
+        if NET_RX.search(str(cmd or "")):
+            import security
+            security.taint_mark("shell_web", str(cmd)[:80])
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _stop_asked() -> bool:
@@ -940,9 +965,9 @@ def new_shell(cwd: str):
     """03.12 (838): сменная песочница (config/agent_backend.yaml: sandbox: shell | dry | свой регистр)."""
     try:
         import agent_ext
-        return agent_ext.make_shell(cwd, Shell)
-    except Exception:  # noqa: BLE001
+    except ImportError:
         return Shell(cwd)
+    return agent_ext.make_shell(cwd, Shell)   # Codex2 #28: песочница не поднялась — задача стоп, а не настоящий bash
 
 
 def tail_lines(out: str, n: int = 12, limit: int = 900) -> str:
@@ -954,20 +979,31 @@ def tail_lines(out: str, n: int = 12, limit: int = 900) -> str:
     return (f"… (ещё {max(len(rows) - n, 0)} строк)\n" if cut else "") + txt
 
 
+def _safe_cmd(cmd: str, sess: dict) -> str:
+    out = mask(cmd, sess.get("secrets") or [])
+    try:
+        import security
+        out = security.redact(out)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def _exec(sess: dict, cmd: str) -> str:
     sh: Shell = sess["sh"]
     if not sh.alive():
         sess["sh"] = sh = new_shell(sh.cwd if Path(sh.cwd).is_dir() else sess["root"])
     sess["step"] += 1
-    _emit(f"_Шаг {sess['step']}:_ `{clip(cmd, 100).replace(chr(10), ' ')}`")
+    shown = _safe_cmd(cmd, sess)          # Codex2 #32: один скрытый вид команды — для чата, журнала и истории
+    _emit(f"_Шаг {sess['step']}:_ `{clip(shown, 100).replace(chr(10), ' ')}`")
     t0 = time.time()
     code, out = sh.run(cmd)
     out = mask(out, sess["secrets"])
     secs = time.time() - t0
     status = f"остановлен по времени" if code is None else ("готово" if code == 0 else f"код {code}")
     show = tail_lines(out or "(ничего не напечатал)").replace(FENCE, "'''")   # 04.12 night: в чат — хвост, не простыня
-    _emit(f"{FENCE}terminal\n$ {mask(cmd, sess['secrets'])}\n{show}\n[{status} · {secs:.0f} с]\n{FENCE}")
-    sess["log"].append((cmd, code))
+    _emit(f"{FENCE}terminal\n$ {shown}\n{show}\n[{status} · {secs:.0f} с]\n{FENCE}")
+    sess["log"].append((shown, code))
     import agent_kit   # 02.12: длинный вывод — без повторов, с ошибками из середины (не только начало и конец)
     res = {"exit": code, "cwd": sh.cwd, "output": agent_kit.squeeze(out, 2500)}
     try:   # 03.12 (776/1172/1164): структурный статус шага + разбор ошибки + журнал этапов
@@ -1101,6 +1137,10 @@ def _loop(sess: dict) -> str:
             return _finish(sess, (msg.get("content") or "").strip() or "Готово.")
         for i, c in enumerate(calls):
             name = c["function"]["name"]
+            if _stop_asked():                 # Codex2 #31: «стоп» во время ответа модели — остаток пачки не делаем
+                for rest in calls[i:]:
+                    msgs.append({"role": "tool", "tool_call_id": rest["id"], "content": '{"error": "остановлено хозяином"}'})
+                break
             try:
                 args = json.loads(c["function"]["arguments"] or "{}")
                 args = args if isinstance(args, dict) else {}
@@ -1125,10 +1165,11 @@ def _loop(sess: dict) -> str:
                 if d:
                     for rest in calls[i + 1:]:
                         msgs.append({"role": "tool", "tool_call_id": rest["id"], "content": '{"error": "не выполнено, повтори после ответа хозяина"}'})
-                    STATE["pending"] = {"kind": "danger", "sess": sess, "cmd": pseudo, "tool": (name, args), "call": c["id"], "at": time.time()}
+                    STATE["pending"] = {"kind": "danger", "sess": sess, "cmd": pseudo, "tool": (name, args), "call": c["id"], "at": time.time(), "skey": _skey()}
                     return (f"⚠️ Следующее действие опасное — {d[1]}:\n{FENCE}bash\n{mask(pseudo, sess['secrets'])}\n{FENCE}\n"
                             "**Выполнить? да / нет** (на «нет» попробую обойтись без него)")
                 out = sess["dispatch"](sess, name, args)
+                _net_taint(pseudo or name)
                 note = K.repeat_note(sess, name, args, out)
                 msgs.append({"role": "tool", "tool_call_id": c["id"], "content": out + (f"\n[подсказка: {note}]" if note else "")})
                 continue
@@ -1157,10 +1198,11 @@ def _loop(sess: dict) -> str:
             if d:
                 for rest in calls[i + 1:]:
                     msgs.append({"role": "tool", "tool_call_id": rest["id"], "content": '{"error": "не выполнено, повтори после ответа хозяина"}'})
-                STATE["pending"] = {"kind": "danger", "sess": sess, "cmd": cmd, "call": c["id"], "at": time.time()}
+                STATE["pending"] = {"kind": "danger", "sess": sess, "cmd": cmd, "call": c["id"], "at": time.time(), "skey": _skey()}
                 return (f"⚠️ Следующая команда опасная — {d[1]}:\n{FENCE}bash\n{mask(cmd, sess['secrets'])}\n{FENCE}\n"
                         "**Выполнить? да / нет** (на «нет» попробую обойтись без неё)")
             out = _exec(sess, cmd)
+            _net_taint(cmd)
             note = K.repeat_note(sess, "run", {"cmd": cmd}, out)
             msgs.append({"role": "tool", "tool_call_id": c["id"], "content": out + (f"\n[подсказка: {note}]" if note else "")})
 
@@ -1168,7 +1210,7 @@ def _loop(sess: dict) -> str:
 def _finish(sess: dict, text: str, keep: bool = False) -> str:
     import agent_kit as K
     if keep:
-        STATE["pending"] = {"kind": "resume", "sess": sess, "at": time.time()}
+        STATE["pending"] = {"kind": "resume", "sess": sess, "at": time.time(), "skey": _skey()}
     else:
         sess["sh"].close()
         K.journal_clear()
@@ -1284,9 +1326,32 @@ def _pend_what(p: dict) -> str:
     return (g[:60] or "команда агента")
 
 
+_PEND_LOCK = threading.Lock()
+
+
+def _skey() -> str:
+    try:
+        import altron as A
+        return str(getattr(A._SESS, "key", "") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _claim(p: dict) -> bool:
+    """Codex2 #30: вопрос забирает ровно один ответ — второй поток с тем же «да» уже ничего не запустит."""
+    with _PEND_LOCK:
+        if STATE.get("pending") is not p:
+            return False
+        STATE["pending"] = None
+        return True
+
+
 def handle(text: str) -> str | None:
     t = (text or "").strip()
     p = STATE["pending"]
+    cur = _skey()
+    if p and p.get("skey") and cur and p["skey"] != cur and (answer(t) or YES.match(t) or NO.match(t)):
+        return None          # Codex2 #30: «да» в другом чате не подтверждает команду этого чата
     if p and answer(t):   # 21.12: «Да, выполняй, сделай быстро игру» — это «да» на вопрос, не новая задача
         t = answer(t)
     if p and (YES.match(t) or NO.match(t)):
@@ -1315,7 +1380,8 @@ def handle(text: str) -> str | None:
             return "Хорошо, не делаю."
         p = None
     if p and YES.match(t):
-        STATE["pending"] = None
+        if not _claim(p):
+            return "Эту команду уже выполняю."
         if p["kind"] == "start":
             return start(p)
         sess = p["sess"]
@@ -1324,7 +1390,8 @@ def handle(text: str) -> str | None:
             sess["msgs"].append({"role": "tool", "tool_call_id": p["call"], "content": out})
         return loop(sess)
     if p and NO.match(t):
-        STATE["pending"] = None
+        if not _claim(p):
+            return "Этот вопрос уже закрыт."
         if p["kind"] == "danger":
             sess = p["sess"]
             sess["msgs"].append({"role": "tool", "tool_call_id": p["call"],

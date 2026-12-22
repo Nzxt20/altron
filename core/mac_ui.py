@@ -271,6 +271,8 @@ def windows(low: str) -> str | None:
 # ---------- последние файлы ----------
 def last_download() -> Path | None:
     dl = HOME / "Downloads"
+    if not dl.is_dir():   # 22.12 чистая установка: папки «Загрузки» может не быть — это «нет файла», а не ошибка
+        return None
     files = [p for p in dl.iterdir() if not p.name.startswith(".") and not p.name.endswith((".crdownload", ".download"))]
     return max(files, key=lambda p: p.stat().st_mtime) if files else None
 

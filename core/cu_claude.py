@@ -227,7 +227,7 @@ def check(name: str, inp: dict, typed: bool, spot: bool = False, pre: bool = Fal
         if str(k).lower() not in ("tab", "escape", "esc") and mac_plus._secret_focus():   # Codex #8 / 3.1.0 #10: в поле пароля
             return "no:Это поле для пароля — туда я не пишу. Введите сами."         # — только Tab и Esc
         sp_real = spot and "spotlight" in _front_app().lower()          # 3.1.1 ревью #15: Spotlight правда впереди
-        if mac_hands.risky_key(k, "cmd" in mods, (typed and not spot) or (spot and not sp_real)):   # Enter в Spotlight — запуск
+        if mac_hands.risky_key(k, "cmd" in mods, typed and not sp_real):   # Enter в Spotlight — запуск
             if rep > 1:                                                 # Codex #11: одно «да» — одно нажатие
                 return f"no:Нажать {str(inp.get('text'))} {rep} раз подряд не могу — только по одному с подтверждением."
             return f"ask:нажать {str(inp.get('text'))} (может отправить или закрыть)"
@@ -449,11 +449,12 @@ def _run(task: str, state: dict | None = None, hist: list | None = None, step0: 
                 if name == "key":
                     kk = parse_key(str(inp.get("text") or ""))
                     spot = kk[1] == "cmd" and kk[2] == "space"           # ⌘Пробел → Spotlight: следующий ввод и Enter — поиск
-                    typed = typed and not spot
+                    # 3.1.3 ревью #30: typed не сбрасываем — поблажка только пока Spotlight правда впереди (sp_real в check)
                 elif name == "type":
                     if spot and "spotlight" not in _front_app().lower():   # 3.1.2 ревью #22: Spotlight не впереди — это не поиск
                         spot = False
-                    typed = not spot
+                    if not spot:
+                        typed = True                                  # #30: текст ушёл в окно — Enter снова с «да»
                     if re.search(r"[\r\n]", str(inp.get("text") or "")):
                         spot = False                                 # 3.1.1 ревью #15: Enter ушёл — Spotlight закрыт
                 elif name in ("left_click", "double_click", "triple_click"):

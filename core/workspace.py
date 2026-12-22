@@ -288,7 +288,7 @@ def term_input(pid: str, r: TermIn):
     for m in re.finditer(r"\r\n|\r|\n", data):   # #258: проверяем КАЖДУЮ строку; \n — тоже ввод
         head = data[pos:m.start()]
         cmd = _track(line, head).replace("\x00", "").strip()
-        d = shell_agent.danger(cmd, t.cwd, t.cwd) if cmd else None
+        d = shell_agent.danger(cmd, t.cwd, t.cwd, strict=False) if cmd else None   # 23.12: хозяин печатает сам — белый список только для агентов
         if d and d[0] == "never":                   # «never» флагом клиента не снимается
             t.write(data[:pos] + head + "\x15")    # стереть строку, не выполняя
             t.line = ""

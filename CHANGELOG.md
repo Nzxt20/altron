@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.1.4 — 2026-12-23
+
+**Security update.**
+
+- Security: agent commands are now checked against an allow‑list instead of a deny‑list. Without asking, agents may only run known safe commands without risky flags: reading (`ls`, `cat`, `head`, `grep`, `find` without `-exec`/`-delete`…), `mkdir -p`, `touch`, `cp`/`mv`/`sed -i`/writes inside the task folder, safe `open`, `git status/diff/log/add/commit`, Python/Node scripts and tests from the task folder, the narrow `cat > file <<'EOF'` pattern, and package installs by plain name only when no outside text was read. Everything else asks “yes”; deletion still needs Touch ID; forbidden stays forbidden. Commands the owner types in their own terminal are unchanged. Checked by 18k+ new generated variants.
+- Security (review of 3.1.3): an unusual here‑document (`<<`) no longer skips the strict checks — deletion still needs Touch ID, forbidden commands stay forbidden, secrets and autostart are still checked; it only loses the quick in‑folder pass and asks “yes”.
+- Security (review of 3.1.3, round 2): control characters and `$'…'` / `$"…"` quoting always ask at least “yes”; `~` is accepted only as `~/` (also for `cd`) — `~-`, `~+`, `~user` count as outside the folder; the quick in‑folder pass refuses `$ \ { } * ? [` and checks real paths, so secrets cannot be reached by encoding; a deletion inside a longer command shows the whole command with Touch ID and still applies the other rules; Enter skips “yes” only while Spotlight is really in front.
+
 ## 3.1.3 — 2026-12-22
 
 **Security update.**

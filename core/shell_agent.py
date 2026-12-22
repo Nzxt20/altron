@@ -128,7 +128,10 @@ def _outside(t: str, cwd: str, root: str) -> bool:
     t = t.strip("'\"")
     if not t or t.startswith("&") or t in ("/dev/null", "/dev/stdout", "/dev/stderr"):
         return False
-    p = os.path.realpath(os.path.join(cwd, os.path.expanduser(t.replace("$HOME", str(HOME)))))
+    e = os.path.expanduser(t.replace("$HOME", str(HOME)))
+    if e.startswith("~"):                 # 3.1.3 ревью #27: ~-, ~+, ~N, ~user — bash уведёт куда угодно, считаем «вне»
+        return True
+    p = os.path.realpath(os.path.join(cwd, e))
     return not root or not (p + "/").startswith(root.rstrip("/") + "/")
 
 
@@ -225,7 +228,9 @@ def _write_targets(c: str, cwd: str, root: str) -> tuple[str, str] | None:
             continue
         verb, rest = os.path.basename(args[0]), args[1:]
         if verb == "cd":
-            here = os.path.realpath(os.path.join(here, os.path.expanduser((rest[0] if rest and rest[0] != "-" else "~").replace("$HOME", str(HOME)))))
+            if rest and (rest[0] == "-" or (rest[0].startswith("~") and rest[0] != "~" and not rest[0].startswith("~/"))):
+                return "ask", f"переход в папку «{rest[0]}» — куда, заранее не видно"   # 3.1.3 ревью #27: cd -, ~-, ~+, ~N
+            here = os.path.realpath(os.path.join(here, os.path.expanduser((rest[0] if rest else "~").replace("$HOME", str(HOME)))))
             continue
         pos = [t for t in rest if not t.startswith("-")]
         targets: list[str] = []
@@ -249,6 +254,8 @@ def _write_targets(c: str, cwd: str, root: str) -> tuple[str, str] | None:
             if verb == "rsync":
                 pos = [t for t in pos if not re.match(r"[\w.-]*@?[\w.-]+:", t)]
             targets += pos if verb == "mv" else pos[-1:] if (len(pos) >= 2 or verb == "ln") else []
+        elif verb in ("touch", "mkdir"):        # 3.1.3 ревью #27: создание вне папки задачи (~root/…, ~-/…) — тоже с «да»
+            targets = pos
         elif verb == "dd":
             targets = [t[3:] for t in rest if t.startswith("of=")]
         elif verb == "curl":
@@ -296,7 +303,7 @@ _HD_SAFE = re.compile(r"[ \t]*(?:cat[ \t]*(?:>{1,2}[ \t]*[^\s|;&<>`$()'\"]+)?|"
                       r"tee(?:[ \t]+-a)?[ \t]+[^\s|;&<>`$()'\"]+(?:[ \t]*>[ \t]*/dev/null)?)[ \t]*")
 
 
-_HD_P = r"[\w./~+,:@%=-]+"     # имя файла/папки: без пробелов, кавычек, \, $, `, <, >, |, ;, &
+_HD_P = r"(?:~/)?[\w./+,:@%=-]+"   # 3.1.3 ревью #27: «~» — только в начале как «~/»     # имя файла/папки: без пробелов, кавычек, \, $, `, <, >, |, ;, &
 _HD_WHITE = re.compile(rf"[ \t]*((?:(?:mkdir[ \t]+-p[ \t]+{_HD_P}|cd[ \t]+{_HD_P})[ \t]*&&[ \t]*)*"
                        rf"cat[ \t]*>[ \t]*{_HD_P})[ \t]+<<[ \t]*'([A-Za-z_]\w*)'[ \t]*")
 
@@ -305,6 +312,8 @@ def _strip_heredoc(c: str) -> str:
     """22.12 (хаб, после трёх кругов обходов): прятать тело heredoc — ТОЛЬКО у узкого белого шаблона
     «[mkdir -p d && cd d &&] cat > файл <<'EOF'» + тело + «EOF» последней строкой, один heredoc, без продолжения.
     Всё остальное возвращается как есть, а danger() отправляет такую команду целиком на «да»/Touch ID (_hd_unsure)."""
+    if re.search(r"[\x00-\x08\x0b-\x1f\x7f]", c):   # 3.1.3 ревью #26: управляющие символы — ничего не прячем
+        return c
     lines = c.strip().split("\n")
     if len(lines) < 2:
         return c
@@ -372,6 +381,8 @@ def zone_ok(cmd: str, cwd: str) -> bool:
     if "<<<" in cmd:                       # 3.1.1 ревью #14: here-string — не «простое»
         return False
     c = _strip_heredoc(cmd.strip())
+    if re.search(r"[$\\{}*?\[]", c):        # 3.1.3 ревью #28: $'…', $"…", {a,b}, \, маски — не «простое»
+        return False
     if re.search(r"`|\$\(|\$\{|\$\w|<\(|>\(|\|\||\|(?!\|)|(?<!&)&(?!&)", c):   # подстановки, конвейеры, фон — не «простое»
         return False
     here = cwd
@@ -412,11 +423,16 @@ def zone_ok(cmd: str, cwd: str) -> bool:
                 paths.append(t)
             i += 1
         if verb == "cd":
+            if paths and paths[0].startswith("~") and not (paths[0] == "~" or paths[0].startswith("~/")):
+                return False                     # #27: ~-, ~+, ~N, ~user
             here = os.path.join(here, os.path.expanduser(paths[0] if paths else "~"))
             if not _in_zone(here):
                 return False
             continue
-        if any(not p or not _in_zone(os.path.join(here, os.path.expanduser(p))) for p in paths):
+        if any(p.startswith("~") and not p.startswith("~/") for p in paths) or \
+                any(os.path.expanduser(p).startswith("~") for p in paths):   # #27: «~» не раскрылся — вне зоны
+            return False
+        if any(not p or not _in_zone(os.path.join(here, os.path.expanduser(p))) for p in paths):   # realpath: симлинк наружу не пройдёт
             return False
     return True
 
@@ -450,14 +466,44 @@ def touch_ok(reason: str) -> tuple[bool, str]:
     return False, ("Touch ID недоступен" if r.returncode == 2 else "отпечаток не подтверждён") + (f" ({r.stderr.strip()[:80]})" if r.stderr.strip() else "")
 
 
-def danger(cmd: str, cwd: str, root: str) -> tuple[str, str] | None:
-    """('never'|'touch'|'ask', причина) или None. touch — удаление: только по отпечатку пальца, «да» мало."""
+def danger(cmd: str, cwd: str, root: str, strict: bool = True) -> tuple[str, str] | None:
+    """('never'|'touch'|'ask', причина) или None. touch — удаление: только по отпечатку пальца, «да» мало.
+    3.1.3 ревью #25: нестандартный «<<» — все проверки идут как обычно (never / Touch ID / секреты / автозапуск),
+    он лишь отключает поблажку zone_ok, а итог «можно» превращается в «да»."""
+    r = _danger(cmd, cwd, root)
+    if r and r[0] == "touch" and re.search(r"&&|\|\||[;|&\n]", cmd.strip()):
+        other = _danger(cmd, cwd, root, skip_del=True)   # 3.1.3 ревью #29: удаление в составной команде
+        if other and other[0] == "never":
+            return other
+        if other:                      # Touch ID показывает всё: что удаляется, что ещё опасно и саму команду
+            return "touch", f"{r[1][:80]}; кроме удаления: {other[1][:60]}; команда: {cmd.strip()[:140]}"
+        if strict:                     # 23.12: в составной команде Touch ID всегда показывает её целиком
+            return "touch", f"{r[1][:80]}; команда: {cmd.strip()[:140]}"
+    if r and r[0] in ("never", "touch"):
+        return r
+    if re.search(r"[\x00-\x08\x0b-\x1f\x7f]", cmd):    # 3.1.3 ревью #26: управляющие символы — Python и bash видят разное
+        return "ask", "в команде управляющие символы — проверьте целиком"
+    if re.search(r"\$['\"]", cmd):                    # #28: $'\x..' и $"…" — строка, которую шаблоны не видят
+        return "ask", "в команде закодированный текст ($'…') — проверьте целиком"
+    if r is None and _hd_unsure(cmd.strip()):
+        return "ask", "команда со вставкой текста (<<) нестандартной формы — проверьте целиком"
+    if r is None and strict:   # 23.12: белый список — всё, что не распознано на 100%, идёт на «да»
+        import shell_white
+        c = cmd.strip()
+        sc = _strip_heredoc(c)
+        why = shell_white.check(sc[:-len(" <<HEREDOC")] + " <<HEREDOC" if sc != c else c, cwd, root, heredoc=sc != c)
+        if why:
+            return "ask", f"команда не из списка безопасных ({why}) — проверьте"
+    return r
+
+
+def _danger(cmd: str, cwd: str, root: str, skip_del: bool = False) -> tuple[str, str] | None:
     c = cmd.strip()
     sc = _strip_heredoc(c)               # белый шаблон heredoc: маскировку ищем в заголовке, тело — данные
     base = sc[:-len(" <<HEREDOC")] if sc != c else c
     n = _norm(base)
     if n != base:   # 21.12 r3-bugs: замаскированная команда проверяется в обычном виде
-        r = danger(n, cwd, root)
+        r = danger(n, cwd, root, strict=False)
         if r:
             return r
     if NEVER.search(c):
@@ -469,12 +515,10 @@ def danger(cmd: str, cwd: str, root: str) -> tuple[str, str] | None:
             return "never", _v.get("reason") or "запрещённая команда"
     except Exception:  # noqa: BLE001
         pass
-    _dl = deletion(c, cwd, root)
+    _dl = None if skip_del else deletion(c, cwd, root)
     if _dl:
         return "touch", _dl
-    if _hd_unsure(c):                    # 22.12 хаб: нестандартный heredoc / <<< — целиком на «да», без попыток разобрать
-        return "ask", "команда со вставкой текста (<<) нестандартной формы — проверьте целиком"
-    if not PERSIST.search(c) and not SECRET_PATH.search(c) and not PRIVATE.search(c) and zone_ok(c, cwd):   # #21: секреты — до раннего выхода   # 3.1.1 ревью #16: автозапуск/профиль — не «простое» даже в зоне
+    if not _hd_unsure(c) and not PERSIST.search(c) and not SECRET_PATH.search(c) and not PRIVATE.search(c) and zone_ok(c, cwd):   # #21: секреты — до раннего выхода   # 3.1.1 ревью #16: автозапуск/профиль — не «простое» даже в зоне
         return None
     try:   # 02.12: общий разбор команд jarvis-security — block всегда; ask — только после чужого текста (веб/TG/экран)
         import security

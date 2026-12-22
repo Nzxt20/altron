@@ -39,7 +39,7 @@ Add your key afterwards: put it in `~/Altron/config/anthropic.key` (one line).
 
 ### Install with ChatGPT / Claude / Codex
 
-Tell your AI assistant: **“Install Altron from github.com/Nzxt20/altron”**. It reads [AGENTS.md](AGENTS.md): checks your Mac (macOS, chip, memory, disk), runs `install.sh`, and then **asks you** whether to also install Altron's local brain (14.77 B parameters, ≈9 GB for a 16 GB Mac or ≈15.7 GB for 32 GB+, works offline) — it downloads only after your “yes”. macOS permissions and API keys you enter yourself.
+Tell your AI assistant: **“Install Altron from github.com/Nzxt20/altron”**. It reads [AGENTS.md](AGENTS.md): checks your Mac (macOS, chip, memory, disk), runs `install.sh`, and then **asks you** whether to also install Altron's local brain ([nzxt20/altron-14b](https://huggingface.co/nzxt20/altron-14b): 14.77 B parameters, ≈11.6 GB, for 16 GB RAM or more, works offline; a 32 GB+ version is coming soon) — it downloads only after your “yes”. macOS permissions and API keys you enter yourself.
 
 Manually:
 
@@ -94,7 +94,7 @@ curl -fsSL https://raw.githubusercontent.com/Nzxt20/altron/main/install.sh | bas
 
 #### Установка через ChatGPT / Claude / Codex
 
-Напишите ИИ-помощнику: **«Установи Альтрона с github.com/Nzxt20/altron»**. Он прочитает [AGENTS.md](AGENTS.md): проверит Мак (macOS, чип, память, место на диске), запустит `install.sh` и **спросит вас**, ставить ли локальный мозг Альтрона (14,77 млрд параметров, ≈9 ГБ для Mac 16 ГБ или ≈15,7 ГБ для 32 ГБ+, работает без интернета). Скачает только после вашего «да». Разрешения macOS и ключи API вы вводите сами.
+Напишите ИИ-помощнику: **«Установи Альтрона с github.com/Nzxt20/altron»**. Он прочитает [AGENTS.md](AGENTS.md): проверит Мак (macOS, чип, память, место на диске), запустит `install.sh` и **спросит вас**, ставить ли локальный мозг Альтрона ([nzxt20/altron-14b](https://huggingface.co/nzxt20/altron-14b): 14,77 млрд параметров, ≈11,6 ГБ, для Mac с 16 ГБ памяти и больше, работает без интернета; версия для 32 ГБ+ — скоро). Скачает только после вашего «да». Разрешения macOS и ключи API вы вводите сами.
 
 Без интернета Альтрон отвечает через свой локальный мозг ([Ollama](https://ollama.com), `qwen3:8b`), речь распознаётся на самом Маке.
 С ключом Anthropic (и по желанию OpenAI) — полный режим. Лицензия — [MIT](LICENSE).

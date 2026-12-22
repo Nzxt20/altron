@@ -32,22 +32,22 @@ It installs into `~/Altron`, starts Altron and opens http://127.0.0.1:7777. Noth
 ### 4. Ask about the local brain — required
 After the install, **always ask** (in the person's language):
 
-> «Установить и локальный мозг Альтрона? 14,77 млрд параметров, ≈9 ГБ для Mac 16 ГБ или ≈15,7 ГБ для 32 ГБ+, работает без интернета.»
+> «Установить и локальный мозг Альтрона? 14,77 млрд параметров, около 11,6 ГБ, для Mac с 16 ГБ памяти и больше, работает без интернета.»
 >
-> “Also install Altron's local brain? 14.77 B parameters, ≈9 GB for a 16 GB Mac or ≈15.7 GB for 32 GB+, works without internet.”
+> “Also install Altron's local brain? 14.77 B parameters, about 11.6 GB, for a Mac with 16 GB RAM or more, works without internet.”
 
 Download **only after a clear “yes”**. On a Mac with 8 GB RAM do not offer it (it will not fit) — say Altron will use the cloud brain.
 Check there is enough free disk space before downloading.
 
-Model: `HF_REPO_PLACEHOLDER` (Hugging Face — **not published yet**). If the link does not open, tell the person the brain is not published yet, Altron works without it, and skip this step.
+Model: [`nzxt20/altron-14b`](https://huggingface.co/nzxt20/altron-14b) on Hugging Face. Offer only **Q4_K_M** (`altron-14b-Q4_K_M.gguf`, 11.56 GB) — answers run through Ollama. Q8_0 (for 32 GB+) — **coming soon**, not there yet. The `mlx-4bit/` folder (8.3 GB) is for Altron's self-learning, not for answers — do not download it at install. If the link does not open, tell the person, Altron works without it (cloud brain), and skip this step.
 
 On “yes”:
 ```bash
 command -v ollama || brew install ollama          # or the person installs the app from https://ollama.com
 (pgrep -x ollama >/dev/null || ollama serve >/dev/null 2>&1 &)
-# 16 GB RAM → Q4_K_M (≈9 GB);  32 GB+ → Q8_0 (≈15.7 GB)
-ollama pull hf.co/HF_REPO_PLACEHOLDER:Q4_K_M
-ollama cp hf.co/HF_REPO_PLACEHOLDER:Q4_K_M altron-14b
+# Q4_K_M, ≈11.6 GB, 16 GB RAM or more  (Q8_0 for 32 GB+ — coming soon)
+ollama pull hf.co/nzxt20/altron-14b:Q4_K_M
+ollama cp hf.co/nzxt20/altron-14b:Q4_K_M altron-14b
 ```
 Then in `~/Altron/config/config.yaml`: in `brain:` set `model: altron-14b`, and set `offline_brain: true`.
 Restart Altron to pick it up: `cd ~/Altron && ./install.sh` (fast the second time; your settings and memory are kept).

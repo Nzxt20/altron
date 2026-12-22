@@ -277,7 +277,7 @@ def _write_targets(c: str, cwd: str, root: str) -> tuple[str, str] | None:
 # ---------- 21.12 (хозяин: «да, пусть создаёт, но для удаления пусть требует отпечатки») ----------
 CODE_ZONE = HOME / "Altron-code"
 TOUCH_BIN = Path(__file__).resolve().parent.parent / "bin" / "altron-touchid"
-_HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\s*(?=\n|$)", re.S)
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n\s*\2\s*(?=\n|$)", re.S)
 _ZONE_VERBS = {"mkdir", "cd", "touch", "cp", "mv", "cat", "echo", "printf", "tee", "ls", "pwd", "true", ":"}
 _DEL_VERB = re.compile(r"(?:^|[;&|(\n]\s*|\b(?:sudo|xargs|exec|nohup|command|env|time)\s+(?:-\S+\s+)*)(?:/bin/|/usr/bin/)?"
                        r"(rm|rmdir|unlink|trash|srm|shred)\b")
@@ -296,7 +296,11 @@ def _strip_heredoc(c: str) -> str:
     оболочку или интерпретатор (bash <<EOF, python - <<EOF), не прячем: он исполняется."""
     def sub(m: re.Match) -> str:
         line = c[c.rfind("\n", 0, m.start()) + 1:m.start()]
-        return m.group(0) if _HD_RUN.search(line) else "<<HEREDOC"
+        if _HD_RUN.search(line):
+            return m.group(0)
+        if not m.group(1) and re.search(r"\$\(|`", m.group(0)):   # 3.1.0 ревью: <<EOF без кавычек исполняет $(…) и `…`
+            return m.group(0)                                   # — не прятать от deletion()/check_shell()
+        return "<<HEREDOC" + m.group(3)   # 3.1.0 ревью: хвост строки после разделителя — команда, не данные
     return _HEREDOC.sub(sub, c)
 
 
@@ -1193,6 +1197,8 @@ def _loop(sess: dict) -> str:
                 ok, why = touch_ok(d[1])
                 out = _exec(sess, cmd) if ok else json.dumps(
                     {"error": f"удаление не выполнено: {why}. Хозяин не подтвердил отпечатком — так и скажи в итоге, не обходи"}, ensure_ascii=False)
+                if ok:
+                    _net_taint(cmd)                       # 3.1.0 ревью #9: и на пути Touch ID
                 msgs.append({"role": "tool", "tool_call_id": c["id"], "content": out})
                 continue
             if d:
@@ -1332,9 +1338,12 @@ _PEND_LOCK = threading.Lock()
 def _skey() -> str:
     try:
         import altron as A
-        return str(getattr(A._SESS, "key", "") or "")
+        k = str(getattr(A._SESS, "key", "") or "")
+        if getattr(A._TLS, "public", False):            # 3.1.0 ревью #11: публичный чат без ключа — не «свой»
+            return "public:" + k
+        return k or "local"                              # голос/пилюля хозяина на этом Маке — свой ключ «local»
     except Exception:  # noqa: BLE001
-        return ""
+        return "?"
 
 
 def _claim(p: dict) -> bool:
@@ -1350,7 +1359,7 @@ def handle(text: str) -> str | None:
     t = (text or "").strip()
     p = STATE["pending"]
     cur = _skey()
-    if p and p.get("skey") and cur and p["skey"] != cur and (answer(t) or YES.match(t) or NO.match(t)):
+    if p and str(p.get("skey", "") or "") != cur and (answer(t) or YES.match(t) or NO.match(t)):
         return None          # Codex2 #30: «да» в другом чате не подтверждает команду этого чата
     if p and answer(t):   # 21.12: «Да, выполняй, сделай быстро игру» — это «да» на вопрос, не новая задача
         t = answer(t)
@@ -1387,6 +1396,7 @@ def handle(text: str) -> str | None:
         sess = p["sess"]
         if p["kind"] == "danger":
             out = sess["dispatch"](sess, *p["tool"]) if p.get("tool") else _exec(sess, p["cmd"])
+            _net_taint(p["cmd"] or (p.get("tool") or ("",))[0])   # 3.1.0 ревью #9: и после «да»
             sess["msgs"].append({"role": "tool", "tool_call_id": p["call"], "content": out})
         return loop(sess)
     if p and NO.match(t):

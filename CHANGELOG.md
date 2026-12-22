@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.1.1 — 2026-12-22
+
+**Security update. Note: answer “yes” where the question was asked — a spoken “yes” does not confirm a question shown in the chat window, and the other way round.**
+
+- Security: a “yes” counts only where the question was asked — a spoken “yes” no longer confirms a question shown in the chat window, and the other way round; password fields refuse any typed key except Tab and Escape; network output stays marked as untrusted on every confirmation path.
+- Security (review of 3.1.0): shell commands with hidden substitutions in here‑documents are checked; control mode refuses if the button, window or field changed while you were answering “yes”, and a line break always needs its own “yes”; the pilot journal and lesson commands stay private in group chats.
+- Security: a site opens without asking only if its address exactly matches the one you named (no look‑alike domains, no logins in the address).
+
 ## 3.1.0 — 2026-12-22
 
 - Music: if the Music app does not start playing, Altron plays it on YouTube instead.

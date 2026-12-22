@@ -2235,7 +2235,7 @@ def raw_to_human(r: str) -> str:
 
 
 def handle(text: str, fallback=None) -> str | None:
-    if not STATE.get("_hdepth"):
+    if not STATE.get("_hdepth") and not getattr(_TLS, "public", False):   # 3.1.0 ревью: чужие не выключают учёбу и не стирают уроки
         try:   # 22.12 «не учись на моих запросах» / «забудь последний урок» (core/learn_journal.py)
             import learn_journal
             _lj = learn_journal.command(text)

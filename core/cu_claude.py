@@ -224,12 +224,16 @@ def check(name: str, inp: dict, typed: bool, spot: bool = False, pre: bool = Fal
         import mac_hands
         code, mods, k = parse_key(str(inp.get("text") or ""))
         rep = int(inp.get("repeat") or 1)
-        if len(k) == 1 and not mods and mac_plus._secret_focus():       # Codex #8: печать по клавише в поле пароля
-            return "no:Это поле для пароля — туда я не пишу. Введите сами."
+        if str(k).lower() not in ("tab", "escape", "esc") and mac_plus._secret_focus():   # Codex #8 / 3.1.0 #10: в поле пароля
+            return "no:Это поле для пароля — туда я не пишу. Введите сами."         # — только Tab и Esc
         if mac_hands.risky_key(k, "cmd" in mods, typed and not spot):   # Enter в Spotlight — запуск программы, не отправка
             if rep > 1:                                                 # Codex #11: одно «да» — одно нажатие
                 return f"no:Нажать {str(inp.get('text'))} {rep} раз подряд не могу — только по одному с подтверждением."
             return f"ask:нажать {str(inp.get('text'))} (может отправить или закрыть)"
+    if name == "type" and not pre and not spot:   # 3.1.0 ревью: перенос строки (⏎) может отправить — всегда «да»
+        t = str(inp.get("text") or "")
+        if "\n" in t or "\r" in t:
+            return f"ask:напечатать {show_text(t)} — в тексте перенос строки (⏎), Enter может отправить сообщение"
     if pre and name in ("type", "key"):   # ревью 3.0.5: сначала жёсткие запреты выше, потом вопрос «да» про чужой текст
         if name == "type":
             t = str(inp.get("text") or "")
@@ -401,17 +405,27 @@ def _run(task: str, state: dict | None = None, hist: list | None = None, step0: 
                 what = why[4:]
 
                 app0 = _front_app()
+                CLK = ("left_click", "double_click", "triple_click", "right_click", "left_click_drag")
+                lab0 = [_label_at(*_pt(inp.get(k) or [0, 0])) for k in ("start_coordinate", "coordinate") if inp.get(k)] \
+                    if name in CLK else []                            # 3.1.0 ревью: надпись под курсором при вопросе
 
-                def go(name=name, inp=inp, typed=typed, spot=spot, app0=app0):
+                def go(name=name, inp=inp, typed=typed, spot=spot, app0=app0, lab0=lab0):
                     again = check(name, inp, typed, spot, False)      # ревью 3.0.5: запреты ещё раз прямо перед вводом
                     if again and again.startswith("no:"):
                         return again[3:]
-                    if _front_app() != app0 or (again and again.startswith("ask:") and again[4:] != what and not pre):
+                    if name in CLK:                                    # кнопка сменилась или надписи нет — не жмём
+                        lab1 = [_label_at(*_pt(inp.get(k) or [0, 0])) for k in ("start_coordinate", "coordinate") if inp.get(k)]
+                        if not all(lab0) or lab1 != lab0:
+                            return "Окно или кнопка сменились, пока вы отвечали, — не делаю. Повторите команду."
+                    if _front_app() != app0 or (again and again.startswith("ask:") and again[4:] != what
+                                                and not (pre and name in ("type", "key"))):
                         return "Окно или кнопка сменились, пока вы отвечали, — не делаю. Повторите команду."   # Codex #6
                     t = str(inp.get("text") or "")
                     if pre and name == "type" and ("\n" in t or "\r" in t):   # перенос строки — отдельное «да»
 
                         def go_nl(name=name, inp=inp):
+                            if _front_app() != app0:                  # 3.1.0 ревью: окно сменилось за время второго «да»
+                                return "Окно сменилось, пока вы отвечали, — не печатаю. Повторите команду."
                             again2 = check(name, inp, typed, spot, False)
                             if again2 and again2.startswith("no:"):
                                 return again2[3:]

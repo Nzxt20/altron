@@ -219,13 +219,21 @@ def _url_ok(u: str, task: str) -> bool:
     """Codex #3: без вопроса — только сайт, который хозяин назвал, и без длинных данных в адресе."""
     from urllib.parse import urlsplit
     sp = urlsplit(u)
-    host = sp.netloc.lower().removeprefix("www.")
-    name = host.split(".")[-2] if host.count(".") >= 1 else host
+    import re as _re
+    host = (sp.hostname or "").lower().removeprefix("www.")      # 22.12 релиз-ревью: hostname, без логина/порта
     low = task.lower()
-    named = host in low or (len(name) >= 3 and name in low)
+    if not host or sp.username or sp.password:
+        return False
+    # точное совпадение: домен, названный в задаче целиком (не подстрока) …
+    named = host in {d.removeprefix("www.") for d in _re.findall(r"(?<![\w.-])((?:[a-z0-9-]+\.)+[a-z]{2,})(?![\w-])", low)}
+    # … или «простое имя» сайта отдельным словом, только если это его основной домен (youtube → youtube.com)
+    parts = host.split(".")
+    if not named and len(parts) == 2 and len(parts[0]) >= 3:
+        named = bool(_re.search(rf"(?<![\w.-]){_re.escape(parts[0])}(?![\w-])", low))
     try:
         import apps
-        named = named or any(k in low and urlsplit(v).netloc.lower().removeprefix("www.") == host for k, v in apps.SITES.items())
+        named = named or any(_re.search(rf"(?<!\w){_re.escape(k.lower())}(?!\w)", low)
+                             and (urlsplit(v).hostname or "").lower().removeprefix("www.") == host for k, v in apps.SITES.items())
     except Exception:  # noqa: BLE001
         pass
     data = len(sp.query) > 60 or len(sp.path) > 80
@@ -498,10 +506,14 @@ def _cu_loop(task: str, state: dict | None = None, hist: list | None = None, ste
             txt = str(act.get("text", ""))
             if screen.SECRET.search(txt):
                 return "Такое (пароль, карта, код) я не ввожу."
-            if pre:
+            if pre or "\n" in txt or "\r" in txt:   # 3.1.0 ревью: перенос строки (⏎) может отправить — всегда «да»
                 rest = steps - step - 1
+                import cu_claude
+                app0 = cu_claude._front_app()
 
-                def go_t(txt=txt, rest=rest):
+                def go_t(txt=txt, rest=rest, app0=app0):
+                    if cu_claude._front_app() != app0:               # 3.1.0 ревью: окно сменилось, пока ждали «да»
+                        return "Окно сменилось, пока вы отвечали, — не печатаю. Повторите команду."
                     if _secret_focus() or screen.SECRET.search(txt):   # ревью 3.0.5: запреты ещё раз прямо перед вводом
                         return "Это поле для пароля или секретный текст — не ввожу."
                     mac_ui.type_text(txt)
@@ -509,16 +521,24 @@ def _cu_loop(task: str, state: dict | None = None, hist: list | None = None, ste
                     return f"Ввёл «{txt[:20]}». " + computer_use(task, state, hist, rest, pre)   # ревью: «да» — только на этот шаг
                 import cu_claude
                 return guard.ask(state, f"напечатать {cu_claude.show_text(txt)} в {app}" +
-                                 (" — в тексте есть перенос строки (⏎), он может отправить сообщение" if "\n" in txt else ""),
+                                 (" — в тексте есть перенос строки (⏎), он может отправить сообщение" if "\n" in txt or "\r" in txt else ""),
                                  go_t, risk="high")
             mac_ui.type_text(txt)
             desc = f"ввёл «{txt[:20]}»"
         elif a == "key":
             k, c = str(act.get("key", "return")), bool(act.get("cmd"))
+            if k.lower() not in ("tab", "escape", "esc") and _secret_focus():   # 3.1.0 ревью #10: в поле пароля — только Tab/Esc
+                return "Это поле для пароля — туда я не пишу. Введите сами."
             if pre or mac_hands.risky_key(k, c, any(h.startswith("ввёл") for h in hist)):
                 rest = steps - step - 1        # #251: Enter после текста, ⌘Q/⌘W/⌘Delete — с «да»
+                import cu_claude
+                app0 = cu_claude._front_app()
 
-                def go_k(k=k, c=c, rest=rest):
+                def go_k(k=k, c=c, rest=rest, app0=app0):
+                    if cu_claude._front_app() != app0:               # 3.1.0 ревью: окно сменилось, пока ждали «да»
+                        return "Окно сменилось, пока вы отвечали, — не нажимаю. Повторите команду."
+                    if k.lower() not in ("tab", "escape", "esc") and _secret_focus():   # 3.1.0 ревью: поле пароля — ещё раз
+                        return "Это поле для пароля — туда я не пишу. Введите сами."
                     mac_ui.press(k, cmd=c)
                     hist.append(f"клавиша {k}")
                     return f"Нажал {k}. " + computer_use(task, state, hist, rest, pre)   # ревью: «да» — только на этот шаг
@@ -1357,8 +1377,8 @@ def pilot_early(t: str, low: str, state: dict) -> str | None:
     Голое «бери управление» → «Что сделать?», и следующая фраза (до 2 мин) — задача для мыши."""
     low = _PFX.sub("", low.strip(" .!?"))
     import pilot_log
-    if pilot_log.asks(low) and getattr(A._TLS, "public", False):   # ревью 3.0.4: группа/посторонние — журнал не отдаём
-        return "Это личное — расскажу только хозяину."
+    if getattr(A._TLS, "public", False) and (pilot_log.asks(low) or pilot_log.RX_DID.match(low) or RX_DOING.match(low)):
+        return "Это личное — расскажу только хозяину."   # ревью 3.0.4/3.1.0: публичный чат — отказ до любого чтения журнала
     if (ans := pilot_log.answer(low)):   # 22.12: «ты управлял? что ты сделал мышкой?» — честно по журналу
         return ans
     if RX_DOING.match(low):              # 22.12 ночь: «Что делаешь?» — было «Список „дела“ пуст» / «Отвечаю по делу, как друг»

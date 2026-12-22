@@ -23,12 +23,12 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
+import os as _os
 OLLAMA = Path("~/.ollama")
 NAME = "altron-14b"
-BASE_TAG = "qwen3:14b"
-MLX_BASE = ROOT / "models" / "altron-14b-base-mlx"
-MLX_Q8 = ROOT / "models" / "altron-14b-base-mlx-q8"
-import os as _os
+BASE_TAG = _os.environ.get("OB_BASE_TAG", "qwen3:14b")   # 22.12: q8-база для публичного Q8 — qwen3:14b-q8_0
+MLX_BASE = Path(_os.environ.get("OB_MLX_BASE", ROOT / "models" / "altron-14b-base-mlx"))
+MLX_Q8 = Path(_os.environ.get("OB_MLX_Q8", ROOT / "models" / "altron-14b-base-mlx-q8"))
 LORA = Path(_os.environ.get("OB_LORA", ROOT / "models" / "altron-14b-lora"))
 OUT = ROOT / "models" / NAME
 DATA = ROOT / "cache" / "own-brain" / "data"

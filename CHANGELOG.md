@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.1.3 — 2026-12-22
+
+**Security update.**
+
+- Security (review of 3.1.2): a here‑document body that is not skipped is copied as is (its lines are never read as new here‑documents); two `<<` on one line or a missing delimiter hide nothing; a body is skipped only when everything before `<<` is plain (no `$`, backticks, quotes, `( { | < \`).
+- Security (review of 3.1.2, round 2): here‑documents are skipped only for a narrow known‑safe pattern — anything else with `<<` (comments, quotes, line continuations) asks “yes” / Touch ID; a glued input redirection (`<file`) is checked like any path, and secret files are refused before any shortcut; the Spotlight exception is dropped as soon as Spotlight is not in front.
+
 ## 3.1.2 — 2026-12-22
 
 - Own brain: Altron's local brain is published — [huggingface.co/nzxt20/altron-14b](https://huggingface.co/nzxt20/altron-14b) (14.77 B parameters, Q4_K_M ≈11.6 GB for Macs with 16 GB+; Q8 coming soon).

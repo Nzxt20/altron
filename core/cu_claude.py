@@ -451,6 +451,8 @@ def _run(task: str, state: dict | None = None, hist: list | None = None, step0: 
                     spot = kk[1] == "cmd" and kk[2] == "space"           # ⌘Пробел → Spotlight: следующий ввод и Enter — поиск
                     typed = typed and not spot
                 elif name == "type":
+                    if spot and "spotlight" not in _front_app().lower():   # 3.1.2 ревью #22: Spotlight не впереди — это не поиск
+                        spot = False
                     typed = not spot
                     if re.search(r"[\r\n]", str(inp.get("text") or "")):
                         spot = False                                 # 3.1.1 ревью #15: Enter ушёл — Spotlight закрыт

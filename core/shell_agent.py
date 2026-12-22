@@ -296,28 +296,27 @@ _HD_SAFE = re.compile(r"[ \t]*(?:cat[ \t]*(?:>{1,2}[ \t]*[^\s|;&<>`$()'\"]+)?|"
                       r"tee(?:[ \t]+-a)?[ \t]+[^\s|;&<>`$()'\"]+(?:[ \t]*>[ \t]*/dev/null)?)[ \t]*")
 
 
+_HD_P = r"[\w./~+,:@%=-]+"     # имя файла/папки: без пробелов, кавычек, \, $, `, <, >, |, ;, &
+_HD_WHITE = re.compile(rf"[ \t]*((?:(?:mkdir[ \t]+-p[ \t]+{_HD_P}|cd[ \t]+{_HD_P})[ \t]*&&[ \t]*)*"
+                       rf"cat[ \t]*>[ \t]*{_HD_P})[ \t]+<<[ \t]*'([A-Za-z_]\w*)'[ \t]*")
+
+
 def _strip_heredoc(c: str) -> str:
-    """Текст внутри «cat > f <<'EOF' … EOF» — данные (HTML, код), не команды. 3.1.1 ревью #12–17: разбор построчно,
-    как bash; тело прячется ТОЛЬКО у простой записи cat/tee в файл (без труб, ;, &, подстановок в строке) и только
-    если оно не раскрывается (разделитель в кавычках или в теле нет $ и `). Всё остальное проверки видят целиком."""
-    lines, out, i = c.split("\n"), [], 0
-    while i < len(lines):
-        ln = lines[i]
-        m = _HD_OPEN.search(ln)
-        head = re.split(r"&&|;", ln[:m.start()])[-1] if m else ""   # «mkdir game && cd game && cat > f <<'EOF'» — начало видно проверкам
-        if m and _HD_SAFE.fullmatch(head + " " + ln[m.end():]):
-            delim, tabs = m.group(3), m.group(1) == "-"
-            j = i + 1
-            while j < len(lines) and (lines[j].lstrip("\t") if tabs else lines[j]) != delim:
-                j += 1
-            body = "\n".join(lines[i + 1:j])
-            if j < len(lines) and (m.group(2) or not re.search(r"[$`\\]", body)):
-                out.append(ln[:m.start()] + "<<HEREDOC " + ln[m.end():])   # #16: пробел — заглушка не склеивается
-                i = j + 1
-                continue
-        out.append(ln)
-        i += 1
-    return "\n".join(out)
+    """22.12 (хаб, после трёх кругов обходов): прятать тело heredoc — ТОЛЬКО у узкого белого шаблона
+    «[mkdir -p d && cd d &&] cat > файл <<'EOF'» + тело + «EOF» последней строкой, один heredoc, без продолжения.
+    Всё остальное возвращается как есть, а danger() отправляет такую команду целиком на «да»/Touch ID (_hd_unsure)."""
+    lines = c.strip().split("\n")
+    if len(lines) < 2:
+        return c
+    m = _HD_WHITE.fullmatch(lines[0])
+    if not m or lines[-1] != m.group(2) or m.group(2) in lines[1:-1]:
+        return c
+    return m.group(1) + " <<HEREDOC"
+
+
+def _hd_unsure(c: str) -> bool:
+    """В команде есть «<<» (heredoc, here-string, сдвиг) — и это не белый шаблон: разбор не уверен."""
+    return "<<" in c and _strip_heredoc(c) == c
 
 
 def _in_zone(p: str) -> bool:
@@ -400,6 +399,11 @@ def zone_ok(cmd: str, cwd: str) -> bool:
                 paths.append(tgt)
                 i += 1 if r.group(2) else 2
                 continue
+            r2 = re.fullmatch(r"\d?<([^<>]+)", t)          # 3.1.2 ревью #21: приклеенный вход «<~/секрет»
+            if r2:
+                paths.append(r2.group(1))
+                i += 1
+                continue
             if re.fullmatch(r"\d?<", t):
                 paths.append(toks[i + 1] if i + 1 < len(toks) else "")
                 i += 2
@@ -449,8 +453,10 @@ def touch_ok(reason: str) -> tuple[bool, str]:
 def danger(cmd: str, cwd: str, root: str) -> tuple[str, str] | None:
     """('never'|'touch'|'ask', причина) или None. touch — удаление: только по отпечатку пальца, «да» мало."""
     c = cmd.strip()
-    n = _norm(c)
-    if n != c:   # 21.12 r3-bugs: замаскированная команда проверяется в обычном виде
+    sc = _strip_heredoc(c)               # белый шаблон heredoc: маскировку ищем в заголовке, тело — данные
+    base = sc[:-len(" <<HEREDOC")] if sc != c else c
+    n = _norm(base)
+    if n != base:   # 21.12 r3-bugs: замаскированная команда проверяется в обычном виде
         r = danger(n, cwd, root)
         if r:
             return r
@@ -466,7 +472,9 @@ def danger(cmd: str, cwd: str, root: str) -> tuple[str, str] | None:
     _dl = deletion(c, cwd, root)
     if _dl:
         return "touch", _dl
-    if not PERSIST.search(c) and zone_ok(c, cwd):   # 3.1.1 ревью #16: автозапуск/профиль — не «простое» даже в зоне
+    if _hd_unsure(c):                    # 22.12 хаб: нестандартный heredoc / <<< — целиком на «да», без попыток разобрать
+        return "ask", "команда со вставкой текста (<<) нестандартной формы — проверьте целиком"
+    if not PERSIST.search(c) and not SECRET_PATH.search(c) and not PRIVATE.search(c) and zone_ok(c, cwd):   # #21: секреты — до раннего выхода   # 3.1.1 ревью #16: автозапуск/профиль — не «простое» даже в зоне
         return None
     try:   # 02.12: общий разбор команд jarvis-security — block всегда; ask — только после чужого текста (веб/TG/экран)
         import security

@@ -1,6 +1,8 @@
 # Altron — instructions for AI assistants (ChatGPT, Claude, Codex, others)
 
 A person wrote to you “install Altron” (or «установи Альтрона»). Follow these steps. Talk in the person's language, briefly.
+
+> ⚠️ **The install is NOT finished until you have ASKED the person about Altron's local brain (step 4).** `install.sh` ends with a big “ШАГ 4 НЕ ВЫПОЛНЕН / AI ASSISTANT” block when the brain is missing — never skip it, never decide for the person. On “yes” run `cd ~/Altron && ./brain.sh --yes`; on “no” install nothing.
 If you cannot run commands yourself (for example, ChatGPT in a browser), give the person each command one at a time and wait for the result.
 
 **Rules:** never print API keys, never type them for the person; macOS permissions and keys are entered **by the person**.
@@ -41,7 +43,11 @@ Check there is enough free disk space before downloading.
 
 Models on Hugging Face — pick by the Mac's memory (step 1): **16 GB+ → Q4_K_M** from [`nzxt20/altron-14b`](https://huggingface.co/nzxt20/altron-14b) (`altron-14b-Q4_K_M.gguf` + `Modelfile`, 11.56 GB); **32 GB+ → Q8_0** from [`nzxt20/altron-14b-q8`](https://huggingface.co/nzxt20/altron-14b-q8) (`altron-14b-Q8_0.gguf` + `Modelfile`, 15.7 GB). Name the chosen version and size in the question — still download only after “yes”. Answers run through Ollama. The `mlx-4bit/` (8.3 GB) and `mlx-q8/` (15.7 GB) folders are for Altron's self-learning, not for answers — do not download them at install. If the link does not open, tell the person, Altron works without it (cloud brain), and skip this step.
 
-On “yes”:
+On “yes” — one command does everything (picks Q4/Q8 by memory, checks disk, installs Ollama, downloads, creates `altron-14b`, switches `config.yaml`):
+```bash
+cd ~/Altron && ./brain.sh --yes        # check later: ./brain.sh --check
+```
+The same by hand:
 ```bash
 command -v ollama || brew install ollama          # or the person installs the app from https://ollama.com
 (pgrep -x ollama >/dev/null || ollama serve >/dev/null 2>&1 &)

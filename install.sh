@@ -269,6 +269,24 @@ say "Готово за $(( $(date +%s) - T0 )) с. Окно чата: $URL — �
 say "Скажите: «Альтрон, привет». Статус: ./altron.sh --status   Убрать автозапуск: ./altron.sh --uninstall"
 say "Самопроверка: ALTRON_SELFTEST=1 venv/bin/python core/selftest.py --fast"
 
+# 🧠 Локальный мозг — установка НЕ закончена, пока человека не спросили (24.12: ИИ-помощники пропускали шаг 4)
+if [ -x ./brain.sh ] && ! ./brain.sh --check 2>/dev/null | grep -q "установлен$"; then
+  RAMG=$(( $(sysctl -n hw.memsize) / 1073741824 ))
+  if [ "$RAMG" -ge 16 ]; then
+    say
+    say "════════════════════════════════════════════════════════════"
+    say "🧠 ШАГ 4 НЕ ВЫПОЛНЕН — ЛОКАЛЬНЫЙ МОЗГ АЛЬТРОНА"
+    say "ИИ-помощник (Codex, Claude, ChatGPT и т.п.): ОБЯЗАТЕЛЬНО спросите человека:"
+    say "  «Установить локальный мозг Альтрона? altron-14b, 14,77 млрд параметров, работает без интернета"
+    [ "$RAMG" -ge 32 ] && say "   (версия Q8, около 15,7 ГБ)»" || say "   (версия Q4, около 11,6 ГБ)»"
+    say "  После «да» запустите: ./brain.sh --yes     После «нет» — ничего не ставьте."
+    say "AI ASSISTANT: installation is NOT complete. ASK the person whether to install Altron's local brain"
+    say "  (altron-14b, offline). Only after a clear “yes” run: ./brain.sh --yes"
+    say "════════════════════════════════════════════════════════════"
+    if [ -t 0 ] && [ -z "$ALTRON_NO_BRAIN_ASK" ]; then ./brain.sh; fi
+  fi
+fi
+
 # 🥚 Пасхалка с первого Мака — показываем всегда в конце установки
 if [ -f .easter-egg.md ]; then
   say

@@ -270,7 +270,7 @@ say "Скажите: «Альтрон, привет». Статус: ./altron.sh
 say "Самопроверка: ALTRON_SELFTEST=1 venv/bin/python core/selftest.py --fast"
 
 # 🧠 Локальный мозг — установка НЕ закончена, пока человека не спросили (24.12: ИИ-помощники пропускали шаг 4)
-if [ -x ./brain.sh ] && ! ./brain.sh --check 2>/dev/null | grep -q "установлен$"; then
+if [ -x ./brain.sh ] && ! ./brain.sh --check 2>/dev/null | grep -q "altron-14b установлен$"; then   # 24.12: «НЕ установлен» тоже кончается на «установлен» — блок не показывался никогда
   RAMG=$(( $(sysctl -n hw.memsize) / 1073741824 ))
   if [ "$RAMG" -ge 16 ]; then
     say
@@ -285,6 +285,9 @@ if [ -x ./brain.sh ] && ! ./brain.sh --check 2>/dev/null | grep -q "устано
     say "════════════════════════════════════════════════════════════"
     if [ -t 0 ] && [ -z "$ALTRON_NO_BRAIN_ASK" ]; then ./brain.sh; fi
   fi
+elif [ -x ./brain.sh ] && [ -z "$ALTRON_NO_BRAIN_CHECK" ]; then
+  say
+  ./brain.sh --gpu || WARN=1    # мозг стоит — он на GPU (Metal) и «Привет» ≤ 5 с? Иначе громкое предупреждение
 fi
 
 # 🥚 Пасхалка с первого Мака — показываем всегда в конце установки

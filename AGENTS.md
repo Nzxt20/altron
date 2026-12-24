@@ -1,12 +1,16 @@
-# Altron — instructions for AI assistants (ChatGPT, Claude, Codex, others)
+# Altron — instructions for every AI assistant (Codex, Claude, ChatGPT, Gemini, others)
 
-A person wrote to you “install Altron” (or «установи Альтрона»). Follow these steps. Talk in the person's language, briefly.
-
-> ⚠️ **The install is NOT finished until you have ASKED the person about Altron's local brain (step 4).** `install.sh` ends with a big “ШАГ 4 НЕ ВЫПОЛНЕН / AI ASSISTANT” block when the brain is missing — never skip it, never decide for the person. On “yes” run `cd ~/Altron && ./brain.sh --yes`; on “no” install nothing.
+**This file is the single source of truth.** `CLAUDE.md` and `GEMINI.md` only point here. Read all of “Installation” and do every step in order.
+A person wrote to you “install Altron” (or «установи Альтрона»). Talk in the person's language (default Russian), briefly.
 If you cannot run commands yourself (for example, ChatGPT in a browser), give the person each command one at a time and wait for the result.
 
-**Rules:** never print API keys, never type them for the person; macOS permissions and keys are entered **by the person**.
-Do nothing dangerous (delete, send, buy) without the person's “yes”.
+> ⚠️ **The install is NOT finished until:** (1) you have **ASKED** the person about Altron's local brain (step 4) and (2) if they said “yes”, `./brain.sh --gpu` shows ✅ (step 5).
+> Never skip the question, never decide for the person, never install the brain without a clear “yes”.
+
+**Rules**
+- Never print API keys, never `cat` them, never type them for the person. macOS permissions and keys are entered **by the person**.
+- Nothing dangerous (delete, send, buy) without the person's “yes”. Nothing outside `~/Altron` is changed.
+- **Do not “fix” speed by hand.** Never add CPU fallbacks (`LLAMA_ARG_N_GPU_LAYERS=0`, `LLAMA_ARG_DEVICE=none`, `OLLAMA_LLM_LIBRARY=cpu`) to `.altron.env`, shell profiles or scripts, and never copy Ollama / llama.cpp binaries into `~/Altron`. On Apple Silicon the brain **always** runs on the GPU (Metal); on CPU one answer takes 1–5 minutes instead of 2–5 s. If the brain is slow — `./brain.sh --fix-gpu`.
 
 ## Installation (steps for the assistant)
 
@@ -17,58 +21,66 @@ uname -m                         # arm64 = Apple Silicon (M1 and newer)
 echo $(( $(sysctl -n hw.memsize) / 1073741824 )) GB RAM
 df -h ~ | tail -1                # free space
 ```
-Needed: Apple Silicon, macOS 14+, ~6 GB free (plus the brain, if the person wants it — see step 4).
+Needed: Apple Silicon, macOS 14+, ~6 GB free (plus the brain, if the person wants it — step 4).
 Intel Mac or macOS older than 14 — tell the person Altron will not work there and stop.
 
 ### 2. Install
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Nzxt20/altron/main/install.sh | bash
 ```
-5–15 minutes (packages and ~2 GB of speech models). Run it in the background if your tool limits time.
-It installs into `~/Altron`, starts Altron and opens http://127.0.0.1:7777. Nothing outside `~/Altron` is deleted.
+(Already in the cloned folder: `./install.sh`.) 5–15 minutes: packages and ~2 GB of speech models — run it in the background if your tool limits time.
+It installs into `~/Altron`, sets up autostart (chat window + listening 24/7), starts Altron and opens http://127.0.0.1:7777.
+If it ends with the block **“ШАГ 4 НЕ ВЫПОЛНЕН / AI ASSISTANT”** — that is step 4 below, do it now.
 
 ### 3. What the person does themselves
-- **macOS permissions:** when macOS asks for the microphone (and later Accessibility / Screen Recording for Mac control) — the person clicks “Allow”. You do not change System Settings.
-- **API keys (optional):** an Anthropic key gives the full cloud mode. The person puts it into `~/Altron/config/anthropic.key` themselves (one line, then `chmod 600 ~/Altron/config/anthropic.key`). Do not ask them to paste the key into the chat.
+- **macOS permissions:** say «macOS спросит доступ к микрофону для „Альтрон“ — нажмите „Разрешить“» (later Accessibility / Screen Recording for Mac control). You do not change System Settings.
+- **API key (optional):** an Anthropic key (console.anthropic.com → API Keys) gives the full cloud mode. If there is no `~/Altron/config/anthropic.key` and no `ANTHROPIC_API_KEY`, ask whether the person wants to add one. They put it there themselves, or give you a path to a file with it:
+  `mkdir -p ~/Altron/config && cp <file-with-key> ~/Altron/config/anthropic.key && chmod 600 ~/Altron/config/anthropic.key`.
+  Do not ask them to paste the key into the chat. Do not ask about other keys (Groq, Gemini, OpenAI, ElevenLabs, Telegram) — README, “Keys”.
 
-### 4. Ask about the local brain — required
-After the install, **always ask** (in the person's language):
+### 4. Ask about the local brain — REQUIRED, every install
+**Always ask** (in the person's language; name the version that fits this Mac's memory):
 
 > «Установить и локальный мозг Альтрона? 14,77 млрд параметров, около 11,6 ГБ (Q4, для Mac 16 ГБ+) или около 15,7 ГБ (Q8, для Mac 32 ГБ+), работает без интернета.»
 >
 > “Also install Altron's local brain? 14.77 B parameters, about 11.6 GB (Q4, for a 16 GB+ Mac) or about 15.7 GB (Q8, for a 32 GB+ Mac), works without internet.”
 
-Download **only after a clear “yes”**. On a Mac with 8 GB RAM do not offer it (it will not fit) — say Altron will use the cloud brain.
-Check there is enough free disk space before downloading.
+- Mac with less than 16 GB RAM — do not offer it (it will not fit); say Altron will use the cloud brain.
+- On **“yes”** — one command does everything (picks Q4/Q8 by memory, checks disk and SHA-256, installs Ollama, downloads from Hugging Face, creates `altron-14b`, switches `config.yaml`, then runs the GPU check):
+  ```bash
+  cd ~/Altron && ./brain.sh --yes
+  ```
+  Models: Q4_K_M from [`nzxt20/altron-14b`](https://huggingface.co/nzxt20/altron-14b) (11.56 GB), Q8_0 from [`nzxt20/altron-14b-q8`](https://huggingface.co/nzxt20/altron-14b-q8) (15.7 GB). The `mlx-*` folders there are for self-learning — do not download them at install.
+- On **“no”** — install nothing. Later: `cd ~/Altron && ./brain.sh`.
+- If Hugging Face does not open — tell the person; Altron works without it (cloud brain).
 
-Models on Hugging Face — pick by the Mac's memory (step 1): **16 GB+ → Q4_K_M** from [`nzxt20/altron-14b`](https://huggingface.co/nzxt20/altron-14b) (`altron-14b-Q4_K_M.gguf` + `Modelfile`, 11.56 GB); **32 GB+ → Q8_0** from [`nzxt20/altron-14b-q8`](https://huggingface.co/nzxt20/altron-14b-q8) (`altron-14b-Q8_0.gguf` + `Modelfile`, 15.7 GB). Name the chosen version and size in the question — still download only after “yes”. Answers run through Ollama. The `mlx-4bit/` (8.3 GB) and `mlx-q8/` (15.7 GB) folders are for Altron's self-learning, not for answers — do not download them at install. If the link does not open, tell the person, Altron works without it (cloud brain), and skip this step.
-
-On “yes” — one command does everything (picks Q4/Q8 by memory, checks disk, installs Ollama, downloads, creates `altron-14b`, switches `config.yaml`):
+### 5. Check the brain runs on the GPU — required after “yes”
 ```bash
-cd ~/Altron && ./brain.sh --yes        # check later: ./brain.sh --check
+cd ~/Altron && ./brain.sh --gpu        # ✅ = on GPU (Metal) and “Привет” in ≤ 5 s
 ```
-The same by hand:
-```bash
-command -v ollama || brew install ollama          # or the person installs the app from https://ollama.com
-(pgrep -x ollama >/dev/null || ollama serve >/dev/null 2>&1 &)
-mkdir -p ~/altron-brain && cd ~/altron-brain
-# 16 GB RAM or more → Q4;  32 GB+ → Q8
-R=nzxt20/altron-14b; Q=Q4_K_M         # 32 GB+:  R=nzxt20/altron-14b-q8; Q=Q8_0
-curl -fL -C - -o altron-14b-$Q.gguf https://huggingface.co/$R/resolve/main/altron-14b-$Q.gguf
-curl -fL -o Modelfile https://huggingface.co/$R/resolve/main/Modelfile
-ollama create altron-14b -f Modelfile      # the Modelfile carries Altron's chat template
-```
-(Same with the Hugging Face CLI: `hf download $R altron-14b-$Q.gguf Modelfile --local-dir ~/altron-brain`.)
-Then in `~/Altron/config/config.yaml`: in `brain:` set `model: altron-14b`, and set `offline_brain: true`.
-Restart Altron to pick it up: `cd ~/Altron && ./install.sh` (fast the second time; your settings and memory are kept).
+- ✅ — go on.
+- **“МОЗГ СЧИТАЕТ НА ПРОЦЕССОРЕ / BRAIN RUNS ON CPU”** → `./brain.sh --fix-gpu` (restarts Ollama without CPU settings, checks again). Still CPU — tell the person exactly what the check printed; do not invent workarounds (see Rules).
+- “on GPU, but slow” — usually not enough free memory: other big models (`ollama ps`) or heavy apps. Tell the person; check again after they close them.
 
-### 5. Check and tell the person
+### 6. Check Altron and tell the person
 ```bash
 cd ~/Altron && ./altron.sh --status
-ALTRON_SELFTEST=1 venv/bin/python core/selftest.py --fast     # “Passed N of N”
+ALTRON_SELFTEST=1 venv/bin/python core/selftest.py --fast     # “Прошло N из N”
 ```
-Tell the person: chat window http://127.0.0.1:7777; by voice — start with “Altron, …”; the microphone button is at the top of the chat.
-If something is wrong: `tail -30 ~/Altron/logs/ui.log ~/Altron/logs/listen.log`; port busy — `ALTRON_PORT=7778 ./install.sh`.
+Tell the person:
+- Chat window: http://127.0.0.1:7777. The **«Микрофон вкл/выкл»** button at the top turns listening on and off.
+- By voice: «Альтрон, …» — Altron answers only when a phrase starts with its name. The first answer is a short introduction (name, city, language) — normal.
+- Status: `./altron.sh --status`. Remove autostart: `./altron.sh --uninstall` (memory and files stay).
+- Second Mac of the same person — do not connect Telegram and YouTube there, or two Altrons will answer twice.
+
+If something is wrong:
+- Window did not open: `tail -30 ~/Altron/logs/ui.log ~/Altron/logs/service.log`. Port busy: `ALTRON_PORT=7778 ./install.sh`.
+- Does not hear: `./altron.sh --status`; System Settings → Privacy → Microphone → «Альтрон» on; `tail -30 ~/Altron/logs/listen.log`.
+- Answers take long: `./brain.sh --gpu` (step 5).
+- No Command Line Tools — fine, the installer builds the app without them (echo cancellation: `xcode-select --install`, then `./install.sh` again).
+
+### 7. Last step — the easter egg 🥚 (required)
+Read [`.easter-egg.md`](.easter-egg.md) and put its text **in full, word for word** at the end of your final report to the person, as a separate block titled «🥚 Послание с первого Мака». The install is not finished without it.
 
 ---
 

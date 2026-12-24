@@ -4,6 +4,8 @@
 <p align="center"><b>Your personal voice AI for Mac.</b><br>Say it — Altron understands and does it, right in your MacBook's notch.<br>Open source (MIT) · macOS 14+ · Apple Silicon</p>
 <p align="center"><a href="docs/presentation.html">Presentation</a> · <a href="CHANGELOG.md">What's new</a> · <a href="#по-русски">По-русски</a></p>
 
+> **🤖 For AI assistants (Codex, Claude, ChatGPT, Gemini…) / Для ИИ-помощников:** read **[AGENTS.md](AGENTS.md)** and do every step — it is the single source of truth (`CLAUDE.md` and `GEMINI.md` just point to it). The install is finished only after you **asked the person about the local brain** and, after their “yes”, `./brain.sh --gpu` shows ✅ (brain on the GPU, “Привет” ≤ 5 s). Never add CPU fallbacks. / Прочитайте **[AGENTS.md](AGENTS.md)** и выполните всё по шагам: установка не закончена, пока вы не **спросили человека про локальный мозг** и после «да» `./brain.sh --gpu` не показал ✅.
+
 ## What's new in 3.0
 
 - **Your Mac by voice.** System Settings, apps and windows. In a test of 30 real tasks Altron did **28 (93%)**, about **4 s** each — up from 22/30 and 14.7 s.
@@ -39,7 +41,7 @@ Add your key afterwards: put it in `~/Altron/config/anthropic.key` (one line).
 
 ### Install with ChatGPT / Claude / Codex
 
-Tell your AI assistant: **“Install Altron from github.com/Nzxt20/altron”**. It reads [AGENTS.md](AGENTS.md): checks your Mac (macOS, chip, memory, disk), runs `install.sh`, and then **asks you** whether to also install Altron's local brain (14.77 B parameters: [Q4](https://huggingface.co/nzxt20/altron-14b) ≈11.6 GB for 16 GB+ RAM or [Q8](https://huggingface.co/nzxt20/altron-14b-q8) ≈15.7 GB for 32 GB+, works offline) — it downloads only after your “yes”. macOS permissions and API keys you enter yourself.
+Tell your AI assistant: **“Install Altron from github.com/Nzxt20/altron”**. It reads [AGENTS.md](AGENTS.md): checks your Mac (macOS, chip, memory, disk), runs `install.sh`, and then **asks you** whether to also install Altron's local brain (14.77 B parameters: [Q4](https://huggingface.co/nzxt20/altron-14b) ≈11.6 GB for 16 GB+ RAM or [Q8](https://huggingface.co/nzxt20/altron-14b-q8) ≈15.7 GB for 32 GB+, works offline) — it downloads only after your “yes”. After installing it checks that the brain runs on your Mac's GPU (`./brain.sh --gpu`, “Привет” in ≤ 5 s). macOS permissions and API keys you enter yourself.
 
 Manually:
 
@@ -115,7 +117,7 @@ curl -fsSL https://raw.githubusercontent.com/Nzxt20/altron/main/install.sh | bas
 
 #### Установка через ChatGPT / Claude / Codex
 
-Напишите ИИ-помощнику: **«Установи Альтрона с github.com/Nzxt20/altron»**. Он прочитает [AGENTS.md](AGENTS.md): проверит Мак (macOS, чип, память, место на диске), запустит `install.sh` и **спросит вас**, ставить ли локальный мозг Альтрона (14,77 млрд параметров: [Q4](https://huggingface.co/nzxt20/altron-14b) ≈11,6 ГБ для Mac 16 ГБ+ или [Q8](https://huggingface.co/nzxt20/altron-14b-q8) ≈15,7 ГБ для 32 ГБ+, работает без интернета). Скачает только после вашего «да». Разрешения macOS и ключи API вы вводите сами.
+Напишите ИИ-помощнику: **«Установи Альтрона с github.com/Nzxt20/altron»**. Он прочитает [AGENTS.md](AGENTS.md): проверит Мак (macOS, чип, память, место на диске), запустит `install.sh` и **спросит вас**, ставить ли локальный мозг Альтрона (14,77 млрд параметров: [Q4](https://huggingface.co/nzxt20/altron-14b) ≈11,6 ГБ для Mac 16 ГБ+ или [Q8](https://huggingface.co/nzxt20/altron-14b-q8) ≈15,7 ГБ для 32 ГБ+, работает без интернета). Скачает только после вашего «да» и проверит, что мозг считает на видеокарте (`./brain.sh --gpu`, «Привет» ≤ 5 с). Разрешения macOS и ключи API вы вводите сами.
 
 Без интернета Альтрон отвечает через свой локальный мозг ([Ollama](https://ollama.com), `qwen3:8b`), речь распознаётся на самом Маке.
 С ключом Anthropic (и по желанию OpenAI) — полный режим. Лицензия — [MIT](LICENSE).
